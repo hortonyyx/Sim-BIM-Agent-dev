@@ -1,5 +1,6 @@
 import { byId as $, element as el } from './dom.js';
 import { tr } from './language.js';
+import { caseURL, caseNavigation } from './case-context.js';
 
 const url=new URL(location.href), id=url.searchParams.get('id');
 const runId=/^run-\d{8}-\d{6}-[a-f0-9]{8}$/;
@@ -36,7 +37,7 @@ function deliveryUrl() {
   const path=new URL(run.viewer,location.origin);
   if (path.origin!==location.origin || !/^\/results\/[a-f0-9]{16}\//.test(path.pathname) ||
       !path.pathname.endsWith('/'+id+'/Sim-BIM.html')) return null;
-  const viewer=new URL('/static/viewer.html',location.origin);
+  const viewer=caseURL('/static/viewer.html');
   viewer.searchParams.set('lang',locale);viewer.hash=path.pathname;return viewer;
 }
 function renderHeader() {
@@ -72,6 +73,7 @@ function renderHistory() {
   select.value=id;
 }
 function renderLanguage() {
+  caseNavigation(locale);
   document.documentElement.lang=locale;
   $('language-switch').setAttribute('aria-label',t('language'));
   document.querySelectorAll('[data-t]').forEach(node=>{node.textContent=t(node.dataset.t);});
@@ -189,7 +191,7 @@ async function poll() {
   let again=true, delay=1100;
   try {
     const query=new URLSearchParams({id});if (cursor) query.set('cursor',cursor);
-    const response=await fetch('/api/run/trace?'+query,{cache:'no-store'});
+    const response=await fetch(caseURL('/api/run/trace?'+query),{cache:'no-store'});
     if (!response.ok) {
       if(response.status===404 || response.status===400){again=false;error='traceMissing';return;}
       throw Error('activity');
@@ -222,7 +224,7 @@ async function poll() {
 }
 async function loadHistory() {
   try {
-    const response=await fetch('/api/runs',{cache:'no-store'});
+    const response=await fetch(caseURL('/api/runs'),{cache:'no-store'});
     if (response.ok) {runs=(await response.json()).runs;renderHistory();}
   } catch { /* The open run remains available if history cannot be read. */ }
 }

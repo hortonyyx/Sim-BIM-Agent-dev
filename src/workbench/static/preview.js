@@ -1,4 +1,5 @@
 import { element } from './dom.js';
+import { caseURL } from './case-context.js';
 
 const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 function transform(matrix, x, y, z) {
@@ -85,9 +86,9 @@ export async function previewAsset(asset, root, t, lang, signal) {
     if (asset.kind === 'image') {
       const img = element('img','preview-image'); img.alt=asset.name;
       img.onerror=()=>{ if (!signal.aborted) root.replaceChildren(element('p','hint',t('previewError'))); };
-      img.src=asset.url; root.replaceChildren(img); return;
+      img.src=asset.file ? asset.url : caseURL(asset.url).href; root.replaceChildren(img); return;
     }
-    const response = asset.file ? null : await fetch(asset.url,{signal});
+    const response = asset.file ? null : await fetch(caseURL(asset.url),{signal});
     if (response && !response.ok) throw Error();
     const file = asset.file ?? await response.blob();
     if (asset.kind === 'mesh') {

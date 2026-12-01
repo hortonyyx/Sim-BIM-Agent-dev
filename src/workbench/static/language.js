@@ -1,4 +1,5 @@
 const copy = {
+  district: ['地块', 'District'],
   settings: ['模型设置', 'Model settings'], language: ['语言', 'Language'],
   configuration: ['任务配置', 'Task configuration'],
   workspace: ['工作区', 'Workspace'], chooseFolder: ['选择文件夹', 'Choose folder'],

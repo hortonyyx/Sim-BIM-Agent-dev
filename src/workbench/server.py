@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from copy import copy
 import hashlib
 from http.client import HTTPConnection, HTTPException
 import json
@@ -26,6 +27,7 @@ from src.agent.viewer_publication import VIEWER_FILENAME
 from src.agent.geometry.thickness_options import PRESETS_MM
 
 from .connections import Connections
+from .parcel_site import ParcelSite
 from .revisions import begin_revision
 from .runs import OUTPUT_FILE, begin, latest, run_dir, status_at, workspace_tag
 from .trace import run_history, trace_page
@@ -111,6 +113,8 @@ class Workbench:
                     "thicknessPresetsMm": PRESETS_MM}
 
     def select(self, body):
+        if self.preferences is None:
+            raise InputError("此页面已绑定到地块中的建筑。", "This tab is bound to its parcel building.", 409)
         path = native_folder(self.prefs.get("workspace")) if body.get("browse") else body.get("path")
         if not path and body.get("browse"):
             return self.snapshot()
@@ -137,17 +141,33 @@ class Workbench:
                             data["locale"] = locale
                             persist(root, data)
             self.prefs["locale"] = locale
-            save_json(self.preferences, self.prefs)
+            if self.preferences is not None:
+                save_json(self.preferences, self.prefs)
             return self.snapshot()
 
+    def for_building(self, root):
+        if not (root / "project.json").is_file():
+            raise InputError("请先从地块打开该建筑。", "Open this building from the district first.", 404)
+        scoped = copy(self)
+        scoped.preferences = None
+        scoped.prefs = {"workspace": str(root), "locale": read_project(root)["locale"]}
+        return scoped
 
-def create_app(workbench=None, *, warm=True):
-    service = workbench or Workbench()
+
+def create_app(workbench=None, *, warm=True, parcel_root=None):
+    main_service = workbench or Workbench()
+    parcel = ParcelSite(parcel_root)
+
+    def context(request):
+        unit = request.query_params.get("unit")
+        if unit is None:
+            return main_service
+        return main_service.for_building(parcel.catalog().workspace(unit))
 
     @asynccontextmanager
     async def lifespan(_):
         if warm:
-            service.connections.warm()
+            main_service.connections.warm()
         yield
 
     async def home(_):
@@ -156,10 +176,11 @@ def create_app(workbench=None, *, warm=True):
     async def instance(_):
         return JSONResponse({"product": "Sim-BIM Agent", "installation": installation_id()})
 
-    async def state(_):
-        return JSONResponse(await run_in_threadpool(service.snapshot))
+    async def state(request):
+        return JSONResponse(await run_in_threadpool(lambda: context(request).snapshot()))
 
     async def api(request: Request):
+        service = context(request)
         action = request.path_params["action"]
         if action == "blocks":
             async with request.form() as form:
@@ -195,20 +216,22 @@ def create_app(workbench=None, *, warm=True):
         return JSONResponse(response)
 
     async def run_status(request):
+        service = context(request)
         path = run_dir(service.root(), request.query_params.get("id"))
         if not (path / "status.json").is_file():
             raise InputError("未找到运行。", "Run not found.", 404)
         return JSONResponse({"run": await run_in_threadpool(status_at, path)})
 
     async def run_trace(request):
+        service = context(request)
         path = run_dir(service.root(), request.query_params.get("id"))
         return JSONResponse(await run_in_threadpool(trace_page, path, request.query_params.get("cursor")))
 
-    async def history(_):
-        return JSONResponse({"runs": await run_in_threadpool(run_history, service.root())})
+    async def history(request):
+        return JSONResponse({"runs": await run_in_threadpool(run_history, context(request).root())})
 
     async def asset(request):
-        root = service.root()
+        root = context(request).root()
         identity = request.path_params["asset_id"]
         for block in read_project(root)["blocks"]:
             for item in block["assets"]:
@@ -217,9 +240,11 @@ def create_app(workbench=None, *, warm=True):
         raise InputError("未找到素材。", "Material not found.", 404)
 
     async def output(request):
-        root = service.root()
         p = request.path_params
-        if p["tag"] != workspace_tag(root):
+        root = Path(main_service.prefs["workspace"]) if main_service.prefs.get("workspace") else None
+        if root is None or workspace_tag(root) != p["tag"]:
+            root = parcel.tagged_workspace(p["tag"])
+        if root is None:
             raise InputError("未找到结果。", "Result not found.", 404)
         directory = run_dir(root, p["run_id"])
         headers = {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox allow-scripts allow-downloads allow-forms; form-action 'none'"}
@@ -251,15 +276,21 @@ def create_app(workbench=None, *, warm=True):
             raise InputError("未找到结果。", "Result not found.", 404)
         return FileResponse(file, headers=headers)
 
-    async def input_error(_, exc):
-        code = "revision_conflict" if exc.status == 409 and ("draft" in str(exc).lower() or "workspace" in str(exc).lower()) else "input_error"
-        return JSONResponse({"error": exc.messages[service.prefs["locale"]], "code": code}, status_code=exc.status)
+    def response_locale(request):
+        requested = request.query_params.get("lang")
+        if requested in LOCALES:
+            return requested
+        return "en" if request.url.path.startswith("/api/parcel/") else main_service.prefs["locale"]
 
-    async def malformed(_, exc):
-        return JSONResponse({"error": "请求格式无效。" if service.prefs["locale"] == "zh-CN" else "Invalid request."}, status_code=400)
+    async def input_error(request, exc):
+        code = "revision_conflict" if exc.status == 409 and ("draft" in str(exc).lower() or "workspace" in str(exc).lower()) else "input_error"
+        return JSONResponse({"error": exc.messages[response_locale(request)], "code": code}, status_code=exc.status)
+
+    async def malformed(request, exc):
+        return JSONResponse({"error": "请求格式无效。" if response_locale(request) == "zh-CN" else "Invalid request."}, status_code=400)
 
     app = Starlette(lifespan=lifespan, exception_handlers={InputError: input_error, ValueError: malformed, KeyError: malformed},
-        routes=[Route("/", home), Route("/api/instance", instance), Route("/api/state", state), Route("/api/run", run_status),
+        routes=[*parcel.routes(), Route("/", home), Route("/api/instance", instance), Route("/api/state", state), Route("/api/run", run_status),
                 Route("/api/run/trace", run_trace), Route("/api/runs", history),
                 Route("/api/assets/{asset_id}", asset), Route("/api/{action}", api, methods=["POST"]),
                 Route("/results/{tag}/{run_id}/{file:path}", output),
@@ -299,8 +330,9 @@ def _running_installation(port, identity):
         connection.close()
 
 
-def serve(port=None, open_browser=True):
+def serve(port=None, open_browser=True, *, parcel=False):
     identity = installation_id()
+    start_path = "/parcel" if parcel else "/"
     if port is None:
         port = 20000 + int(identity[:8], 16) % 20000
     if not 0 <= port <= 65535:
@@ -313,13 +345,13 @@ def serve(port=None, open_browser=True):
         except OSError as exc:
             if not port or not _running_installation(port, identity):
                 raise ValueError(f"Cannot open local port {port}. Close the application using it and reopen Sim-BIM Agent.") from exc
-            url = f"http://127.0.0.1:{port}/"
+            url = f"http://127.0.0.1:{port}{start_path}"
             print(url, flush=True)
             if open_browser:
                 webbrowser.open(url)
             return 0
         listener.listen()
-        url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}{start_path}"
         print(url, flush=True)
         if open_browser:
             threading.Timer(0.45, webbrowser.open, args=[url]).start()

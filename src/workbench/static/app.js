@@ -3,6 +3,7 @@ import { tr, totals, catalogCount } from './language.js';
 import { previewAsset } from './preview.js';
 import { connectionForm } from './connection-form.js';
 import { thicknessPicker } from './thickness.js';
+import { caseURL, caseUnit, caseNavigation } from './case-context.js';
 
 const state = { workspace: null, locale: 'zh-CN', project: {blocks:[],revision:0}, connections: [], run: null };
 let fields = {taskBrief:'',coordinator:null,workers:[],thicknessCandidatesMm:{}};
@@ -30,7 +31,7 @@ const connectionStatus = conn=>t(conn.custom ? 'savedConnection' : conn.connecte
 async function request(path, data) {
   const options = data === undefined ? {} : data instanceof FormData ? {method:'POST',body:data} :
     {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)};
-  const response = await fetch('/api/'+path,options);
+  const response = await fetch(caseURL('/api/'+path),options);
   let result;
   try { result=await response.json(); } catch { throw Error(t('browserOffline')); }
   if (!response.ok || result.error) {
@@ -80,6 +81,7 @@ function applyState(next) {
   if (next.workspaceError) notice(next.workspaceError,true);
 }
 function renderLanguage() {
+  caseNavigation(state.locale);
   document.documentElement.lang=state.locale;
   document.querySelectorAll('[data-t]').forEach(e=>{e.textContent=t(e.dataset.t);});
   document.querySelectorAll('[data-label]').forEach(e=>{e.setAttribute('aria-label',t(e.dataset.label));e.title=t(e.dataset.label);});
@@ -107,6 +109,7 @@ function render() {
   $('compose-heading').textContent=editing ? t('blockEdit') : t('blockNew');
   $('cancel-edit').hidden=!dirtyBlock(); $('add-label').textContent=editing ? t('saveBlock') : t('add');
   for (const id of ['workspace','settings','coordinator','workers','dropzone','cancel-edit']) $(id).disabled=busy || !loaded;
+  if (caseUnit) $('workspace').disabled=true;
   $('task-brief').readOnly=busy || !loaded; $('caption').readOnly=busy || !loaded;
   $('add').disabled=busy || !(draft.length || $('caption').value.trim());
   renderFiles(); renderBlocks(); renderRun();
@@ -141,7 +144,7 @@ function renderRun() {
     try {url=new URL(run[key],location.origin);} catch {continue;}
     if (url.origin!==location.origin) continue;
     if (key==='viewer' && url.pathname.endsWith('/Sim-BIM.html')) {
-      const host=new URL('/static/viewer.html',location.origin);
+      const host=caseURL('/static/viewer.html');
       host.searchParams.set('lang',state.locale);host.hash=url.pathname;url=host;
     }
     const link=el('a','link-button',t(key)); link.href=url.href;
@@ -150,7 +153,7 @@ function renderRun() {
   }
 }
 function activityUrl(id, follow=false) {
-  const url=new URL('/static/run.html',location.origin);
+  const url=caseURL('/static/run.html');
   url.searchParams.set('id',id);url.searchParams.set('lang',state.locale);
   if (follow) url.hash='live';
   return url.href;

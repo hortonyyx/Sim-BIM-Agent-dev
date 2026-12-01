@@ -64,9 +64,26 @@ def save_json(path: Path, data):
         pending.unlink(missing_ok=True)
 
 
+def resolved_path(path: Path):
+    resolved = path.resolve()
+    # Windows realpath can retain an extended-length prefix when a concurrent
+    # mkdir or atomic rename makes its final component appear between probes.
+    # Only ordinary DOS and UNC names have an equivalent unprefixed spelling.
+    if os.name == "nt":
+        value = str(resolved)
+        prefix = "\\\\?\\"
+        if value[:8].upper() == prefix + "UNC\\":
+            return Path("\\\\" + value[8:])
+        if (value.startswith(prefix) and len(value) >= 7 and value[4].isascii()
+                and value[4].isalpha() and value[5:7] == ":\\"):
+            return Path(value[4:])
+    return resolved
+
+
 def inside(root: Path, relative: str):
-    path = (root / relative).resolve()
-    if path == root or not path.is_relative_to(root.resolve()):
+    path = resolved_path(root / relative)
+    base = resolved_path(root)
+    if path == base or not path.is_relative_to(base):
         raise InputError("文件路径超出工作区。", "The path is outside the workspace.")
     return path
 

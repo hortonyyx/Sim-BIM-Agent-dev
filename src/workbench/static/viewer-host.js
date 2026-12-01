@@ -1,5 +1,6 @@
 import { byId as $, element as el } from './dom.js';
 import { tr } from './language.js';
+import { caseURL, caseNavigation } from './case-context.js';
 
 const path=location.hash.slice(1), locale=new URL(location.href).searchParams.get('lang')==='zh-CN'?'zh-CN':'en';
 const [, , workspaceTag, parentRunId]=path.split('/');
@@ -9,7 +10,7 @@ let model, draft, proposal, submitting=false, previousFailed=false;
 const requestIds=new Map();
 
 function activityUrl(id,follow=false) {
-  const url=new URL('/static/run.html',location.origin);
+  const url=caseURL('/static/run.html');
   url.searchParams.set('id',id);url.searchParams.set('lang',locale);
   if (follow) url.hash='live';
   return url.href;
@@ -30,6 +31,7 @@ function watchDelivery(viewerUrl) {
     if (!frame.hasAttribute('src')) {
       loadedVersion=version;
       const target=new URL(viewerUrl);target.searchParams.set('rev',version || String(Date.now()));
+      if (new URLSearchParams(location.search).get('mode')==='edit') target.hash='edit';
       frame.src=target.href;
     } else if (version) {
       $('update-preview').hidden=version===loadedVersion;
@@ -86,7 +88,7 @@ async function submit() {
   try {
     const id=await requestId(proposal,previousFailed);
     previousFailed=false;$('failed-revision').hidden=true;
-    const response=await fetch('/api/revisions',{method:'POST',headers:{'Content-Type':'application/json'},
+    const response=await fetch(caseURL('/api/revisions'),{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({...proposal,requestId:id})});
     const result=await response.json().catch(()=>({}));
     if (!response.ok || !/^run-\d{8}-\d{6}-[a-f0-9]{8}$/.test(result.run?.id || '')) {
@@ -109,6 +111,7 @@ async function submit() {
   }
 }
 document.documentElement.lang=locale;
+caseNavigation(locale);
 document.querySelector('nav').setAttribute('aria-label',t('workspace'));
 document.querySelectorAll('[data-t]').forEach(node=>{node.textContent=t(node.dataset.t);});
 $('activity-link').href=activityUrl(parentRunId);

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Kowloon Bay · Sim-BIM</title>
+  <link rel="stylesheet" href="/static/parcel.css">
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><svg viewBox="0 0 32 32" width="29" height="29" aria-hidden="true"><path fill="#254fde" d="M0 19 9 15v15H0zm10-3 6-4v18h-6zM16 2h15v15H16z"/><path fill="none" stroke="#254fde" stroke-width="1.5" d="M23.5 17H31v13h-7.5z"/></svg>Sim-BIM</div>
+    <span class="product-name" data-t="parcelWorkspace">Parcel workspace</span>
+    <div class="header-tools">
+      <a id="exportLink" class="button" href="/api/parcel/export?lang=en" download><i data-icon="download"></i><span data-t="download">Download snapshot</span></a>
+      <span id="offlineLabel" class="offline-label" hidden data-t="offline">Offline snapshot</span>
+      <div class="language" role="group" data-aria="language"><button type="button" data-lang="en" lang="en" aria-pressed="true">EN</button><button type="button" data-lang="zh-CN" lang="zh-CN" aria-pressed="false">中文</button></div>
+    </div>
+  </header>
+  <main>
+    <header class="site-heading">
+      <div><p class="location"><i data-icon="pin"></i><span data-t="location">Hong Kong</span></p><h1 data-t="title">Kowloon Bay</h1></div>
+      <div class="counter" aria-live="polite"><span class="count-line"><strong id="completeCount">—</strong><span aria-hidden="true">/</span><span id="unitCount">—</span></span><span data-t="completedBuildings">buildings with a Sim-BIM</span></div>
+    </header>
+    <div id="notice" role="alert" hidden><span id="noticeText"></span><button type="button" id="dismiss" data-aria="close"><i data-icon="x"></i></button></div>
+    <div class="parcel-layout">
+      <section class="scene-card" data-aria="scene">
+        <div class="scene-heading">
+          <h2 data-t="parcelView">Parcel view</h2>
+          <label class="switch"><input id="bimSwitch" type="checkbox" role="switch" aria-label="Sim-BIM"><span class="switch-track" aria-hidden="true"></span><span>Sim-BIM</span></label>
+        </div>
+        <div id="viewport" data-aria="viewportHelp">
+          <div class="camera-tools" role="group" data-aria="camera">
+            <button type="button" class="camera-button" data-view="all" data-aria="overview" data-title="overview"><i data-icon="overview"></i><span data-t="overview">Overview</span></button>
+            <button type="button" class="camera-button" data-view="top" data-aria="top" data-title="top"><i data-icon="top"></i><span data-t="top">Top</span></button>
+            <button type="button" class="camera-button" data-view="selected" data-aria="focus" data-title="focus" disabled><i data-icon="focus"></i><span data-t="focus">Focus</span></button>
+          </div>
+          <div id="loading" role="status"><span id="loadText"></span><progress id="progress"></progress></div>
+          <span id="selectedMarker" hidden></span>
+        </div>
+        <div class="scene-foot"><span class="layer-key"><i id="layerDot"></i><span id="layerLabel"></span></span><span class="gesture" data-t="gesture">Click to select · Drag to orbit · Scroll to zoom</span></div>
+      </section>
+      <aside id="sidebar" data-aria="buildings">
+        <section id="catalog">
+          <div class="panel-title"><h2 data-t="buildings">Buildings</h2><span id="catalogCount" class="catalog-count"></span></div>
+          <label class="search-box"><i data-icon="search"></i><input type="search" id="search" data-aria="search" data-placeholder="search" placeholder="Find a building, e.g. KB-023" autocomplete="off"></label>
+          <div id="buildingList" class="building-list"></div>
+        </section>
+        <section id="detail" hidden>
+          <div class="detail-top"><button id="back" type="button" class="back"><i data-icon="back"></i><span data-t="buildings">Buildings</span></button></div>
+          <div class="detail-heading"><div><h2 id="unitId"></h2><p id="unitInfo"></p></div><button id="newRun" class="button primary" type="button"><i data-icon="plus"></i><span data-t="newRun">New run</span></button></div>
+          <div class="history-header"><h3 data-t="runHistory">Run history</h3><span id="runCount"></span></div>
+          <p id="rankHint" class="rank-hint" hidden data-t="rankHint">The first ranked run supplies the parcel model.</p>
+          <div id="history"></div>
+        </section>
+      </aside>
+    </div>
+    <footer>© The Government of the Hong Kong SAR (Lands Department)</footer>
+  </main>
+  <script src="/static/parcel-vendor/three.min.js"></script>
+  <script src="/static/parcel-vendor/OrbitControls.js"></script>
+  <script src="/static/parcel-vendor/GLTFLoader.js"></script>
+  <script src="/static/parcel-i18n.js"></script>
+  <script src="/static/parcel-scene.js"></script>
+  <script src="/static/parcel.js"></script>
+</body>
+</html>
