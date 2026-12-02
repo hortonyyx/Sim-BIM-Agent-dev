@@ -11,6 +11,7 @@ import time
 from src.agent.viewer_publication import VIEWER_FILENAME
 from src.run_trace.privacy import public_value
 from . import runs, storage
+from .parcel_history import RegisteredHistory
 from .storage import InputError, inside, locked, read_json, resolved_path, save_json
 
 
@@ -134,6 +135,10 @@ class ParcelCatalog:
             raise InputError("建筑工作区路径无效。", "Invalid unit workspace.")
         return path
 
+    def history(self, identity):
+        self.workspace(identity)
+        return RegisteredHistory(self.root, self._units[identity])
+
     def run(self, identity, run_id):
         workspace = self.workspace(identity)
         path = runs.run_dir(workspace, run_id)
@@ -186,10 +191,18 @@ class ParcelCatalog:
             node = _read_run(directory, details)
             if node:
                 nodes[node["id"]] = node
-        roots = _trees(nodes, state)
+        history = self.history(identity)
+        nodes.update({row["id"]: row for row in history.nodes(details)})
+        order = state["order"]
+        # The registered showcase is the initial selection. Saved manual order always comes first.
+        if history.preferred and history.preferred not in order:
+            order = [*order, history.preferred]
+        roots = _trees(nodes, {**state, "order": order})
         best = next((r for r in roots if r["rankable"]), None)
         result = {"id": identity, "revision": state["revision"], "runCount": len(nodes),
                   "rootId": best["id"] if best else None, "nodeId": best["adoptedId"] if best else None}
+        if history.names:
+            result["names"] = history.names
         if details:
             result["roots"] = roots
         return result, state

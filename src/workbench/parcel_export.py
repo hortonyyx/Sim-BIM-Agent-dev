@@ -43,6 +43,12 @@ def _index(payload):
     return re.sub(r'<script src="/static/([^"]+)"></script>', inline, html)
 
 
+def render_run_page(payload, template=None):
+    if template is None:
+        template = (STATIC / "parcel-offline-run.html").read_text("utf-8")
+    return template.replace("/*__RUN_PAYLOAD__*/null", _inline_json(payload))
+
+
 def _trajectory(directory):
     events = {}
     cursor = None
@@ -72,26 +78,30 @@ def build_snapshot(catalog, scene, locale="en") -> Path:
                 case = catalog.case(identity)
                 cases[identity] = case
                 summaries.append({k: v for k, v in case.items() if k != "roots"})
+                history = catalog.history(identity) if any(
+                    node.get("historical") for branch in case["roots"] for node in branch["nodes"]
+                ) else None
                 for branch in case["roots"]:
                     for node in branch["nodes"]:
                         run_id = node["id"]
-                        directory = catalog.run(identity, run_id)
+                        registered = bool(node.get("historical"))
+                        directory = None if registered else catalog.run(identity, run_id)
                         prefix = f"runs/{identity}/{run_id}/"
                         node["traceUrl"] = prefix + "trace.html"
                         if node["modelReady"]:
-                            archive.write(inside(directory, VIEWER_FILENAME), prefix + VIEWER_FILENAME)
+                            path = history.artifact(run_id, VIEWER_FILENAME) if registered else inside(directory, VIEWER_FILENAME)
+                            archive.write(path, prefix + VIEWER_FILENAME)
                             node["modelUrl"] = prefix + "model.html"
                         base = {"unit": identity, "node": node, "locale": locale, "rootId": branch["id"],
                                 "parentTrace": any(n["id"] == node["parentId"] for n in branch["nodes"])}
                         if node["modelReady"]:
-                            page = template.replace("/*__RUN_PAYLOAD__*/null", _inline_json({**base, "view": "model"}))
+                            page = render_run_page({**base, "view": "model"}, template)
                             archive.writestr(prefix + "model.html", page)
-                        trace = _trajectory(directory)
+                        trace = history.trajectory(run_id) if registered else _trajectory(directory)
                         payload = {**base, "view": "trace", **trace}
-                        archive.writestr(prefix + "trace.html",
-                                         template.replace("/*__RUN_PAYLOAD__*/null", _inline_json(payload)))
+                        archive.writestr(prefix + "trace.html", render_run_page(payload, template))
                         if run_id == case["nodeId"]:
-                            model = geometry_for_run(directory, unit)
+                            model = history.geometry(run_id) if registered else geometry_for_run(directory, unit)
                             if model:
                                 geometry[identity] = model
             archive.writestr("index.html", _index({"scene": scene, "overview": {"cases": summaries},

@@ -80,20 +80,21 @@ body.model{height:100vh;height:100dvh;display:flex;flex-direction:column}.model 
     area.replaceChildren();
     if (!data.events.length) { area.append(make('p',tr('No public events recorded.','没有已记录的公开事件。'),'muted')); return; }
     const steps = new Map(), workers = new Map();
-    const stepKey = r => [r.attempt,r.turn,r.step].join('/');
+    const hasSteps = r => ['harness','codex','sim-bim'].includes(r.source);
+    const stepKey = r => [r.source,r.attempt,r.turn,r.step].join('/');
     // A public step/tool ID can have several lifecycle updates. Python has merged
     // those fields; group the resulting rows without discarding any public event.
     for (const row of data.events) {
-      if (row.source === 'harness' && row.kind === 'step') steps.set(stepKey(row),eventRow(row));
+      if (hasSteps(row) && row.kind === 'step') steps.set(stepKey(row),eventRow(row));
     }
     for (const row of data.events) {
       if (row.source === 'worker') {
         const task = row.task || row.parent || row.id;
         if (!workers.has(task)) workers.set(task,disclosure(label('worker') + ' · ' + task));
         workers.get(task).append(eventRow(row));
-      } else if (row.source === 'harness' && row.kind === 'step') {
+      } else if (hasSteps(row) && row.kind === 'step') {
         area.append(steps.get(stepKey(row)));
-      } else if (row.source === 'harness' && ['tool','message'].includes(row.kind) && steps.has(stepKey(row))) {
+      } else if (hasSteps(row) && ['tool','message'].includes(row.kind) && steps.has(stepKey(row))) {
         const child = eventRow(row); child.classList.add('child');
         steps.get(stepKey(row)).append(child);
       } else { area.append(eventRow(row)); }
@@ -107,7 +108,7 @@ body.model{height:100vh;height:100dvh;display:flex;flex-direction:column}.model 
     document.documentElement.lang = locale;
     document.title = data.unit + ' · ' + (modelPage ? 'Sim-BIM' : tr('Run activity','运行轨迹'));
     $('brand').textContent = 'Sim-BIM · ' + data.unit;
-    anchor('back',tr('Back to building','返回该栋建筑'),'../../../index.html',data.unit);
+    anchor('back',tr('Back to building','返回该栋建筑'),data.parcelUrl || '../../../index.html',data.unit);
     anchor('parent',tr('Parent run','父版本轨迹'),data.parentTrace ? '../' + node.parentId + '/trace.html' : null);
     anchor('alternate',modelPage ? tr('Run activity','运行轨迹') : tr('View model','查看模型'),
       modelPage ? 'trace.html' : node.modelReady ? 'model.html' : null);
@@ -116,8 +117,8 @@ body.model{height:100vh;height:100dvh;display:flex;flex-direction:column}.model 
     if (frame) { frame.src = href('Sim-BIM.html'); return; }
     $('title').textContent = tr('Run activity','运行轨迹') + ' · ' + data.unit;
     $('status').textContent = [node.id,label(node.status),node.config.coordinator.model].filter(Boolean).join(' · ');
-    $('message').textContent = node.message || '';
-    $('message').hidden = !node.message;
+    $('message').textContent = node.messageTranslations?.[locale] || node.message || '';
+    $('message').hidden = !$('message').textContent;
     $('settingsTitle').textContent = tr('Run configuration and input materials','运行配置与输入素材');
     $('settings').textContent = Object.entries(node.config).map(([k,v])=>label(k)+'\n'+
       (typeof v === 'string' ? v : JSON.stringify(v,null,2))).join('\n\n');

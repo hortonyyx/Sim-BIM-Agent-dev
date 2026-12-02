@@ -76,7 +76,8 @@ aside{border-left:1px solid var(--line);min-width:0;min-height:0;overflow:auto;s
 .row-button{min-height:39px;width:100%;display:flex;align-items:center;gap:8px;text-align:left;border-bottom:1px solid #e7eaf0;padding:5px 2px}
 .row-id,#unitId{font-family:"IBM Plex Mono",Consolas,monospace}
 .row-id{font-size:13px;font-weight:600;letter-spacing:-.025em}
-.row-meta{margin-left:auto}
+.row-meta{margin-left:auto;flex-shrink:0}
+.row-name{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row-button [data-icon]{color:#8793a2;width:13px}
 .status-dot.ready{background:var(--success)}
 .back{gap:5px;font-size:12px;color:var(--muted);padding:3px 0;border-radius:3px}

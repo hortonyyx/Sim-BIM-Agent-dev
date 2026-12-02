@@ -8,12 +8,13 @@ from urllib.parse import urlencode
 
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.routing import Route
 
 from src.agent.viewer_publication import VIEWER_FILENAME
 from .parcel_catalog import ParcelCatalog
 from .parcel_geometry import geometry_for_run
+from .parcel_history import HISTORY_ID
 from .runs import workspace_tag
 from .storage import InputError, LOCALES, ROOT
 
@@ -67,6 +68,12 @@ class ParcelSite:
         for root in info["roots"]:
             for node in root["nodes"]:
                 rid = node["id"]
+                if node.get("historical"):
+                    base = f"/api/parcel/history/{unit}/{rid}/"
+                    node["traceUrl"] = base + "trace.html"
+                    if node["modelReady"]:
+                        node["modelUrl"] = base + "model.html"
+                    continue
                 node["traceUrl"] = "/static/run.html?" + urlencode({"unit": unit, "id": rid})
                 if node["modelReady"]:
                     node["modelUrl"] = f"/static/viewer.html?unit={unit}#/results/{tag}/{rid}/{VIEWER_FILENAME}"
@@ -85,9 +92,31 @@ class ParcelSite:
 
     def geometry(self, unit, rid):
         catalog = self.catalog()
+        if HISTORY_ID.fullmatch(rid):
+            history = catalog.history(unit)
+            if rid not in history.records:
+                raise InputError("未找到历史运行。", "Historical run not found.", 404)
+            return history.geometry(rid)
         directory = catalog.run(unit, rid)
         model = next(model for model in catalog.units() if model["id"] == unit)
         return geometry_for_run(directory, model)
+
+    def history_page(self, unit, rid, asset, locale):
+        from .parcel_export import render_run_page
+        history = self.catalog().history(unit)
+        if rid not in history.records or asset not in ("trace.html", "model.html", VIEWER_FILENAME):
+            raise InputError("未找到历史成果。", "Historical result not found.", 404)
+        if asset == VIEWER_FILENAME:
+            return FileResponse(history.artifact(rid, asset), media_type="text/html")
+        node = next(n for n in history.nodes(True) if n["id"] == rid)
+        node.pop("_finishedNs")
+        if asset == "model.html" and not node["modelReady"]:
+            raise InputError("未找到历史模型。", "Historical model not found.", 404)
+        payload = {"node": node, "unit": unit, "rootId": rid, "parentTrace": False, "locale": locale,
+                   "parcelUrl": "/parcel", "view": "model" if asset == "model.html" else "trace"}
+        if asset == "trace.html":
+            payload.update(history.trajectory(rid))
+        return HTMLResponse(render_run_page(payload), headers={"Cache-Control": "no-store"})
 
     def routes(self):
         async def page(_):
@@ -114,6 +143,13 @@ class ParcelSite:
         async def geometry(request):
             return JSONResponse(await run_in_threadpool(self.geometry, request.path_params["unit"], request.path_params["rid"]))
 
+        async def history(request):
+            p = request.path_params
+            lang = request.query_params.get("lang", "en")
+            if lang not in LOCALES:
+                raise InputError("语言无效。", "Unsupported language.")
+            return await run_in_threadpool(self.history_page, p["unit"], p["rid"], p["asset"], lang)
+
         async def prepare(request):
             unit = request.path_params["unit"]
             body = await request.json()
@@ -136,4 +172,5 @@ class ParcelSite:
                 Route("/api/parcel/scene", scene), Route("/api/parcel/overview", overview),
                 Route("/api/parcel/case/{unit}", case, methods=["GET", "POST"]),
                 Route("/api/parcel/geometry/{unit}/{rid}", geometry),
+                Route("/api/parcel/history/{unit}/{rid}/{asset}", history),
                 Route("/api/parcel/prepare/{unit}", prepare, methods=["POST"]), Route("/api/parcel/export", export)]
