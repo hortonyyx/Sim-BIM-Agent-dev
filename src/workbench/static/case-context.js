@@ -12,7 +12,8 @@ export function caseURL(path) {
 export function caseNavigation(locale) {
   const district = document.querySelector('[data-parcel-link]');
   if (district && caseUnit) {
-    const target = caseURL('/parcel');
+    const target = caseURL('/static/building.html');
+    district.dataset.t = 'buildingRuns';
     target.searchParams.set('lang', locale);
     district.href = target.href;
     district.hidden = false;

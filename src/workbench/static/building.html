@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Sim-BIM</title>
+  <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/building.css">
+  <script type="module" src="/static/building.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <a class="brand" href="/parcel" id="home"><img src="/static/mark.svg" width="28" height="28" alt="">Sim-BIM</a>
+    <nav aria-label="Location">
+      <a id="district" href="/parcel"></a>
+      <a id="building" hidden></a>
+    </nav>
+    <div class="language" role="group" aria-label="Language">
+      <button type="button" lang="en" data-lang="en">EN</button>
+      <button type="button" lang="zh-CN" data-lang="zh-CN">中文</button>
+    </div>
+  </header>
+  <main>
+    <header class="page-heading">
+      <div><h1 id="heading"></h1><p id="context"></p></div>
+      <div class="operations">
+        <button id="map-choice" class="action" hidden></button>
+        <button id="launch" class="action primary" disabled></button>
+      </div>
+    </header>
+    <div id="notice" role="alert" hidden></div>
+    <section id="content" aria-busy="true"></section>
+  </main>
+  <dialog id="map-dialog" aria-labelledby="map-title">
+    <header><h2 id="map-title"></h2><button id="close" class="square"></button></header>
+    <form id="map-options"></form>
+  </dialog>
+</body>
+</html>

@@ -27,7 +27,7 @@ from src.agent.viewer_publication import VIEWER_FILENAME
 from src.agent.geometry.thickness_options import PRESETS_MM
 
 from .connections import Connections
-from .parcel_site import ParcelSite
+from .trace_detail import trace_routes
 from .revisions import begin_revision
 from .runs import OUTPUT_FILE, begin, latest, run_dir, status_at, workspace_tag
 from .trace import run_history, trace_page
@@ -156,12 +156,18 @@ class Workbench:
 
 def create_app(workbench=None, *, warm=True, parcel_root=None):
     main_service = workbench or Workbench()
-    parcel = ParcelSite(parcel_root)
+    # The local research build includes this optional module. Public builds omit it.
+    parcel = None
+    if (STATIC.parent / "parcel_site.py").is_file():
+        from . import parcel_site
+        parcel = parcel_site.ParcelSite(parcel_root)
 
     def context(request):
         unit = request.query_params.get("unit")
         if unit is None:
             return main_service
+        if parcel is None:
+            raise InputError("未找到该页面。", "Page not found.", 404)
         return main_service.for_building(parcel.catalog().workspace(unit))
 
     @asynccontextmanager
@@ -177,7 +183,8 @@ def create_app(workbench=None, *, warm=True, parcel_root=None):
         return JSONResponse({"product": "Sim-BIM Agent", "installation": installation_id()})
 
     async def state(request):
-        return JSONResponse(await run_in_threadpool(lambda: context(request).snapshot()))
+        data = await run_in_threadpool(lambda: context(request).snapshot())
+        return JSONResponse({**data, "parcelAvailable": parcel is not None})
 
     async def api(request: Request):
         service = context(request)
@@ -204,6 +211,8 @@ def create_app(workbench=None, *, warm=True, parcel_root=None):
             await run_in_threadpool(service.connections.manage, body)
             response = {"connections": service.connections.view(service.prefs["locale"])}
         elif action == "revisions":
+            if service.preferences is None and isinstance(body.get("draft"), dict) and body["draft"].get("northAngle") is not None:
+                raise InputError("建筑朝向由地块定位决定。", "Orientation is fixed by the parcel.")
             result = await run_in_threadpool(begin_revision, service.root(), body, service.connections.view)
             response = {"run": result}
         elif action == "runs":
@@ -243,7 +252,7 @@ def create_app(workbench=None, *, warm=True, parcel_root=None):
         p = request.path_params
         root = Path(main_service.prefs["workspace"]) if main_service.prefs.get("workspace") else None
         if root is None or workspace_tag(root) != p["tag"]:
-            root = parcel.tagged_workspace(p["tag"])
+            root = parcel.tagged_workspace(p["tag"]) if parcel else None
         if root is None:
             raise InputError("未找到结果。", "Result not found.", 404)
         directory = run_dir(root, p["run_id"])
@@ -290,7 +299,7 @@ def create_app(workbench=None, *, warm=True, parcel_root=None):
         return JSONResponse({"error": "请求格式无效。" if response_locale(request) == "zh-CN" else "Invalid request."}, status_code=400)
 
     app = Starlette(lifespan=lifespan, exception_handlers={InputError: input_error, ValueError: malformed, KeyError: malformed},
-        routes=[*parcel.routes(), Route("/", home), Route("/api/instance", instance), Route("/api/state", state), Route("/api/run", run_status),
+        routes=[*(parcel.routes() if parcel else []), *trace_routes(context), Route("/", home), Route("/api/instance", instance), Route("/api/state", state), Route("/api/run", run_status),
                 Route("/api/run/trace", run_trace), Route("/api/runs", history),
                 Route("/api/assets/{asset_id}", asset), Route("/api/{action}", api, methods=["POST"]),
                 Route("/results/{tag}/{run_id}/{file:path}", output),
@@ -308,8 +317,7 @@ def create_app(workbench=None, *, warm=True, parcel_root=None):
                 request.url.path != "/api/blocks" and not request.headers.get("content-type", "").startswith("application/json")):
             return JSONResponse({"error": "Invalid request type."}, status_code=403)
         response = await call_next(request)
-        if request.url.path.startswith("/api/") or request.url.path in {
-                "/static/viewer.html", "/static/viewer-draft.js", "/static/viewer-host.js"}:
+        if request.url.path.startswith(("/api/", "/static/")):
             response.headers["Cache-Control"] = "no-store"
         return response
 

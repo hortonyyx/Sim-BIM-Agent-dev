@@ -80,7 +80,8 @@ def main(argv=None):
     desk = commands.add_parser("workbench", help="open the local modelling workspace in your browser")
     desk.add_argument("--port", type=int, help="override the installation's local port (0 chooses any free port)")
     desk.add_argument("--no-browser", action="store_true")
-    desk.add_argument("--parcel", action="store_true", help="open the district showcase")
+    if (ROOT / "src/workbench/parcel_site.py").is_file():
+        desk.add_argument("--parcel", action="store_true", help="open the district showcase")
     commands.add_parser("doctor", help="verify installed files and dependencies without contacting a model")
     sample = commands.add_parser("demo", help="build a small synthetic BIM locally, without a model")
     sample.add_argument("--output", type=Path, required=True)
@@ -109,7 +110,7 @@ def main(argv=None):
     try:
         if args.action == "workbench":
             from src.workbench.server import serve
-            return serve(args.port, not args.no_browser, parcel=args.parcel)
+            return serve(args.port, not args.no_browser, parcel=getattr(args, "parcel", False))
         identity = doctor()
         if args.action == "doctor":
             result = identity

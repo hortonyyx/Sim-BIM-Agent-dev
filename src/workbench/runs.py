@@ -37,6 +37,14 @@ def run_dir(root, identity):
     return inside(root, "runs/" + identity)
 
 
+def version_snapshot():
+    """Bind the readable authoring release to the frozen run, never to the current UI."""
+    registry = read_json(ROOT / "src/agent_runtime/agent_versions.json")
+    projection = registry.get("product_projection", {})
+    return {line + "Version": projection.get(f"source_{line}_version") or registry[f"current_{line}_version"]
+            for line in ("domain", "runtime")}
+
+
 def freeze(root, target, draft):
     materials, blocks = {}, []
     if not draft["coordinator"]:
@@ -81,7 +89,7 @@ def freeze(root, target, draft):
         save_json(target / "inputs/building.json", {"declarations": [
             {"block": bid, "file": name, "content": read_json(path)} for bid, name, path in declarations]})
         materials["building_input"] = "building.json"
-    save_json(target / "input.json", {"schema": "sim-bim-run.v1", "revision": draft["revision"],
+    save_json(target / "input.json", {"schema": "sim-bim-run.v1", **version_snapshot(), "revision": draft["revision"],
               "locale": draft["locale"], "blocks": blocks, "taskBrief": draft["taskBrief"],
               "thicknessCandidatesMm": draft.get("thicknessCandidatesMm", {}),
               "coordinator": draft["coordinator"], "workers": draft["workers"]})

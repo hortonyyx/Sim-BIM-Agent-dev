@@ -16,13 +16,6 @@
   "resources": [
     "src/workbench/static/index.html",
     "src/workbench/static/case-context.js",
-    "src/workbench/static/parcel.html",
-    "src/workbench/static/parcel.css",
-    "src/workbench/static/parcel.js",
-    "src/workbench/static/parcel-i18n.js",
-    "src/workbench/static/parcel-scene.js",
-    "src/workbench/static/parcel-offline-run.html",
-    "src/workbench/static/GLTFLoader.js",
     "src/workbench/static/app.js",
     "src/workbench/static/connection-form.js",
     "src/workbench/static/thickness.js",
@@ -43,7 +36,9 @@
     "src/dsh_runtime/host-network.cjs",
     "scripts/tool_scripts/vendor/three.min.js",
     "scripts/tool_scripts/vendor/OrbitControls.js",
-    "scripts/tool_scripts/vendor/README.md"
+    "scripts/tool_scripts/vendor/README.md",
+    "src/workbench/static/trace-view.js",
+    "src/workbench/static/trace.css"
   ],
   "resource_copies": {
     "src/dsh_runtime/deepseek_harness.yml": "AI_agent/workflow/configs/deepseek_harness.yml"
@@ -91,5 +86,18 @@
     "trimesh": "trimesh",
     "typing_extensions": "typing-extensions",
     "yaml": "pyyaml"
-  }
+  },
+  "local_parcel_resources": [
+    "src/workbench/static/parcel.html",
+    "src/workbench/static/parcel.css",
+    "src/workbench/static/parcel.js",
+    "src/workbench/static/parcel-i18n.js",
+    "src/workbench/static/parcel-scene.js",
+    "src/workbench/static/parcel-offline-run.html",
+    "src/workbench/static/GLTFLoader.js",
+    "src/workbench/static/building.html",
+    "src/workbench/static/building.css",
+    "src/workbench/static/building.js",
+    "src/workbench/static/parcel-basemap.js"
+  ]
 }

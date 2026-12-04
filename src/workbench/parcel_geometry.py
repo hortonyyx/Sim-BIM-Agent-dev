@@ -9,13 +9,14 @@ from pathlib import Path
 import re
 
 import numpy as np
-from shapely import constrained_delaunay_triangles
+from shapely import constrained_delaunay_triangles, union_all
 from shapely.errors import GEOSException
 from shapely.geometry import Polygon
 
 from src.agent.geometry.mesh_bim_frame import source_to_observation, validate_mesh_frame
 from src.agent.geometry.source_bim import source_view_geometry
 from src.agent.geometry.surfaces import polygon_normal
+from src.agent.roles import ROOM_TYPES, normalize
 from .storage import InputError, inside, read_json
 
 
@@ -48,14 +49,20 @@ def _project(source_bytes, model_id, mesh_hash):
     # holes for apertures, and the rules for physically open or uncertain enclosure regions.
     display = source_view_geometry(source)
     point_ids, triangles, edges = {}, defaultdict(list), set()
+    # Keep one indexed mesh per kind. Palette entries line up with its triangles
+    # and use the same pinned room catalogue as the standard zone viewer.
+    roles = display.get("roles") or {}
+    palette = defaultdict(list)
 
     def point_id(point):
         key = tuple(point)
         return point_ids.setdefault(key, len(point_ids))
 
-    def add_face(kind, ring, holes=(), segments=()):
+    def add_face(kind, ring, holes=(), segments=(), color=None):
         for triangle in _triangulate([ring, *holes]):
             triangles[kind].extend(point_id(p) for p in triangle)
+            if color is not None:
+                palette[kind].append(color)
         for a, b in segments:
             edges.add(tuple(sorted((point_id(a), point_id(b)))))
 
@@ -66,14 +73,20 @@ def _project(source_bytes, model_id, mesh_hash):
             kind = "wall" if surface["type"] == "Wall" else "slab"
             if part.get("enclosure_condition") == "unknown":
                 kind = "uncertain"
-            add_face(kind, part["verts"], part["holes"], part["edge_segments"])
+            role = normalize(roles.get(surface.get("zone")))
+            color = ROOM_TYPES.get(role, ROOM_TYPES["unknown"])["color"] if roles else "#ffffff"
+            add_face(kind, part["verts"], part["holes"], part["edge_segments"],
+                     color if kind != "uncertain" else None)
     for window in display["windows"]:
         add_face("window", window["verts"])
     for opening in display["openings"]:
         if opening.get("partner") and opening["name"] > opening["partner"]:
             continue
-        if opening["kind"] == "door" and opening["state"] == "closed":
-            add_face("door", opening["verts"])
+        kind = "door" if opening["kind"] == "door" else "passage"
+        if opening["state"] != "closed":
+            kind += "_open"
+        ring = opening["verts"]
+        add_face(kind, ring, segments=zip(ring, ring[1:] + ring[:1]))
 
     if not triangles["wall"] or not triangles["slab"]:
         return None
@@ -84,8 +97,14 @@ def _project(source_bytes, model_id, mesh_hash):
     world[:, 2] *= -1
     if not np.isfinite(world).all():
         return None
-    return {"modelId": model_id, "positions": world.round(4).ravel().tolist(),
-            "triangles": dict(triangles), "edges": [i for edge in sorted(edges) for i in edge],
+    # Orthographic silhouette in the parcel plane, deduplicating repeated floors.
+    indexes = np.array(triangles["slab"]).reshape(-1, 3)
+    rings = {tuple(sorted(map(tuple, triangle))) for triangle in world[indexes][:, :, [0, 2]].round(3)}
+    outline = union_all([poly for ring in rings if (poly := Polygon(ring)).area > 1e-5])
+    footprints = [list(poly.exterior.coords)[:-1] for poly in getattr(outline, "geoms", [outline])
+                  if poly.geom_type == "Polygon" and not poly.is_empty]
+    return {"modelId": model_id, "positions": world.round(4).ravel().tolist(), "footprints": footprints,
+            "triangles": dict(triangles), "colors": dict(palette), "edges": [i for edge in sorted(edges) for i in edge],
             "bounds": [world.min(axis=0).tolist(), world.max(axis=0).tolist()]}
 
 

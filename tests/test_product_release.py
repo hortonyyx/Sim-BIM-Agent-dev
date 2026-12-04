@@ -20,6 +20,15 @@ def test_payload_keeps_runtime_resources_and_excludes_development_evidence():
                                     cwd=ROOT).decode().split("\0")
     sources = {name: (ROOT / name).read_bytes() for name in files if name and (ROOT / name).is_file()}
     selected, origins, _, _ = project_sources(sources)
+    assert not any(p.startswith(("src/workbench/parcel_", "src/workbench/static/parcel",
+                                 "src/workbench/static/building.")) for p in selected)
+    private, _, profile, _ = project_sources(sources, local_parcel=True)
+    assert "src/workbench/parcel_site.py" in private and "src/workbench/static/building.html" in private
+    assert profile["local_only"]
+    from scripts.release.sync_product_repo import require_public
+    require_public({"files": selected})
+    with pytest.raises(ValueError, match="cannot be published"):
+        require_public({"files": private})
     assert {"src/agent/data/room_types.json", "src/agent_runtime/model_profiles.json",
             "scripts/tool_scripts/vendor/three.min.js", "README.md", "config.mesh.example.json",
             "config.orchestrator.example.json", "src/dsh_runtime/product.py",

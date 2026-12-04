@@ -95,6 +95,10 @@ def _project_harness(row, attempt, position, state):
     if phase == "text" and row.get("text"):
         state[3] = 1
         return _compact(**base, id=f"{prefix}:text:{position}", kind="message", text=_text(row["text"]))
+    if phase in {"turn_start", "user", "context", "input", "final", "error"}:
+        return _compact(**base, id=f"{prefix}:event:{position}", kind="input" if phase in {
+            "turn_start", "user", "context", "input"} else "session", action=phase,
+            status="failed" if phase == "error" else "recorded")
     if phase in {"session", "turn_end"}:
         status = "running"
         if phase == "turn_end":
@@ -137,6 +141,9 @@ def _project_worker(row):
         yield _compact(**base, id=f"w:{task}:step:{request}", kind="step",
                        model=_text(remote.get("remote_alias"), 160), text=text or None,
                        status="running" if kind == "adapter_request" else "completed")
+    if kind in {"context", "tool_presentation", "response_truncation", "control"}:
+        yield _compact(**base, id=f"w:{task}:event:{row.get('event_id')}", kind="input",
+                       action=kind, status="recorded")
     if kind in {"tool_invocation", "tool_execution"}:
         call = _text(payload.get("call_id"), 240)
         if call:
@@ -148,6 +155,20 @@ def _project_worker(row):
 
 def _project_retry(row, position):
     action = row.get("event")
+    turn = row.get("turn")
+    if row.get("arm") == "dsh" and type(turn) is int and action in {"request", "response", "first_event"}:
+        return _compact(source="relay", id=f"wire:{turn}", kind="wire", wire=turn,
+                        model=_text(row.get("upstream_model") or row.get("model"), 160),
+                        started=_when(row.get("time")) if action == "request" else None,
+                        ended=_when(row.get("time")) if action == "response" else None,
+                        first=row.get("seconds") if action == "first_event" else None,
+                        duration=row.get("seconds") if action == "response" else None,
+                        usage=_fields(row.get("usage"), ("input_tokens", "output_tokens", "total_tokens",
+                                                       "prompt_tokens", "completion_tokens")))
+    if action in {"relay_error", "run_failure_classified", "verified_host_finish", "native_session_resumed"}:
+        return _compact(source="runtime", id=f"runtime:{position}", kind="session", action=action,
+                        status="failed" if action in {"relay_error", "run_failure_classified"} else "recorded",
+                        time=_when(row.get("time")))
     if action in {"automatic_request_recovery", "automatic_delivery_continuation"}:
         return _compact(source="runtime", id=f"retry:{position}", kind="retry", action=action,
                         attempt=row.get("attempt", 0) + 1, time=_when(row.get("time")),
@@ -198,7 +219,7 @@ def _page(directory, cursor):
                 state[0] = file.tell()
                 row = json.loads(raw)
                 if source == "worker":
-                    events.extend(_project_worker(row))
+                    events.extend(dict(event, ref=f"{source}.{position}") for event in _project_worker(row))
                     continue
                 if source == "retry":
                     event = _project_retry(row, position)
@@ -210,7 +231,7 @@ def _page(directory, cursor):
                         events.append({"source": "harness", "attempt": int(source), "turn": state[1],
                                        "step": state[2], "id": f"h{source}:{state[1]}:{state[2]}",
                                        "kind": "step", "status": "failed"})
-                    events.append(event)
+                    events.append(dict(event, ref=f"{source}.{position}"))
             else:
                 more |= bool(file.peek(1))
     encoded = json.dumps([directory.name, states], separators=(",", ":")).encode()

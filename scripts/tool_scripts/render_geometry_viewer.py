@@ -60,12 +60,22 @@ _APP_JS = r"""
   const ENC_REGIONS = GEO.enclosure_regions || [];
   const ZONES = (GEO.zones || []).slice().sort((a, b) => b.length - a.length);
   const SOURCE = GEO.source_model || null;
-  const viewerDraft = SimBimViewerDraft.create(GEO.draft_model_id);
+  const preview=location.hash==='#preview';
+  const fixedNorth=preview || new URLSearchParams(location.search).get('parcel')==='1';
+  if(preview) document.documentElement.classList.add('model-preview');
+  // Cards never open a draft bridge, load saved annotations, or access calibration controls.
+  const viewerDraft = preview ? {state:{northAngle:null,notes:[],instructions:''}} :
+    SimBimViewerDraft.create(GEO.draft_model_id);
+  if(fixedNorth){
+    const clearBearing=()=>{viewerDraft.state.northAngle=null;};
+    clearBearing();window.addEventListener('viewer-draft-change',clearBearing);
+  }
   const SOURCE_MAP = SOURCE ? (SOURCE.derived || {}) : {};
   const SOURCE_SPACES = Object.fromEntries(((SOURCE && SOURCE.spaces) || []).map(s=>[s.id,s]));
   const SOURCE_BOUNDARIES = Object.fromEntries(((SOURCE && SOURCE.boundaries) || []).map(b=>[b.id,b]));
   let confidenceView=false, editView=false;
-  let modelOpacity=1;
+  let modelOpacity=preview ? 0.6 : 1;
+  if(preview) $('opacity').value=String(modelOpacity);
   const GRADE_COLORS=[0xb3bac4,0x40145f,0x74399e,0xa46ec7,0xcfabe4,0xf2e6f7];
   const GRADE_LABELS=['Unassessed','Assumed','Indirect support','Partial support','Strong support','Direct evidence'];
   // resolve a window's zone: its parent surface's zone first (parent = "<wall>_<i>"),
@@ -216,7 +226,7 @@ _APP_JS = r"""
   const dl2=new THREE.DirectionalLight(0xffffff,0.3); dl2.position.set(-1,1,0.5); scene.add(dl2);
   const grid=new THREE.GridHelper(radius*6,76,0xd8dee6,0xe5e9ee); grid.rotateX(Math.PI/2);
   grid.material.transparent=true;grid.material.opacity=.48;grid.material.depthWrite=false;
-  grid.position.set(center.x, center.y, bb.min.z); scene.add(grid);
+  grid.position.set(center.x, center.y, bb.min.z); if(!preview) scene.add(grid);
 
   // ---- small text labels (axes + compass) ----
   function label(txt, color, scl){
@@ -228,10 +238,10 @@ _APP_JS = r"""
   // small axis ticks at the origin corner
   const guideSize=Math.max(radius*.35,Math.min(radius,Math.max(size.x,size.y)*1.2));
   const aL=guideSize*.16, aLab=guideSize*.045;
-  const axes=new THREE.AxesHelper(aL); axes.position.copy(bb.min); scene.add(axes);
+  const axes=new THREE.AxesHelper(aL); axes.position.copy(bb.min); if(!preview) scene.add(axes);
   [['x',0xcc1111,new THREE.Vector3(aL*1.25,0,0)],['y',0x11aa11,new THREE.Vector3(0,aL*1.25,0)],
    ['z',0x1111cc,new THREE.Vector3(0,0,aL*1.25)]].forEach(([t,col,off])=>{
-    const s=label(t,'#'+col.toString(16).padStart(6,'0'),aLab); s.position.copy(bb.min).add(off); scene.add(s); });
+    const s=label(t,'#'+col.toString(16).padStart(6,'0'),aLab); s.position.copy(bb.min).add(off); if(!preview) scene.add(s); });
   // Anchor the compass just outside the south edge so it orbits and exports with the model.
   const footprint=Math.max(size.x,size.y)||radius;
   const compassRadius=Math.max(footprint*.062,Math.min(radius*.052,footprint*.16));
@@ -261,7 +271,7 @@ _APP_JS = r"""
   for(const marker of [northLabel,modelNorthLabel]){
     marker.position.set(0,1.27,.04);compass.add(marker);
   }
-  scene.add(compass);
+  if(!preview) scene.add(compass);
   const northHandle=$('northHandle'), northForm=$('northForm'), northInput=$('northBearing');
   let confirmedBearing=viewerDraft.state.northAngle ?? sourceBearing, compassDrag=null;
   let northSaveTimer=0;
@@ -281,7 +291,7 @@ _APP_JS = r"""
     showBearing(confirmedBearing);
   }
   function openCompassEdit(){
-    if(!northForm.hidden) return;
+    if(fixedNorth || !northForm.hidden) return;
     if(editView) editMarkers.cancel();
     northForm.hidden=false;northHandle.setAttribute('aria-expanded','true');
     syncCompassStorage();
@@ -355,6 +365,7 @@ _APP_JS = r"""
   const compassScreen=new THREE.Vector3();
   let compassLayout='';
   function positionCompassControls(){
+    if(fixedNorth) return;
     const w=viewport.clientWidth,h=viewport.clientHeight;
     compassScreen.copy(compass.position).project(camera);
     const x=(compassScreen.x+1)*w/2,y=(1-compassScreen.y)*h/2;
@@ -565,7 +576,7 @@ _APP_JS = r"""
 
   // The admitted mesh is an offline reference, never a source-BIM entity or pick target.
   const referenceMeshes=[], referenceGroup=new THREE.Group(); scene.add(referenceGroup);
-  const reference=GEO.textured_mesh;
+  const reference=preview ? null : GEO.textured_mesh;
   $('meshControls').hidden=!reference;
   let textureFailures=0;
   if(reference){
@@ -978,6 +989,7 @@ _APP_JS = r"""
     }) ?? floors[floors.length-1]);
   }
   function handleClick(ev){
+    if(preview) return;
     if(measuring){ const r=renderer.domElement.getBoundingClientRect();
       const p=snapPick(ev.clientX-r.left, ev.clientY-r.top); if(!p) return;
       if(measurePts.length>=2) clearPair();  // continuous: a new click starts a fresh pair (only latest shown)
@@ -1215,13 +1227,41 @@ _APP_JS = r"""
   applyLocale(new URLSearchParams(location.search).get('lang')==='zh-CN' ? 'zh-CN' : 'en');
   applyOpacity(); refreshColors(); applyExplode(); defaultView();
   if(location.hash==='#edit') setViewMode($('editTab'));
+  // The revision browser keeps one camera relative to the model when comparing siblings.
+  // Render static cards only on demand so a grid of models does not run many animation loops.
+  let previewFrame=0;
+  function drawPreview(){
+    if(!previewFrame) previewFrame=requestAnimationFrame(()=>{previewFrame=0;renderer.render(scene,camera);});
+  }
+  if(preview){
+    const view=new URLSearchParams(location.search).get('view')?.split(',').map(Number);
+    if(view?.length===6 && view.every(n=>Number.isFinite(n) && Math.abs(n)<100)){
+      const offset=new THREE.Vector3(...view.slice(0,3));
+      if(offset.length()>0.001){
+        controls.target.copy(center).addScaledVector(new THREE.Vector3(...view.slice(3)),radius);
+        camera.position.copy(controls.target).addScaledVector(offset,radius);
+        cameraMoved=true;controls.update();
+      }
+    }
+    controls.addEventListener('change',drawPreview);
+    controls.addEventListener('end',()=>{
+      if(window.parent===window || !/^https?:$/.test(location.protocol)) return;
+      const offset=camera.position.clone().sub(controls.target).divideScalar(radius);
+      const pan=controls.target.clone().sub(center).divideScalar(radius);
+      window.parent.postMessage({type:'sim-bim:preview-view',view:[...offset.toArray(),...pan.toArray()]},location.origin);
+    });
+    renderer.domElement.addEventListener('webglcontextrestored',drawPreview);
+    drawPreview();
+  }
   new ResizeObserver(()=>{
     const w=viewport.clientWidth,h=viewport.clientHeight;
     if(!w || !h) return;
     camera.aspect=w/h;camera.updateProjectionMatrix();renderer.setSize(w,h,false);
     if(!cameraMoved) defaultView();
     sizeMeasureMarkers();
+    if(preview) drawPreview();
   }).observe(viewport);
+  if(preview) return;
   (function loop(){ requestAnimationFrame(loop); controls.update(); renderer.render(scene,camera);
     positionCompassControls();if(editView) editMarkers.frame(); })();
 })();
@@ -1505,6 +1545,12 @@ _STYLE = r"""
     .pick-head {padding-top:9px;}
   }
   @media (max-height:530px) and (min-width:651px) { .masthead {height:46px;} }
+  html.model-preview, .model-preview body {height:100%;min-height:0;overflow:hidden;background:#f4f6f8;}
+  .model-preview .masthead, .model-preview #panel, .model-preview .stage > :not(#app) {display:none!important;}
+  .model-preview .viewer {display:block;height:100%;}
+  .model-preview .stage {height:100%;min-height:0;max-height:none;}
+  .model-preview canvas {cursor:grab;}
+  .model-preview canvas:active {cursor:grabbing;}
 """
 
 _HTML = r"""<!doctype html>

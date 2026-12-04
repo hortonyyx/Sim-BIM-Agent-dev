@@ -81,6 +81,11 @@ function applyState(next) {
   if (next.workspaceError) notice(next.workspaceError,true);
 }
 function renderLanguage() {
+  const parcelLink = document.querySelector('[data-parcel-link]');
+  if (parcelLink && !caseUnit) {
+    parcelLink.hidden = !state.parcelAvailable;
+    parcelLink.href = '/parcel?lang=' + state.locale;
+  }
   caseNavigation(state.locale);
   document.documentElement.lang=state.locale;
   document.querySelectorAll('[data-t]').forEach(e=>{e.textContent=t(e.dataset.t);});
@@ -376,7 +381,7 @@ function fileButton(asset, compact, number) {
   const label=t('file')+' '+number+' · '+asset.name;
   const b=button(mark(t('preview'),label),()=>preview(asset),{style:'file-preview',iconOnly:true});
   const thumb=el('span','thumb'), copy=el('span','file-copy');
-  if (asset.kind==='image') {const img=el('img');img.alt='';img.draggable=false;img.src=asset.url;img.loading='lazy';thumb.append(img);}
+  if (asset.kind==='image') {const img=el('img');img.alt='';img.draggable=false;img.src=asset.file ? asset.url : caseURL(asset.url).href;img.loading='lazy';thumb.append(img);}
   else thumb.append(icon(asset.kind));
   copy.append(el('span','file-name',asset.name));
   if (!compact) {

@@ -65,10 +65,17 @@ class RuntimeImports(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def project_sources(sources):
+def project_sources(sources, *, local_parcel=False):
     profile = json.loads(sources[PROFILE])
     if profile.get("schema_version") != "sim-bim-product-profile.v1":
         raise ValueError("Unknown product profile")
+    # Parcel UI and its Python module graph belong to the thesis installation only.
+    extras = profile.pop("local_parcel_resources", [])
+    if local_parcel:
+        profile["resources"].extend(extras)
+        profile["local_only"] = True
+    else:
+        sources = {name: data for name, data in sources.items() if not name.startswith("src/workbench/parcel_")}
     modules = {module_name(p): p for p in sources
                if p.endswith(".py") and p.startswith(("src/", "scripts/"))}
     dynamic = ast.parse(sources["src/agent/bim_inputs.py"].decode("utf-8-sig"))

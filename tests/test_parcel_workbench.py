@@ -49,6 +49,9 @@ def test_building_tabs_keep_separate_inputs_runs_and_model_links(tmp_path, monke
         (directory / "Sim-BIM.html").write_text(unit)
         result = client.get(f"/api/parcel/case/{unit}").json()["roots"][0]["nodes"][0]
         assert "mode=edit" in result["editUrl"]
+        assert result["previewUrl"].endswith("?parcel=1#preview")
+        assert client.get(result["previewUrl"]).text == unit
+        assert client.post("/api/revisions?unit=" + unit, json={"draft": {"northAngle": 20}}).status_code == 400
         assert client.get(f"/api/run/trace?unit={unit}&id={rid}").json()["meta"]["workspace_name"] == unit
         assert client.get(f"/results/{workspace_tag(ws)}/{rid}/Sim-BIM.html").text == unit
     assert client.get("/api/runs").json() == {"runs": []}

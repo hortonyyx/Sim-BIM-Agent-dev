@@ -24,7 +24,7 @@ def committed_sources(root, commit):
         return {item.name: tree.extractfile(item).read() for item in tree if item.isfile()}
 
 
-def build(destination: Path):
+def build(destination: Path, *, local_parcel=False):
     from src.agent_runtime.agent_registry import release_records, source_commit
     destination = destination.expanduser().resolve()
     if destination.exists():
@@ -39,7 +39,7 @@ def build(destination: Path):
     release_records(ROOT)
     commit = source_commit(ROOT)
     sources = committed_sources(ROOT, commit)
-    payload, origins, profile, imports = project_sources(sources)
+    payload, origins, profile, imports = project_sources(sources, local_parcel=local_parcel)
     requirements = with_dependencies(sources, payload, origins, profile, imports)
     destination.mkdir(parents=True)
     for relative, data in sorted(payload.items()):
@@ -70,4 +70,6 @@ def build(destination: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    print(json.dumps(build(parser.parse_args().destination), indent=2))
+    parser.add_argument("--local-parcel", action="store_true", help="private desktop only, never publish")
+    args = parser.parse_args()
+    print(json.dumps(build(args.destination, local_parcel=args.local_parcel), indent=2))

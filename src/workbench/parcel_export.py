@@ -19,7 +19,7 @@ SCRIPTS = {
     "parcel-vendor/three.min.js": VENDOR / "three.min.js",
     "parcel-vendor/OrbitControls.js": VENDOR / "OrbitControls.js",
     "parcel-vendor/GLTFLoader.js": STATIC / "GLTFLoader.js",
-    **{file: STATIC / file for file in ("parcel-i18n.js", "parcel-scene.js", "parcel.js")},
+    **{file: STATIC / file for file in ("parcel-i18n.js", "parcel-basemap.js", "parcel-scene.js", "parcel.js")},
 }
 
 

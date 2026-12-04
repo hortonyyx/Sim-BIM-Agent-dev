@@ -47,6 +47,33 @@ def _configuration(draft, case):
             "parameters": parameters, "edits": edits}
 
 
+def _failure_reason(directory):
+    terminal = inside(directory, "production/control/terminal.json")
+    if not terminal.is_file():
+        return None
+    try:
+        result = read_json(terminal)
+    except (OSError, ValueError):
+        return None
+    failure = result.get("failure") or {}
+    code = failure.get("code", "")
+    if code == "wall_budget_reached":
+        pair = ("超过运行时限，未交付模型。", "Time limit reached before delivery.")
+    elif failure.get("category") == "budget_exhausted":
+        pair = ("已达到运行预算，未交付模型。", "Run budget exhausted before delivery.")
+    elif "auth" in code:
+        pair = ("模型连接验证失败。", "Model authentication failed.")
+    elif failure.get("external") or failure.get("category") in ("provider", "provider_error"):
+        pair = ("模型服务请求失败。", "The model request failed.")
+    elif result.get("status") == "cancelled":
+        pair = ("运行已取消。", "Run cancelled.")
+    elif failure.get("message"):
+        pair = ("建模中断，请查看运行轨迹。", "Modelling stopped. See run activity.")
+    else:
+        return None
+    return dict(zip(("zh-CN", "en"), pair))
+
+
 def _read_run(directory, details):
     frozen = inside(directory, "input.json")
     status_file = inside(directory, "status.json")
@@ -67,10 +94,13 @@ def _read_run(directory, details):
     if details:
         if result.get("message"):
             node["message"] = public_value(result["message"])
+        if status == "failed" and (reason := _failure_reason(directory)):
+            node["messageTranslations"] = reason
         case_path = inside(directory, "case.json")
         cases = read_json(case_path)["cases"] if case_path.is_file() else []
         case = next((row for row in cases if row.get("case_id") == directory.name), {})
         node["config"] = public_value(_configuration(draft, case))
+        node["domainVersion"] = draft.get("domainVersion", "")
     return node
 
 
@@ -99,7 +129,13 @@ def _trees(nodes, state):
         chosen = state["adopted"].get(identity, identity)
         usable = {n["id"] for n in branch if n["modelReady"]}
         adopted = (chosen if chosen in usable else identity) if eligible else None
-        roots.append({"id": identity, "nodes": sorted(branch, key=lambda n: (n["id"] != identity, n["id"])),
+        # Selection is explicit. A newly finished child must never move an existing choice.
+        parents = {n["parentId"] for n in branch if n["modelReady"]}
+        for n in branch:
+            n["representativeEligible"] = bool(eligible and n["modelReady"] and n["kind"] == "edit"
+                                               and n["id"] not in parents)
+        roots.append({"id": identity, "representativeId": adopted if adopted != identity else None,
+                      "nodes": sorted(branch, key=lambda n: (n["id"] != identity, n["id"])),
                       "adoptedId": adopted, "rankable": eligible})
     roots.sort(key=lambda r: (not r["rankable"], order.get(r["id"], len(order)),
                               nodes[r["id"]]["_finishedNs"] if r["rankable"] else 0, r["id"]))
@@ -192,10 +228,11 @@ class ParcelCatalog:
             if node:
                 nodes[node["id"]] = node
         history = self.history(identity)
-        nodes.update({row["id"]: row for row in history.nodes(details)})
+        hidden = set(state.get("hiddenHistoryIds", ()))
+        nodes.update({row["id"]: row for row in history.nodes(details) if row["id"] not in hidden})
         order = state["order"]
         # The registered showcase is the initial selection. Saved manual order always comes first.
-        if history.preferred and history.preferred not in order:
+        if history.preferred in nodes and history.preferred not in order:
             order = [*order, history.preferred]
         roots = _trees(nodes, {**state, "order": order})
         best = next((r for r in roots if r["rankable"]), None)
@@ -218,7 +255,7 @@ class ParcelCatalog:
         with locked(workspace):
             current, state = self._read(identity, True)
             if not isinstance(body, dict) or type(body.get("revision")) is not int or body["revision"] != state["revision"]:
-                raise InputError("排名已更新，请刷新后重试。", "The ranking changed. Refresh and try again.", 409)
+                raise InputError("版本选择已更新，请刷新后重试。", "The selection changed. Refresh and try again.", 409)
             eligible = {r["id"]: r for r in current["roots"] if r["rankable"]}
             if set(body) == {"revision", "order"}:
                 order = body["order"]
@@ -226,12 +263,21 @@ class ParcelCatalog:
                         or len(order) != len(eligible) or set(order) != eligible.keys()):
                     raise InputError("请按顺序提交全部已交付首建。", "Rank every delivered independent run.", 409)
                 state["order"] = order
+            elif set(body) == {"revision", "mapRootId"}:
+                key = body["mapRootId"]
+                if not isinstance(key, str) or key not in eligible:
+                    raise InputError("请选择有模型的跑测。", "Choose a run with a model.", 409)
+                state["order"] = [key] + [rid for rid in state["order"] if rid != key]
             elif set(body) == {"revision", "rootId", "nodeId"}:
                 key, selected = body["rootId"], body["nodeId"]
-                if not isinstance(key, str) or key not in eligible or not any(
-                        n["id"] == selected and n["modelReady"] for n in eligible[key]["nodes"]):
-                    raise InputError("请选择本次首建分支下的已交付模型。", "Choose a delivered version from this tree.", 409)
-                state["adopted"][key] = selected
+                if not isinstance(key, str) or key not in eligible:
+                    raise InputError("请选择已交付的跑测。", "Choose a completed run.", 409)
+                if selected is None or selected == key:
+                    state["adopted"].pop(key, None)
+                elif any(n["id"] == selected and n["representativeEligible"] for n in eligible[key]["nodes"]):
+                    state["adopted"][key] = selected
+                else:
+                    raise InputError("请选择本次跑测中已完成的末端修订。", "Choose a completed leaf of this run.", 409)
             else:
                 raise InputError("排名更新无效。", "Invalid ranking update.")
             state["revision"] += 1

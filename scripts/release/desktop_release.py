@@ -245,6 +245,7 @@ def release_status(repo, publication):
 
 
 def publish(install, cache, staging_root, *, tag, notes_file):
+    sync.require_public(sync.read_release(install))
     repo = repository(cache)
     state = current_state(install, cache, repo)
     if not state["desktop_verified"]:

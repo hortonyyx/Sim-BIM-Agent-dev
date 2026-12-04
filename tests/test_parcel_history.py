@@ -83,6 +83,21 @@ def test_historical_catalog_ranking_and_identity(registered):
         cat.case(UNIT)
 
 
+def test_hide_registered_records_without_removing_or_replacing_them(registered):
+    cat = registered
+    original = cat.history(UNIT)
+    before = {p: digest(p) for p in original.directory.rglob("*") if p.is_file()}
+    settings = cat.workspace(UNIT) / "parcel-selection.json"
+    state = {"revision": 1, "order": [SECOND], "adopted": {}, "hiddenHistoryIds": list(original.records)}
+    save_json(settings, state)
+    empty = cat.case(UNIT)
+    assert not empty["roots"] and empty["nodeId"] is None and empty["runCount"] == 0
+    assert cat.overview()["cases"][0]["names"]["zh-CN"] == "德福大厦"
+    save_json(settings, {**state, "hiddenHistoryIds": []})
+    assert cat.case(UNIT)["nodeId"] == SECOND and cat.case(UNIT)["runCount"] == 3
+    assert before == {p: digest(p) for p in original.directory.rglob("*") if p.is_file()}
+
+
 def test_historical_http_snapshot_and_immutability(registered, monkeypatch):
     cat = registered
     def scene():

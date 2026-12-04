@@ -8,6 +8,7 @@ import trimesh
 
 from src.agent.geometry.source_bim import build_source_bim
 from src.agent.geometry.source_model import _digest
+from src.agent.roles import ROOM_TYPES
 from src.workbench.parcel_geometry import _triangulate, geometry_for_run
 from test_source_bim import three_rooms
 
@@ -56,6 +57,10 @@ def test_delivered_model_registered_without_fitting_or_recentering(delivery):
     np.testing.assert_allclose(window.min(axis=0), [-3,-4,-3])
     np.testing.assert_allclose(window.max(axis=0), [-2,-3,-3])
     assert len(data["triangles"]["wall"]) and len(data["edges"])
+    for kind in ("wall", "slab"):
+        assert len(data["colors"][kind]) * 3 == len(data["triangles"][kind])
+        assert set(data["colors"][kind]) == {ROOM_TYPES["office"]["color"]}
+    assert sum(Polygon(loop).area for loop in data["footprints"]) == pytest.approx(36)
 
 
 def test_mismatched_geometry_does_not_replace_original(delivery):

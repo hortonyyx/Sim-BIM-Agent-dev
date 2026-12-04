@@ -149,6 +149,12 @@ def publish_lock(root):
         path.unlink()
 
 
+def require_public(manifest):
+    if (manifest.get("projection", {}).get("profile", {}).get("local_only")
+            or "src/workbench/parcel_site.py" in manifest.get("files", {})):
+        raise ValueError("The local parcel installation cannot be published. Build the public profile.")
+
+
 def synchronize(release, repository, *, report=None, apply=False):
     release, repository = safe_root(release), safe_root(repository)
     if release.is_relative_to(repository) or repository.is_relative_to(release):
@@ -156,6 +162,7 @@ def synchronize(release, repository, *, report=None, apply=False):
     if (release / ".git").exists():
         raise ValueError("Publish a verified export, not a Git checkout")
     after = read_release(release)
+    require_public(after)
     before = repository_state(repository)
     plan = describe(before, after)
     if not apply:

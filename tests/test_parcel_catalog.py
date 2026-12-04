@@ -178,6 +178,28 @@ def test_history_rank_and_adopt(catalog):
             catalog.run(case, run_id)
 
 
+def test_representative_is_one_optional_leaf_and_map_has_a_separate_root(catalog):
+    for item, parent in [(ROOT, None), (ROOT2, None), (EDIT, ROOT), (EDIT2, EDIT), (ACTIVE, ROOT)]:
+        run_record(catalog, item, parent)
+    original = catalog.case(UNIT)["roots"][0]
+    assert original["representativeId"] is None and original["adoptedId"] == ROOT
+    def choose(rev, node):
+        return catalog.update(UNIT, {"revision": rev, "rootId": ROOT, "nodeId": node})
+    with pytest.raises(storage.InputError):
+        choose(0, EDIT)
+    assert choose(0, EDIT2)["nodeId"] == EDIT2
+    assert choose(1, ACTIVE)["nodeId"] == ACTIVE
+    pending = run_record(catalog, FAILED, ACTIVE, status="failed")
+    assert catalog.case(UNIT)["nodeId"] == ACTIVE
+    storage.save_json(pending / "status.json", {"status": "completed"})
+    assert catalog.case(UNIT)["nodeId"] == ACTIVE
+    assert catalog.update(UNIT, {"revision": 2, "mapRootId": ROOT2})["nodeId"] == ROOT2
+    reset = choose(3, None)
+    assert reset["nodeId"] == ROOT2
+    assert reset["roots"][1]["representativeId"] is None and reset["roots"][1]["adoptedId"] == ROOT
+    assert catalog.update(UNIT, {"revision": 4, "mapRootId": ROOT})["nodeId"] == ROOT
+
+
 def test_concurrent_updates_detect_stale_clients_and_orphans(catalog):
     run_record(catalog, ROOT)
     run_record(catalog, ROOT2)

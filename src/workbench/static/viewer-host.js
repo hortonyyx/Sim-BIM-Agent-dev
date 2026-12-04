@@ -1,6 +1,6 @@
 import { byId as $, element as el } from './dom.js';
 import { tr } from './language.js';
-import { caseURL, caseNavigation } from './case-context.js';
+import { caseURL, caseNavigation, caseUnit } from './case-context.js';
 
 const path=location.hash.slice(1), locale=new URL(location.href).searchParams.get('lang')==='zh-CN'?'zh-CN':'en';
 const [, , workspaceTag, parentRunId]=path.split('/');
@@ -31,6 +31,7 @@ function watchDelivery(viewerUrl) {
     if (!frame.hasAttribute('src')) {
       loadedVersion=version;
       const target=new URL(viewerUrl);target.searchParams.set('rev',version || String(Date.now()));
+      if (caseUnit) target.searchParams.set('parcel','1');
       if (new URLSearchParams(location.search).get('mode')==='edit') target.hash='edit';
       frame.src=target.href;
     } else if (version) {
@@ -42,9 +43,9 @@ function watchDelivery(viewerUrl) {
   window.addEventListener('pageshow',event=>{if (event.persisted) checkVersion();});
 }
 function changed(modelId,value,hasInlineButton) {
-  model=modelId;draft=value;
+  model=modelId;draft=caseUnit?{...value,northAngle:null}:value;
   fallback.hidden=hasInlineButton;
-  fallback.disabled=!value.notes.length && !value.instructions.trim() && value.northAngle===null;
+  fallback.disabled=!draft.notes.length && !draft.instructions.trim() && draft.northAngle===null;
 }
 function review() {
   if (dialog.open || !draft || !(draft.notes.length || draft.instructions.trim() || draft.northAngle!==null)) return;

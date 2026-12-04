@@ -77,6 +77,7 @@ class ParcelSite:
                 node["traceUrl"] = "/static/run.html?" + urlencode({"unit": unit, "id": rid})
                 if node["modelReady"]:
                     node["modelUrl"] = f"/static/viewer.html?unit={unit}#/results/{tag}/{rid}/{VIEWER_FILENAME}"
+                    node["previewUrl"] = f"/results/{tag}/{rid}/{VIEWER_FILENAME}?parcel=1#preview"
                     node["editUrl"] = f"/static/viewer.html?unit={unit}&mode=edit#/results/{tag}/{rid}/{VIEWER_FILENAME}"
         return info
 
