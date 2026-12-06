@@ -1691,8 +1691,9 @@ For every ordinary add/replace/remove/copy, include reason and nonempty source_r
  "reason":"Correct measured exterior extent","source_refs":["mesh_004 span"]}.
 If parsing fails, examine failed_batch.syntax and use the returned retry_arguments
 with syntax_edit:{offset,old,new} for one exact local correction. Verify a suggested
-edit before submitting. For multiple redundant closing brackets inspect the returned
-syntax_edits list and submit that exact list only if every deletion is intended.
+edit before submitting. For 2–6 redundant closers or missing final ] brackets on
+batch.changes, review syntax_edits at original offsets. Submit the exact returned
+list only if every proposed deletion or insertion is intended.
 Never repeat a long batch to fix one delimiter.
 If an unapplied patch fails before saving a draft, failed_batch gives its id/hash
 and original base arguments. Reuse them with operations_json as

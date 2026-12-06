@@ -193,6 +193,48 @@ def _scattered_closers(count):
     return raw + "]", edits, values
 
 
+def _missing_changes_closers(count):
+    raw, edits, values = "[", [], []
+    for i in range(count):
+        values.append(f'楼层 {i} 🏢 "}}]{{[" \\ }}]}}')
+        group = json.dumps(_compact(["append", "/assumptions", [values[-1]]]), ensure_ascii=False)
+        raw += ("," if i else "") + group[:-2] + " \n "
+        edits.append({"offset": len(raw), "old": "", "new": "]"})
+        raw += "}"
+    return raw + "," + json.dumps(_compact(["add", "/assumptions/-", "tail"])) + "]", edits, values
+
+
+@pytest.mark.parametrize("count", [2, 4, 6])
+def test_missing_batch_changes_closers_require_exact_approval_and_preserve_all_rows(base, count):
+    kit, args = base
+    raw, edits, values = _missing_changes_closers(count)
+    batch = reject(kit, args, raw)
+    assert batch["syntax"]["syntax_edits"] == edits and len(kit.calls) == 1
+    retry = batch["retry_arguments"]["operations_json"]
+    modified = json.loads(retry)
+    modified["syntax_edits"][-1]["new"] = "]]"
+    assert "exactly match" in subject.patch_parametric(kit, json.dumps(modified), **args)["error"]
+    assert len(kit.calls) == 1
+    result = subject.patch_parametric(kit, retry, **args)
+    audit = json.loads((kit.run / result["parametric"]["patch"]["file"]).read_bytes())
+    assert audit["retry"]["syntax_edits"] == edits
+    assert [row["value"] for row in audit["operations"]] == values + ["tail"]
+    assert subject.patch_parametric(kit, retry, **args)["retry_receipt"]["status"] == "reused"
+    assert len(kit.calls) == 2
+
+
+def test_no_multi_insertion_for_other_arrays_nested_changes_invalid_rows_or_mixed_errors(base):
+    kit, args = base
+    raw, edits, _ = _missing_changes_closers(2)
+    i = edits[1]["offset"]
+    nested = '{"op":"add","path":"/assumptions/-","value":{"op":"batch","changes":[["remove","/a"]}}'
+    for invalid in (raw.replace('"changes"', '"source_info"'), raw.replace('"batch"', '"add"'),
+                    "[" + nested + "," + nested + "]", raw.replace('"append"', '"invalid"'),
+                    raw[:i] + "]]" + raw[i:], _missing_changes_closers(7)[0]):
+        assert "syntax_edits" not in reject(kit, args, invalid)["syntax"]
+    assert len(kit.calls) == 1
+
+
 @pytest.mark.parametrize("count", [2, 6])
 def test_multiple_closers_one_explicit_retry_uses_original_offsets_and_preserves_strings(base, count):
     kit, args = base

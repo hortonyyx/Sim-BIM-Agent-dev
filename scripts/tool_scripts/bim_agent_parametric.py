@@ -905,6 +905,43 @@ def _redundant_closers(raw, offset):
     return None
 
 
+def _missing_batch_closers(raw, offset):
+    """Allow only a missing terminal ] on a top-level batch's changes member."""
+    edits = []
+    for _ in range(6):
+        if raw[offset:offset + 1] != "}" or not raw[:offset].rstrip().endswith("]"):
+            return None
+        try:
+            # Closing the current array, its object and the outer array must
+            # consume the whole prefix. This rules out nested values or rows.
+            prefix = _load(raw[:offset] + "]}]")
+            group = prefix[-1]
+            if (not isinstance(group, dict) or group.get("op") != "batch"
+                    or next(reversed(group)) != "changes" or not group["changes"]):
+                return None
+            edits.append({"offset": offset - len(edits), "old": "", "new": "]"})
+            raw = raw[:offset] + "]" + raw[offset:]
+            try:
+                parsed = _load(raw)
+            except json.JSONDecodeError as error:
+                offset = error.pos
+                continue
+            if len(edits) < 2 or not isinstance(parsed, list):
+                return None
+            expanded = expand_batch_operations(parsed)
+            if all(isinstance(op, dict) and op.get("op") in
+                   ("add", "replace", "remove", "test", "copy") for op in expanded):
+                return edits
+            return None
+        except (ValueError, RecursionError):
+            return None
+    return None
+
+
+def _multiple_delimiters(raw, offset):
+    return _redundant_closers(raw, offset) or _missing_batch_closers(raw, offset)
+
+
 def _compact_target(operations, details):
     """Pin the repair to the rejected raw row or its header, never an expanded index."""
     i, j = details["operation_index"], details["change_index"]
@@ -931,7 +968,7 @@ def _save_failed_batch(toolkit, base, operations, error, retry=None):
         digest = hashlib.sha256(raw.encode()).hexdigest()
         start = max(0, offset - 96)
         suggestion = _delimiter_suggestion(raw, offset)
-        multiple = None if suggestion else _redundant_closers(raw, offset)
+        multiple = None if suggestion else _multiple_delimiters(raw, offset)
         details = {"kind": "parametric_patch_syntax", "offset": offset, "context_start": start,
                    "context": raw[start:offset + 96], "suggested": bool(suggestion or multiple)}
         record.update(raw_operations_json=raw, raw_sha256=digest, error_details=details, retry_of=error.retry)
@@ -944,7 +981,7 @@ def _save_failed_batch(toolkit, base, operations, error, retry=None):
         if multiple:
             details["syntax_edits"] = multiple
             changes = {"syntax_edits": multiple}
-            contract = ("To approve all suggested redundant closers, submit retry_arguments unchanged. "
+            contract = ("To approve all suggested delimiter corrections, submit retry_arguments unchanged. "
                         "syntax_edits only accepts the exact list at original Unicode offsets. Alternatively "
                         "replace syntax_edits with a single syntax_edit {offset,old,new} in the shown context. "
                         "Omit overlays/inferences. No change applied until retry and full validation.")
@@ -996,11 +1033,11 @@ def _retry_syntax(record, submitted, reference, base):
         # Do not trust new offsets from the caller, or a modified saved suggestion.
         if (not isinstance(edits, list) or not 2 <= len(edits) <= 6
                 or _json(edits) != _json(details.get("syntax_edits"))
-                or _json(edits) != _json(_redundant_closers(raw, details["offset"]))):
-            raise ValueError("syntax_edits must exactly match the original redundant closer suggestion")
+                or _json(edits) != _json(_multiple_delimiters(raw, details["offset"]))):
+            raise ValueError("syntax_edits must exactly match the original delimiter suggestion")
         for change in reversed(edits):
             i = change["offset"]
-            raw = raw[:i] + raw[i + 1:]
+            raw = raw[:i] + change["new"] + raw[i + len(change["old"]):]
         retry = {"failed_batch": reference, "syntax_edits": edits,
                  "request_sha256": _digest({"batch": reference, "base": base, "syntax_edits": edits})}
         return raw, retry
