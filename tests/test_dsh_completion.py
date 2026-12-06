@@ -23,6 +23,20 @@ def fixture():
     return raw, body, response, resumed
 
 
+def test_fresh_relay_retains_the_verified_key_after_delivery_resume(monkeypatch, tmp_path):
+    raw, body, response, resumed = fixture()
+    raw['prompt_cache_key'] = body['prompt_cache_key'] = resumed['prompt_cache_key'] = 'original-session'
+    monkeypatch.setattr(relay, 'MODEL', 'fixture')
+    monkeypatch.setattr(relay, 'CONTROL', tmp_path)
+    monkeypatch.setattr(relay, 'audit', lambda *a, **kw: None)
+    tool = {'type': 'function', 'function': {'name': 'finish_bim', 'parameters': {'type': 'object'}}}
+    session = relay.Session([{'role': 'user', 'content': 'fixture'}], [tool], {})
+    session.requests = 1
+    session.delivery_requested = True
+    session.completion_checkpoint = delivery_checkpoint(raw, body, response)
+    assert session.request(resumed)['prompt_cache_key'] == session.initial['prompt_cache_key'] == 'original-session'
+
+
 @pytest.mark.parametrize('persisted', [False, True])
 def test_plain_text_continues_only_from_captured_upstream_history(persisted):
     raw, body, response, resumed = fixture()

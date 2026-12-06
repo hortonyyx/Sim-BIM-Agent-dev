@@ -982,9 +982,11 @@ def test_delivery_keeps_numeric_contradiction_and_calibration_warning_with_empty
     result = toolkit.delivery(built["candidate"], selection_origin="agent_selected")
     assert result["generation"]["unresolved"] == []
     assert result["wall_dimension_report"]["findings"][0]["code"] == "same_wall_endpoint_order"
-    assert result["source_image_feedback"]["current_source_projections"][0]["calibration_warnings"]
+    warnings = result["source_image_feedback"]["current_source_projections"][0]["calibration_warnings"]
+    warning = next(w for w in warnings if w["type"] == "cross_axis_disagreement")
     page = (run / "delivery.html").read_text(encoding="utf-8")
-    assert "-0.48" in page and ("cross-axis" in page.lower() or "disagree" in page)
+    assert "-0.48" in page and f'{warning["relative_deviation"]:.2%}' in page
+    assert "请核对两轴的尺寸界线端点和标注值" in page or "Recheck the extension-line endpoints" in page
     # A new candidate replaces only the evidence, not the source objects.
     d["start"]["side"], d["end"]["side"] = "negative", "positive"
     updated = apply_proposal_edits(proposal, [{"op":"set_wall_references", "wall_references":proposal["wall_references"],
@@ -1371,7 +1373,9 @@ class _ParametricFunctionToolkit:
                                architectural_regularization=architectural_regularization))
         if self.reject:
             return saved_result({'error': 'synthetic source constraint',
-                                 'error_stage': 'source_hard_constraints'}, audit_written=True)
+                                 'error_stage': 'source_hard_constraints',
+                                 'regularization': {'status': 'rejected', 'rejections': [
+                                     {'message': 'synthetic source constraint', 'lines': []}]}}, audit_written=True)
         candidate = f'candidate_{len(list(self.run.glob("candidate_*"))) + 1:02d}'
         folder = self.run / candidate
         folder.mkdir()

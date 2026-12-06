@@ -241,6 +241,23 @@ def image_body():
     return body
 
 
+def test_compact_history_preserves_prefix_until_a_whole_group_can_be_evicted(tmp_path):
+    from src.dsh_runtime.image_history import ImageHistory
+    history = ImageHistory(tmp_path, batches=3, compact_results=True)
+    complete = image_body()
+    # Initial scope, opaque item and four batches of one call and one result.
+    four = {**complete, 'input': complete['input'][:10]}
+    four['input'][3]['output'].append({'type': 'input_text', 'text': 'archived coordinates ' * 8000})
+    projected, audit = history.project(four)
+    assert audit['retained_image_batches'] == [2, 3]
+    assert audit['result_history']['archived_parts'] == 1
+    assert history.restore_full(projected) == four
+    following, audit = history.project(complete)
+    assert following['input'][:10] == projected['input']
+    assert audit['retained_image_batches'] == [2, 3, 4]
+    assert history.restore_full(following) == complete
+
+
 def test_auth_disconnect_is_external_without_submitting_or_replaying_model_request(tmp_path):
     import threading
     import time
