@@ -294,6 +294,52 @@ def _reply_bytes(value):
     return len(json.dumps(value, ensure_ascii=False).encode('utf-8'))
 
 
+def _mesh_patch_receipt(reply, document):
+    """Prefer the actual edit handle and delta over previews of audit JSON.
+
+    Only fold static contracts on a verified parametric save with a full
+    hash-bound report. Keep errors, repair evidence and non-passing audits.
+    """
+    selection = document.get("source_plan_selection") or {}
+    if not isinstance(selection, dict):
+        return reply
+    if selection.get("deferred_floor_ids"):
+        attachments = pick(selection, ("attached_floor_ids", "deferred_floor_ids", "read_any_floor"))
+        if not isinstance(reply.get("source_plan_selection", {}).get("attached_floor_ids"), list):
+            reply["plan_attachments"] = attachments
+    plan = document.get("parametric") or {}
+    if (not isinstance(plan, dict) or not document.get("mesh_frame") or not document.get("source_geometry_ready")
+            or plan.get("status") != "current" or not plan.get("patch")
+            or (document.get("source_validation") or {}).get("status") != "pass"
+            or (document.get("edit_route") or {}).get("patch_allowed") is not True):
+        return reply
+    route = reply.get("edit_route")
+    if isinstance(route, dict) and route.get("patch_allowed") is True:
+        for key in ("generic_contract", "patch_contract"):
+            route.pop(key, None)
+    if isinstance(reply.get("parametric"), dict) and "reference" in reply["parametric"]:
+        reply["parametric"] = pick(plan, ("status", "plan_sha256", "patch", "fidelity"))
+    precision = document.get("building_precision") or {}
+    placement = precision.get("wall_placement") or {}
+    if (precision.get("status") == "pass" and precision.get("total") == 0
+            and not any(precision.get(k) for k in ("items", "evidence_errors", "warnings", "warning_count"))
+            and not placement.get("items") and not placement.get("delivery_blocked")
+            and not (precision.get("changes") or {}).get("resolved")
+            and isinstance(reply.get("building_precision"), dict) and "reference" in reply["building_precision"]):
+        reply["building_precision"] = {
+            **pick(precision, ("status", "total", "counts", "not_checked")),
+            "wall_placement": pick(placement, ("status", "reason", "checked_positions", "total")),
+            "coverage": pick(precision.get("coverage") or {}, ("floors_without_tolerance",
+                "orthogonal_wall_lines", "nonorthogonal_walls_not_checked", "nonorthogonal_space_ids_not_checked")),
+        }
+    # All sections remain readable by JSON pointer on the original details_file.
+    if "report_view" in reply and "details_file" in reply:
+        reply.pop("report_view")
+    reply["details_read"] = ('read_candidate_items(candidate="", collection="report", report_file=details_file, '
+                             'json_pointer="/edit_route/patch_contract"); use any report pointer or "" for root.')
+    return reply
+
+
 def compact_reply(run: Path, tool: str, result: dict, *, full_result: dict | None = None,
                   force: bool = False) -> dict:
     if tool not in COMPACT_TOOLS and not force:
@@ -357,6 +403,8 @@ def compact_reply(run: Path, tool: str, result: dict, *, full_result: dict | Non
             if key in reply and _reply_bytes({**bounded, key: reply[key]}) <= 24000:
                 bounded[key] = reply[key]
         reply = bounded
+    if large and tool in {"build_bim", "build_parametric_bim", "patch_parametric_bim", "revise_bim"}:
+        reply = _mesh_patch_receipt(reply, document)
     return reply
 
 

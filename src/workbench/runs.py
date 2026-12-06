@@ -124,7 +124,10 @@ def configuration(directory, draft, materials, blocks, *, executable, connection
         case.update(context_tokens=entry["contextWindow"], output_tokens=entry["outputTokens"])
     if draft["workers"]:
         builtin_limits = [default_output_tokens(w["model"]) for w in draft["workers"] if w["provider"] not in custom]
-        case["worker"] = {"output_tokens": max(builtin_limits or [custom[w["provider"]]["outputTokens"] for w in draft["workers"]])}
+        case["worker"] = {
+            "background": True,
+            "output_tokens": max(builtin_limits or [custom[w["provider"]]["outputTokens"] for w in draft["workers"]]),
+        }
     return {"schema_version": 1, "approval_required_before_launch": True, "maximum_seconds_per_case": 5400,
             "batch_id": directory.name, "input_root": str(directory / "inputs"),
             "run_root": str(directory), "cases": [case]}

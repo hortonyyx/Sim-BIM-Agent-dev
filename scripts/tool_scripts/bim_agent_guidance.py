@@ -14,6 +14,8 @@ Examples are independent of case inputs. Reference reads never inspect run files
 """
 from __future__ import annotations
 
+from src.agent.geometry.thickness_options import DOOR_THICKNESS_MM
+
 _DRAWING_PRIORITIES = """What matters, in order: the actual physical spaces and the partitions between
 them; each floor's shape and level; every door and window with its position,
 width and height on its real wall; and door connectivity. Room-use precision has
@@ -631,7 +633,10 @@ REFERENCES = {
     'sim_inspection': """Spatial evidence and simulation properties are attached to the actual source IDs.
 On production runs with spatial_assessment_policy=object_evidence_v1, assess EVERY space, boundary
 and opening. Stage partial batches with record_sim_inspection(candidate,inspection_json), or include the
-same packet in finish_bim. Unchanged objects retain their declarations on a source revision.
+same packet in finish_bim. Accepted rules persist, so submit only changes on subsequent calls.
+A rejected record_sim_inspection batch can be repaired with its retry_sha256 and zero-based replace_rules
+(e.g. {"retry_sha256":"<hash>","replace_rules":{"2":<complete replacement rule>}}). Null removes a rule.
+Unchanged objects retain their declarations on a source revision.
 Use {"rules":[...]} with ordered rules. kind is space, boundary or opening. all:true is the sole selector
 for a judgment applicable to an entire kind. Omit all when using any filter: ids, space_ids, floor_ids
 (lists of saved IDs), type (boundary: wall/floor/ceiling; opening: window/door/open; space: room-use code)
@@ -675,8 +680,9 @@ Apply those distinctions before grouping similar openings. Where information is 
 These observations do not influence the spatial grade. A selected thickness shortlist is a constraint on an inferred
 choice and is not an explicit user assertion about that element. Wall, horizontal floor/ceiling, roof
 and total glazing thickness use their respective inputs().thickness_candidates_mm groups. For inferred
-values choose an admitted candidate if selected, otherwise a common module. Doors use ordinary inferred
-values. Use the full glazing unit thickness including cavities; do not construct layers or change opening
+values choose an admitted candidate if selected, otherwise a common module. For a door, even a glazed
+entrance, infer the whole leaf thickness from """ + str(list(DOOR_THICKNESS_MM)) + """ mm. Window glazing
+uses the full unit thickness including cavities. Do not construct layers or change opening
 geometry. Both sides of a physical component share its total thickness.
 For actual documented local changes, boundaries may carry thickness_regions:[{vertices:[[x,y,z],...],
 holes:[],thickness:{value_mm,source,source_refs}}].

@@ -264,18 +264,67 @@ def _render_contract():
             'cache_code': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
 
 
+def inline_plan_views(result, preceding_images):
+    """Keep selected cameras and diagnostics useful even for tall buildings.
+
+    All generated floor views remain in the source-bound report. The attachment
+    list alone is budgeted so a large automatic batch cannot suppress every image.
+    """
+    views = result.get("source_plan_views", [])
+    selection = result.get("source_plan_selection")
+    if not views or not selection or not result.get("mesh_frame"):
+        return views
+    reserved = preceding_images + len(result.get("mesh_feedback", {}).get("overlays", []))
+    available = max(0, min(6, 16 - reserved))
+    if len(views) <= available:
+        return views
+    abnormal = set(selection["abnormal_floor_ids"])
+    focused = [v for v in views if v["floor_id"] in abnormal]
+    others = [v for v in views if v["floor_id"] not in abnormal]
+
+    def sample(rows, count):
+        if count <= 1:
+            return rows[:count]
+        if len(rows) <= count:
+            return rows
+        return [rows[round(i * (len(rows) - 1) / (count - 1))] for i in range(count)]
+
+    chosen = sample(focused, available)
+    chosen.extend(sample(others, available - len(chosen)))
+    keep = {v["floor_id"] for v in chosen}
+    selection["attached_floor_ids"] = [v["floor_id"] for v in views if v["floor_id"] in keep]
+    selection["deferred_floor_ids"] = [v["floor_id"] for v in views if v["floor_id"] not in keep]
+    return [v for v in views if v["floor_id"] in keep]
+
+
+def plan_batch_renderer(source, cache_dir):
+    """Verify one loaded snapshot once for all its floor images in this save."""
+    from src.agent.geometry.source_image_overlay import _source_hash
+    from src.agent.geometry.source_naming import public_names_for_display
+    from src.agent.geometry.source_plan_view import _render_verified_plan
+    source_hash = _source_hash(source)
+    names = public_names_for_display(source)
+    def render(floor_id):
+        return _cached_plan(source, floor_id, cache_dir, source_hash, names,
+                            lambda: _render_verified_plan(source, floor_id, source_hash, names))
+    return render
+
+
 def render_source_plan_cached(source, floor_id, cache_dir):
     """Reuse only identical render inputs, never geometry checks or old source metadata."""
-    from PIL import Image
     from src.agent.geometry.source_image_overlay import _source_hash
     from src.agent.geometry.source_naming import public_names_for_display
     from src.agent.geometry.source_plan_view import render_source_plan
-    source_hash = _source_hash(source)
+    return _cached_plan(source, floor_id, cache_dir, _source_hash(source), public_names_for_display(source),
+                        lambda: render_source_plan(source, floor_id))
+
+
+def _cached_plan(source, floor_id, cache_dir, source_hash, names, render):
+    from PIL import Image
     floor, spaces = select_source_floor(source, floor_id)
     if not spaces:
         raise ValueError('unknown floor_id')
     openings = select_source_floor_openings(source, floor, spaces)
-    names = public_names_for_display(source)
     points = [point for row in spaces for point in row['polygon']]
     metadata = {'floor_id': floor_id, 'floor_name': names.get('floors', {}).get(floor_id, floor_id),
         'space_names': {row['id']: names.get('spaces', {}).get(row['id'], row['id']) for row in spaces},
@@ -305,7 +354,7 @@ def render_source_plan_cached(source, floor_id, cache_dir):
                          'render_cache': {'key': key, 'hit': True, 'image_sha256': digest}}
     except (OSError, ValueError, TypeError, KeyError):
         pass
-    picture, actual_metadata = render_source_plan(source, floor_id)
+    picture, actual_metadata = render()
     buffer = io.BytesIO()
     picture.save(buffer, format='PNG')
     raw = buffer.getvalue()

@@ -298,11 +298,16 @@ def run(case, resume=False, *, credential=None, host=execute_host, image_history
     control = case / 'control'
     control.mkdir(exist_ok=True)
     from .image_history import ImageHistory, REVISION, native_tool
+    from . import result_history
     policy_path = control / 'runtime-policy.json'
     policy = read(policy_path) if policy_path.exists() else None
     if image_history_batches is not None:
         proposed = {'revision': REVISION, 'image_history_batches': image_history_batches,
                     'runtime_tool': native_tool(), 'domain_tool_catalog': 'shared/tools.json'}
+        # Resume the exact registered tool set, including pre-compaction runs.
+        results_enabled = not resume if policy is None else 'result_history' in policy
+        if config.get('provider', 'chatgpt-subscription') == 'chatgpt-subscription' and results_enabled:
+            proposed['result_history'] = result_history.REVISION
         # Validate before persisting a controlled runtime overlay; the frozen
         # domain catalog, user inputs, and original request records stay intact.
         ImageHistory(control / 'image-history', image_history_batches)
@@ -315,7 +320,11 @@ def run(case, resume=False, *, credential=None, host=execute_host, image_history
     if policy is not None:
         if policy['revision'] != REVISION or policy['runtime_tool'] != native_tool():
             raise ValueError('Unsupported runtime image-history overlay')
-        images = ImageHistory(control / 'image-history', policy['image_history_batches'])
+        if 'result_history' in policy and (policy['result_history'] != result_history.REVISION or
+                                           config.get('provider', 'chatgpt-subscription') != 'chatgpt-subscription'):
+            raise ValueError('Unsupported runtime tool result overlay')
+        images = ImageHistory(control / 'image-history', policy['image_history_batches'],
+                              compact_results='result_history' in policy)
     session = case / 'private/dsh/session'
     run = case / 'private/dsh/work/bim'
     if resume:

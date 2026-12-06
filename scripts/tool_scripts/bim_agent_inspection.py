@@ -232,7 +232,7 @@ def _selected(rule, group, inventory, source, physical_ids, declarations):
     return selected
 
 
-def apply_rules(toolkit, source, records, packet):
+def apply_rules(toolkit, source, records, packet, *, thickness_rules=None):
     """Apply ordered selector rules to a detached working copy. Later fields override earlier fields."""
     if not isinstance(packet, dict) or set(packet) != {"rules"} or not isinstance(packet["rules"], list):
         raise ValueError("inspection_json must be an object with a rules list; read get_bim_reference('sim_inspection')")
@@ -275,6 +275,8 @@ def apply_rules(toolkit, source, records, packet):
                                      "Omit any null material/thickness overrides.")
             for identity in selected:
                 values[group].setdefault(identity, {}).update(fields)
+                if thickness_rules is not None and "thickness" in fields:
+                    thickness_rules[identity] = index
         except (ValueError, TypeError, AttributeError, KeyError) as exc:
             raise ValueError(f"inspection rule[{index}]: {exc}") from exc
     return values
@@ -459,11 +461,75 @@ def revision_spatial_feedback(source, assessment):
     return feedback
 
 
+def _retry_base(candidate, path, source_file_sha256):
+    for name in ("sim_inspection_draft.json", "sim_inspection.json"):
+        prior = path.parent / name
+        if prior.is_file():
+            return {"candidate": candidate, "source_file_sha256": source_file_sha256, "prior_sha256": _digest(prior)}
+    return {"candidate": candidate, "source_file_sha256": source_file_sha256, "prior_sha256": None}
+
+
+def _inspection_retry(run, packet, base):
+    edits, digest = packet.get("replace_rules"), packet.get("retry_sha256")
+    if (set(packet) != {"retry_sha256", "replace_rules"} or not isinstance(edits, dict) or not edits
+            or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        raise ValueError("Supply retry_sha256 and nonempty replace_rules keyed by original rule index")
+    path = run / "tool_reports" / f"inspection_batch_{digest}.json"
+    if not path.is_file():
+        raise ValueError("Unknown rejected inspection batch")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("Rejected inspection batch hash mismatch")
+    saved = json.loads(raw)
+    if saved["base"] != base:
+        raise ValueError("Candidate, source or staged inspection changed. Submit fresh rules for this state.")
+    rules = saved["rules"]
+    for key, value in edits.items():
+        if not re.fullmatch(r"0|[1-9][0-9]*", key) or int(key) >= len(rules):
+            raise ValueError("replace_rules requires an existing zero-based rule index")
+        if value is not None and not isinstance(value, dict):
+            raise ValueError("Replace with a complete rule or null to remove it")
+    return {"rules": [edits.get(str(i), rule) for i, rule in enumerate(rules)
+                      if str(i) not in edits or edits[str(i)] is not None]}
+
+
+def _save_rejected_inspection(run, packet, base):
+    """Retain a rejected batch for repair only. Never load it as an assessment."""
+    raw = json.dumps({"base": base, "rules": packet["rules"]}, ensure_ascii=False, allow_nan=False,
+                     separators=(",", ":")).encode()
+    digest = hashlib.sha256(raw).hexdigest()
+    path = run / "tool_reports" / f"inspection_batch_{digest}.json"
+    path.parent.mkdir(exist_ok=True)
+    if not path.exists():
+        _write(path, raw)
+    elif _digest(path) != digest:
+        raise ValueError("Rejected inspection batch hash mismatch")
+    return digest
+
+
 def record_inspection(toolkit, candidate, text):
     with handoff_writer(toolkit.run):
-        source, path, _ = _source(toolkit, candidate)
-        records = apply_rules(toolkit, source, _load(source, path.parent, draft=True), json.loads(text))
-        assessment = snapshot(toolkit, source, records)
+        source, path, source_sha = _source(toolkit, candidate)
+        packet = json.loads(text)
+        if isinstance(packet, dict) and "retry_sha256" in packet:
+            packet = _inspection_retry(toolkit.run, packet, _retry_base(candidate, path, source_sha))
+        prior = _load(source, path.parent, draft=True)
+        thickness_rules = {}
+        try:
+            records = apply_rules(toolkit, source, prior, packet, thickness_rules=thickness_rules)
+            assessment = snapshot(toolkit, source, records)
+        except ValueError as exc:
+            if not (isinstance(packet, dict) and set(packet) == {"rules"}
+                    and isinstance(packet["rules"], list) and packet["rules"]):
+                raise
+            digest = _save_rejected_inspection(toolkit.run, packet, _retry_base(candidate, path, source_sha))
+            match = re.match(r"inferred thickness on (.+) must use a ", str(exc))
+            index = thickness_rules.get(match.group(1)) if match else None
+            where = f"inspection rule[{index}]: " if index is not None else ""
+            raise ValueError(f"{where}{exc}. Batch not applied. Retry record_sim_inspection on {candidate} "
+                             f'with inspection_json={{"retry_sha256":"{digest}",'
+                             '"replace_rules":{"<zero-based index>":<complete rule or null to remove>}}. '
+                             f"Original rules in tool_reports/inspection_batch_{digest}.json") from exc
         _write_json(path.parent / "sim_inspection_draft.json", {
             "schema_version": SCHEMA, "material_scope": MATERIAL_SCOPE,
             "source_model_sha256": source["source_model_sha256"], "declarations": records})

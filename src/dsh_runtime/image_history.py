@@ -1,7 +1,8 @@
-"""Image-only Responses projection and a task-local, read-only MCP archive.
+"""Responses image projection and a task-local, read-only MCP archive.
 
 The native DSH transcript stays complete. Only old tool image blocks in the
-provider request become exact references; text, calls, and opaque items survive.
+provider request become exact references. Optional result history separately
+archives old tool text while preserving every call and opaque item.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from pathlib import Path
 import time
 
 from src.agent_runtime.adapter import decode_image_url
+from . import result_history
 from src.agent_runtime.context import ContextPolicy, context_image_tool_spec
 
 NAME = 'read_context_image'
@@ -55,12 +57,13 @@ def native_tool():
 
 
 class ImageHistory:
-    def __init__(self, directory: Path, batches: int = 3, *, max_images: int = 16):
+    def __init__(self, directory: Path, batches: int = 3, *, max_images: int = 16, compact_results=False):
         self.directory = Path(directory)
         policy = ContextPolicy(image_history_batches=batches, max_images=max_images)
         self.batches = policy.image_history_batches
         self.max_images = policy.max_images
         self.max_image_bytes = policy.max_image_bytes
+        self.results = result_history.ResultHistory(self.directory / 'results') if compact_results else None
 
     def records(self):
         path = self.directory / 'index.json'
@@ -220,7 +223,12 @@ class ImageHistory:
             reads.clear()
         write_json(self.directory / 'index.json', records)
         groups = sorted({group for group, *_ in images})
-        recent_groups = set(groups[-self.batches:])
+        # Evict in chunks, not a different early image on every turn. Keep
+        # at least the latest pair for visual comparison when the policy allows.
+        keep = self.batches
+        if self.results and self.batches > 2 and len(groups) > self.batches:
+            keep = 2 + (len(groups) - 2) % (self.batches - 1)
+        recent_groups = set(groups[-keep:])
         recent = {r['view_id']: r for group, _, _, r in images if group in recent_groups}
         kept = self._comparison(body, recent, reads)
         removed = []
@@ -228,6 +236,10 @@ class ImageHistory:
             if record['view_id'] not in kept:
                 projected['input'][item_index]['output'][block_index] = self.reference(record)
                 removed.append(record['view_id'])
+        text_audit = None
+        if self.results:
+            evictions = groups[self.batches::max(1, self.batches - 1)]
+            text_audit = self.results.project(projected['input'], image_evictions=evictions)
         evidence = {
             'revision': PROJECTION_REVISION, 'archive_revision': REVISION, 'image_history_batches': self.batches,
             'full_body_sha256': sha(encoded(body)), 'full_body_bytes': len(encoded(body)),
@@ -239,6 +251,9 @@ class ImageHistory:
             'archived_view_ids': removed,
             'initial_user_images': 'unchanged', 'non_image_content': 'unchanged',
         }
+        if text_audit is not None:
+            evidence.update(revision='dsh-context-v4', non_image_content=result_history.REVISION,
+                            result_history=text_audit)
         return projected, evidence
 
     def restore_full(self, body):
@@ -256,6 +271,8 @@ class ImageHistory:
                 if sha(data) != record['block_sha256']:
                     raise ValueError('Archived original block hash mismatch')
                 item['output'][index] = json.loads(data)
+        if self.results:
+            self.results.restore(full['input'])
         return full
 
     def call(self, arguments):
@@ -323,14 +340,21 @@ async def serve(directory):
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
     server = Server('sim-bim-context-images')
-    archive = ImageHistory(directory)
+    policy_file = directory.parent / 'runtime-policy.json'
+    policy = json.loads(policy_file.read_bytes()) if policy_file.is_file() else {}
+    archive = ImageHistory(directory, compact_results=policy.get('result_history') == result_history.REVISION)
 
     @server.list_tools()
     async def list_tools():
-        return [types.Tool(**context_image_tool_spec())]
+        tools = [types.Tool(**context_image_tool_spec())]
+        if archive.results:
+            tools.append(types.Tool(**result_history.spec()))
+        return tools
 
     @server.call_tool()
     async def call_tool(name, arguments):
+        if archive.results and name == result_history.NAME:
+            return [types.TextContent(type='text', text=encoded(archive.results.read(arguments)).decode())]
         if name != NAME:
             raise ValueError('Unknown runtime tool')
         return archive.call(arguments)

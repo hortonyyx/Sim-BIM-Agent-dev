@@ -40,6 +40,54 @@ def test_system_and_reference_share_spatial_scale_separately_from_kickoff(tmp_pa
     assert SPATIAL_GRADE_SCALE in REFERENCES["sim_inspection"]
 
 
+def test_failed_inspection_repairs_only_bad_rule_and_rechecks_binding(tmp_path):
+    import re
+    from scripts.tool_scripts.bim_agent_inspection import record_inspection
+    from src.agent.geometry.thickness_options import DOOR_THICKNESS_MM
+    run, _, _ = _run(tmp_path)
+    assert str(list(DOOR_THICKNESS_MM)) in REFERENCES["sim_inspection"]
+    with BimSession(run) as bim:
+        candidate = bim.call("build_parametric_bim", plan_json=rotated_plan()).require_ok()["candidate"]
+        directory = run / candidate
+        original = (directory / "sim_inspection.json").read_bytes()
+        draft = directory / "sim_inspection_draft.json"
+        space = {"kind": "space", "all": True, "spatial": _grade(1, "Unobserved.", "未观察到。")}
+        door = {"kind": "opening", "type": "door", "thickness": {"source": "inference", "value_mm": 24}}
+        rejected = bim.call("record_sim_inspection", candidate=candidate, inspection_json={"rules": [space, door]})
+        assert rejected.is_error
+        error = rejected.data["error"]
+        assert "inspection rule[1]" in error and str(list(DOOR_THICKNESS_MM)) in error
+        digest = re.search(r'"retry_sha256":"([0-9a-f]{64})"', error)[1]
+        assert (directory / "sim_inspection.json").read_bytes() == original and not draft.exists()
+        toolkit = Toolkit(run)
+        def submit(key, edits):
+            return record_inspection(toolkit, candidate,
+                                     json.dumps({"retry_sha256": key, "replace_rules": edits}))
+        with pytest.raises(ValueError, match="zero-based"):
+            submit(digest, {"2": door})
+        with pytest.raises(ValueError, match="must use a door candidate"):
+            submit(digest, {"1": door})
+        with pytest.raises(ValueError, match="grade"):
+            submit(digest, {"0": {**space, "spatial": {}}, "1": None})
+        with pytest.raises(ValueError, match="retry_sha256"):
+            submit("../unknown", {"1": None})
+        assert not draft.exists()
+        retry = {"retry_sha256": digest, "replace_rules": {"1": {
+            **door, "thickness": {"source": "inference", "value_mm": 45}}}}
+        receipt = bim.call("record_sim_inspection", candidate=candidate, inspection_json=retry).require_ok()
+        assert receipt["coverage"]["spaces"]["assessed"] > 0
+        staged = draft.read_bytes()
+        assert all(row["thickness"]["value_mm"] == 45
+                   for row in json.loads(staged)["declarations"]["openings"].values())
+        with pytest.raises(ValueError, match="staged inspection changed"):
+            submit(digest, {"1": None})
+        path = run / "tool_reports" / f"inspection_batch_{digest}.json"
+        path.write_bytes(b"{}")
+        with pytest.raises(ValueError, match="hash mismatch"):
+            submit(digest, {"1": None})
+        assert draft.read_bytes() == staged and (directory / "sim_inspection.json").read_bytes() == original
+
+
 def test_partial_rules_revision_and_attested_single_html(tmp_path, monkeypatch):
     run, guide, task = _run(tmp_path)
     assert "sim_inspection" in guide and "180" in task

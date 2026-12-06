@@ -2,6 +2,9 @@
 import sys
 
 
+# Door leaves have a fixed set of inferred modules, independent of the glazing shortlist.
+DOOR_THICKNESS_MM = (8, 10, 12, 35, 36, 40, 45, 50, 55, 60, 70, 80)
+
 PRESETS_MM = {
     "wall": [60, 75, 90, 100, 120, 150, 180, 200, 240, 250, 300, 370, 400, 490, 500, 600, 800],
     "horizontal": [80, 100, 120, 150, 180, 200, 250, 300, 350, 400, 500, 600],

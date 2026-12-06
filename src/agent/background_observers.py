@@ -51,7 +51,7 @@ class BackgroundObservers:
 
     async def call_tool(self, name, args):
         # MCP validates the enabled public schema before entering this callback.
-        if name == "delegate_workers" and not args.get("wait", True):
+        if name == "delegate_workers" and not args.get("wait", False):
             ids = [task["task_id"] for task in args["tasks"]]
             if len(set(ids)) != len(ids) or self.workers.store.task_id in ids:
                 return _envelope({"status": "rejected", "reason": "task IDs must be unique and distinct from the coordinator"}, error=True)

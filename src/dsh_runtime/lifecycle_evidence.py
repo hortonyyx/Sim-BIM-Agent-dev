@@ -104,8 +104,8 @@ def _native_events(paths):
 
 
 def _tool_kind(name):
-    if name == "mcp__sim_bim_context__read_context_image":
-        return "read_context_image", "read_only"
+    if name in {"mcp__sim_bim_context__read_context_image", "mcp__sim_bim_context__read_context_result"}:
+        return name.split("__")[-1], "read_only"
     if name in {"mcp__sim_bim_workers__read_worker", "mcp__sim_bim_workers__worker_state"}:
         return name.split("__")[-1], "read_only"
     if name == "mcp__sim_bim_workers__delegate_workers":

@@ -183,12 +183,18 @@ class Session:
 
     def __init__(self, messages, tools, limits, image_history=None, *, provider="chatgpt-subscription", output_tokens=None):
         self.limits = limits
+        self.subscription = provider == 'chatgpt-subscription'
         self.image_history = image_history
         if image_history is not None:
             from .image_history import chat_tool
             if any(t['function']['name'] == chat_tool()['function']['name'] for t in tools):
                 raise ValueError('Runtime image tool conflicts with a domain tool')
             tools = [*tools, chat_tool()]
+            if image_history.results:
+                from . import result_history
+                if any(t['function']['name'] == result_history.NAME for t in tools):
+                    raise ValueError('Runtime result tool conflicts with a domain tool')
+                tools.append(result_history.chat_tool())
         self.initial = build_responses_body(
             model=MODEL,
             messages=messages,
@@ -228,6 +234,8 @@ class Session:
                 runtime_tool=native_tool() if self.image_history is not None else None,
             )
             original_sha = digest(encoded(body))
+            if self.subscription and 'prompt_cache_key' in body:
+                self.initial['prompt_cache_key'] = body['prompt_cache_key']
             if self.image_history is not None:
                 body = self.image_history.restore_full(body)
                 body['tools'] = copy.deepcopy(self.initial['tools'])
@@ -270,12 +278,20 @@ class Session:
             or len(raw['tools']) != len(allowed)
         ):
             raise Gate('client BIM tool catalog differs from frozen tools')
+        # The native host scopes this key to one session. Keep it across rebuilt
+        # stateless requests without forwarding arbitrary host settings or headers.
+        if self.subscription and not self.requests:
+            key = raw.get('prompt_cache_key')
+            if isinstance(key, str) and 0 < len(key) <= 64 and key.isascii() and key.isprintable() and key.strip():
+                self.initial['prompt_cache_key'] = key
         body = copy.deepcopy(self.initial)
         if not self.requests:
             return body
         if self.completion_checkpoint is not None and self.delivery_requested:
             from .completion import verified_delivery_continuation
             body = verified_delivery_continuation(self.completion_checkpoint, raw)
+            if self.subscription and 'prompt_cache_key' in body:
+                self.initial['prompt_cache_key'] = body['prompt_cache_key']
             self.completion_checkpoint = None
             self.delivery_requested = False
             self.stop = False
@@ -322,7 +338,8 @@ def native_name(name):
     from .image_history import NAME, PREFIX as IMAGE_PREFIX
     if name in {'delegate_workers', 'read_worker', 'worker_state'}:
         return 'mcp__sim_bim_workers__' + name
-    return (IMAGE_PREFIX if name == NAME else PREFIX) + name
+    from .result_history import NAME as RESULT_NAME
+    return (IMAGE_PREFIX if name in {NAME, RESULT_NAME} else PREFIX) + name
 
 
 def downstream(obj):
@@ -570,6 +587,7 @@ class Handler(BaseHTTPRequestHandler):
                 model=MODEL,
                 body_sha256=digest(encoded(body)),
                 bytes=len(encoded(wire_body)),
+                prompt_cache_key_present=bool(wire_body.get('prompt_cache_key')),
                 **({'wire_sha256': digest(encoded(wire_body)), 'provider': self.server.provider}
                    if self.server.chat_output_tokens else {}),
                 upstream=self.server.endpoint,

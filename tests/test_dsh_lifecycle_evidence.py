@@ -145,6 +145,8 @@ def test_actual_finish_survives_host_stream_failure_and_later_read_only_attempt(
     first = _events(tmp_path / "attempt-1/events.jsonl",
                     _pair("finish_bim", "call_finish|fc_finish", json.dumps(result)))
     second_rows = _pair("inspect_candidate", "call_read")
+    second_rows += [{"type": "tool_call", "callId": "call_text", "tool": "mcp__sim_bim_context__read_context_result", "input": {}},
+                    {"type": "tool_result", "callId": "call_text", "status": "completed", "result": "saved text"}]
     second_rows += [{"type": "tool_call", "callId": "call_image", "tool": "mcp__sim_bim_context__read_context_image", "input": {}},
                     {"type": "tool_result", "callId": "call_image", "status": "completed", "result": "image"},
                     _end({"kind": "error", "error": {"code": "TIMEOUT"}})]

@@ -1231,9 +1231,14 @@ class Toolkit:
                 result['source_plan_selection'] = selection
                 feedback_floors = selection['selected_floor_ids']
             stage("feedback_selection_seconds")
+            # Each selected floor shares the exact same loaded source and public names.
+            render_plan = None
             for floor_id in feedback_floors:
                 try:
-                    _, metadata = self.plan_view(candidate, floor_id)
+                    if render_plan is None:
+                        from scripts.tool_scripts.bim_agent_view_selection import plan_batch_renderer
+                        render_plan = plan_batch_renderer(source, self.run / "plan_view_cache")
+                    _, metadata = self._save_plan_view(candidate, *render_plan(floor_id))
                     result["source_plan_views"].append(metadata)
                 except Exception as error:
                     result["source_plan_errors"].append({"candidate": candidate,
@@ -1317,7 +1322,10 @@ class Toolkit:
         from scripts.tool_scripts.bim_agent_view_selection import render_source_plan_cached
         path = self.candidate_path(candidate)
         source = json.loads((path / "source_model.json").read_bytes())
-        pic, metadata = render_source_plan_cached(source, floor_id, self.run/'plan_view_cache')
+        return self._save_plan_view(candidate, *render_source_plan_cached(source, floor_id, self.run/'plan_view_cache'))
+
+    def _save_plan_view(self, candidate, pic, metadata):
+        path = self.candidate_path(candidate)
         # Public floor ordinals are unique and safe as filenames; source floor
         # identity remains in the metadata and every tool argument.
         stem = "plan_" + metadata["floor_name"]
@@ -2295,7 +2303,8 @@ def build_tool_server(run: Path, readonly=False):
                     "image": metadata.get("image"), "floor_id": metadata.get("floor_id"),
                     "overlay_image": metadata.get("overlay_image"), "error": str(error),
                 })
-        for metadata in result.get("source_plan_views", []):
+        from scripts.tool_scripts.bim_agent_view_selection import inline_plan_views
+        for metadata in inline_plan_views(result, len(content)):
             try:
                 content.append(Image(data=(toolkit.run / metadata["plan_image"]).read_bytes(),
                                      format="png").to_image_content())

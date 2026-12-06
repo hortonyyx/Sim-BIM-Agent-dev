@@ -21,7 +21,11 @@ def _name_label(draw, name, width):
 
 
 def render_source_plan(source: dict, floor_id: str):
-    source_hash = _source_hash(source)
+    return _render_verified_plan(source, floor_id, _source_hash(source), public_names_for_display(source))
+
+
+def _render_verified_plan(source, floor_id, source_hash, names):
+    """Draw one floor in an already verified, immutable-in-use source snapshot."""
     floor, rooms = select_source_floor(source, floor_id)
     if not rooms:
         raise ValueError("unknown floor_id")
@@ -32,7 +36,6 @@ def render_source_plan(source: dict, floor_id: str):
     convert = lambda p: (40 + (p[0] - x0) * scale, 40 + (y1 - p[1]) * scale)
     pic = Image.new("RGB", (1080, 800), "white")
     draw = ImageDraw.Draw(pic)
-    names = public_names_for_display(source)
     floor_name = names.get("floors", {}).get(floor_id, floor_id)
     draw.text((40, 12), f"SOURCE BIM / {floor_name} / not drawing evidence", fill="black")
     draw.text((1040, 15), "+Y / N", fill="black", anchor="rt")

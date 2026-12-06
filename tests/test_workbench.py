@@ -133,6 +133,7 @@ def test_kickoff_migrates_only_unchanged_legacy_text_and_freezes_empty(workbench
     project = read_project(root)
     materials, blocks = runs.freeze(root, work, project)
     config = runs.configuration(work, project, materials, blocks, executable=tmp_path / "DeepSeek Harness.exe")
+    assert "worker" not in config["cases"][0]
     config_path = work / "case.json"
     config_path.write_text(json.dumps(config), encoding="utf-8")
     assert load_configuration(config_path)["cases"][0]["scope"] == read_json(work / "input.json")["taskBrief"] == ""
@@ -173,6 +174,7 @@ def test_order_caption_copy_and_production_config(workbench, monkeypatch, tmp_pa
     case = load_configuration(directory / "case.json")["cases"][0]
     assert case["dsh_executable"] == str(tmp_path / "DeepSeek Harness.exe")
     assert case["provider"] == COORD["provider"] and case["workers"] == [WORKER]
+    assert case["worker"]["background"] is True
     frozen = read_json(directory / "input.json")
     expected = {"glazing": [16.8, 24], "horizontal": [160.5, 200]}
     assert state["project"]["thicknessCandidatesMm"] == expected

@@ -455,7 +455,10 @@ def register_inference_tools(server, toolkit):
         Each rule uses all:true alone or intersects explicit filters. Use physical_only:true
         for material/thickness rules on solid boundaries or filled openings. Omit null fields.
         Read get_bim_reference("sim_inspection") for the packet schema. Repeated calls
-        update named fields only. finish_bim publishes the assessed viewer and properties.
+        update named fields only. A rejected batch with retry_sha256 accepts
+        {retry_sha256,replace_rules:{"0":complete_rule,"3":null}} in inspection_json
+        to replace or remove original zero-based rules. The corrected batch is fully rechecked.
+        finish_bim publishes the assessed viewer and properties.
         """
         from scripts.tool_scripts.bim_agent_inspection import record_inspection
         return record_inspection(toolkit, candidate, inspection_json)

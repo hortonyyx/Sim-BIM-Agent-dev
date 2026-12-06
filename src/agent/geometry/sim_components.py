@@ -7,12 +7,11 @@ from shapely.ops import unary_union
 from .principal_material import contact_materials, material_across_patches, opening_material
 from .sim_component_topology import Plane, component_id, physical_families
 from .source_bim import EPS, _parts
-from .thickness_options import PRESETS_MM, normalize_candidates
+from .thickness_options import DOOR_THICKNESS_MM, PRESETS_MM, normalize_candidates
 
 
 SOURCES = ("inference", "from material", "from user")
 MATERIAL_SCOPE = "principal_construction"
-_DOOR_MM = (8, 10, 12, 35, 36, 40, 45, 50, 55, 60, 70, 80)
 _TARGET_MM = {"wall": 150, "horizontal": 150, "roof": 150, "glazing": 24, "door": 45}
 
 
@@ -48,7 +47,7 @@ def _material(row):
 
 
 def _adopt(kind, candidates, target=None):
-    choices = _DOOR_MM if kind == "door" else candidates.get(kind, PRESETS_MM[kind])
+    choices = DOOR_THICKNESS_MM if kind == "door" else candidates.get(kind, PRESETS_MM[kind])
     target = _TARGET_MM[kind] if target is None else target
     return {"value_mm": min(choices, key=lambda v: (abs(v - target), v)),
             "source": "inference", "source_refs": []}
@@ -237,7 +236,7 @@ def build_surface_properties(source, thickness_candidates=None, declarations=Non
         for bid in family:
             estimate = sides.get(bid, {}).get("thickness")
             if estimate and estimate["source"] == "inference" and estimate["value_mm"] not in candidates.get(kind, PRESETS_MM[kind]):
-                raise ValueError(f"inferred thickness on {bid} must use a {kind} candidate")
+                raise ValueError(f"inferred thickness on {bid} must use a {kind} candidate in mm {candidates.get(kind, PRESETS_MM[kind])}")
             if bid in readings:
                 value = readings[bid]
                 if not estimate and value["source"] == "inference" and kind in candidates:
@@ -296,9 +295,9 @@ def build_surface_properties(source, thickness_candidates=None, declarations=Non
         kind = "glazing" if opening["kind"] == "window" else "door"
         cid = component_id(kind, oid)
         thickness = properties.get("thickness") or _adopt(kind, candidates)
-        choices = _DOOR_MM if kind == "door" else candidates.get(kind, PRESETS_MM[kind])
+        choices = DOOR_THICKNESS_MM if kind == "door" else candidates.get(kind, PRESETS_MM[kind])
         if thickness["source"] == "inference" and thickness["value_mm"] not in choices:
-            raise ValueError(f"inferred thickness on {oid} must use a {kind} candidate")
+            raise ValueError(f"inferred thickness on {oid} must use a {kind} candidate in mm {list(choices)}")
         components[cid] = {"kind": kind, "opening_ids": [oid], "thickness": thickness}
         material = properties.get("material") or opening_material(opening, spaces, windows_by_host, boundaries)
         open_results[oid] = {"component_ids": [cid], "material": material}

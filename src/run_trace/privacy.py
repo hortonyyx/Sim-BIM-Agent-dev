@@ -6,7 +6,7 @@ import re
 
 _PRIVATE_KEYS = {"analysis", "reasoning_content", "reasoning_details", "reasoning_text", "thinking_text",
                  "thinking_content", "encrypted_content", "thought", "thoughts", "reasoning_signature",
-                 "thinking_signature", "thought_signature", "signature", "redacted_thinking"}
+                 "thinking_signature", "thought_signature", "signature", "redacted_thinking", "prompt_cache_key"}
 _SECRET = re.compile(r"^(?:authorization|proxy_authorization|cookie|set_cookie|password|secret|"
                      r"(?:[\w]+_)?(?:api_key|apikey|api_secret|access_token|refresh_token|id_token|auth_token))$", re.I)
 _DATA = re.compile(r"data:[^\s,;]*;base64,[a-zA-Z0-9+/=_-]+", re.I)

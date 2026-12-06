@@ -146,7 +146,7 @@ async def serve(args):
             raw = await (background or workers).call_tool(name, arguments)
             display = workers.project_tool_result(name, raw)
             # JSON + image blocks remain ordinary MCP results for both transports.
-            if background and name == "delegate_workers" and arguments.get("wait", True):
+            if background and name == "delegate_workers" and arguments.get("wait", False):
                 background.publish()
             elif not background:
                 workers.store.write_json("worker_state.json", workers.state())

@@ -181,11 +181,17 @@ asyncio.run(m.serve(m.parser().parse_args()))
     async def query():
         async with McpToolClient(command=sys.executable, args=["-c", script, *argv], cwd=runtime_entry.ROOT,
                                  run_directory=run, env={"OBSERVER_TEST_RELEASE": str(gate)}) as obs:
-            assert await obs.list_tools() == observer_tool_specs(dsh=True, background=True)
+            specs = await obs.list_tools()
+            assert specs == observer_tool_specs(dsh=True, background=True)
+            assert specs[0]["inputSchema"]["properties"]["wait"]["default"] is False
             dispatch = {"wait": False, "tasks": [task]}
             try:
-                submitted = await obs.call_tool("delegate_workers", dispatch)
-                assert submitted["structuredContent"]["results"][0]["status"] == "in_flight"
+                # A desktop coordinator omitting wait must get control while its reader is still blocked.
+                submitted = await obs.call_tool("delegate_workers", {"tasks": [task]})
+                row = submitted["structuredContent"]["results"][0]
+                assert row["status"] == "in_flight"
+                join = row["result_reference"]["read"]
+                assert join == {"tool": "read_worker", "arguments": {"task_id": "scale", "wait": True}}
                 again = await obs.call_tool("delegate_workers", dispatch)
                 assert again["structuredContent"]["results"][0]["status"] == "in_flight"
                 conflict = await obs.call_tool("delegate_workers", {**dispatch, "tasks": [{**task, "question": "changed"}]})
@@ -200,7 +206,7 @@ asyncio.run(m.serve(m.parser().parse_args()))
                 assert pending["structuredContent"]["status"] == "in_flight"
             finally:
                 gate.touch()
-            result = await obs.call_tool("read_worker", {"task_id": "scale", "wait": True})
+            result = await obs.call_tool(join["tool"], join["arguments"])
             assert result["structuredContent"]["result"]["uncertain"] == answer["uncertain"]
             assert (await wait_at_finish)["tasks"] == {"scale": "completed"}
         async with McpToolClient(command=sys.executable, args=["-m", "src.agent.observer_mcp", *argv],

@@ -20,6 +20,66 @@ def _build(tmp_path, monkeypatch, count=3):
     return run, built, source
 
 
+def test_mesh_save_limits_attachments_without_hiding_available_floors(tmp_path):
+    from scripts.tool_scripts.bim_agent_view_selection import inline_plan_views
+    from scripts.tool_scripts.bim_agent_replies import compact_reply
+    floors = [f"F{i}" for i in range(38)]
+    result = {
+        "source_plan_views": [{"floor_id": fid, "plan_image": f"{fid}.png"} for fid in floors],
+        "mesh_frame": {"yaw_degrees": -45},
+        "source_geometry_ready": True, "candidate": "candidate_01",
+        "source_plan_selection": {"selected_floor_ids": floors, "abnormal_floor_ids": ["F27"],
+            "read_any_floor": {"tool": "inspect_candidate", "arguments": {"candidate": "candidate_01"}}},
+        "source_validation": {"status": "pass"},
+        "parametric": {"status": "current", "plan_sha256": "plan", "patch": {"sha256": "patch"},
+                       "expansion_audit": "x" * 30000},
+        "edit_route": {"patch_allowed": True, "patch_arguments": {"expected_plan_sha256": "plan"},
+                       "patch_contract": {"operations": ["test"]}},
+        "mesh_feedback": {"overlays": [{"overlay_id": "A"}, {"overlay_id": "B"}], "errors": []},
+        "building_precision": {"status": "pass", "total": 0, "items": [], "tolerances": {},
+                               "axis_rule_applicability": ["detail"] * 500},
+    }
+    shown = inline_plan_views(result, 1)
+    assert len(shown) == 6 and {row["floor_id"] for row in shown} >= {"F0", "F27", "F37"}
+    assert len(result["source_plan_views"]) == 38
+    selection = result["source_plan_selection"]
+    assert set(selection["attached_floor_ids"]).isdisjoint(selection["deferred_floor_ids"])
+    assert sorted(selection["attached_floor_ids"] + selection["deferred_floor_ids"]) == sorted(floors)
+    visible = compact_reply(tmp_path, "build_bim", result)
+    assert visible["mesh_feedback"]["overlay_ids"] == ["A", "B"]
+    assert visible["edit_route"]["patch_arguments"]["expected_plan_sha256"] == "plan"
+    assert visible["building_precision"]["status"] == "pass"
+    assert "patch_contract" not in visible["edit_route"]
+    assert json.loads((tmp_path / visible["details_file"]).read_bytes()) == result
+    assert len(inline_plan_views(result, 12)) == 2
+    assert not inline_plan_views(result, 14)
+    result.pop("mesh_frame")
+    assert len(inline_plan_views(result, 1)) == 38
+
+
+def test_batch_renderer_hashes_once_and_keeps_each_saved_plan_identical(tmp_path, monkeypatch):
+    from scripts.tool_scripts.bim_agent_view_selection import plan_batch_renderer
+    from src.agent.geometry import source_image_overlay, source_plan_view
+    source = _small_source()
+    expected = [source_plan_view.render_source_plan(source, f) for f in ("F1", "F2")]
+    calls = []
+    original = source_image_overlay._source_hash
+    def counted(value):
+        calls.append(value["source_model_sha256"])
+        return original(value)
+    monkeypatch.setattr(source_image_overlay, "_source_hash", counted)
+    renderer = plan_batch_renderer(source, tmp_path / "cache")
+    for floor, (image, metadata) in zip(("F1", "F2"), expected):
+        actual, display = renderer(floor)
+        assert actual.tobytes() == image.tobytes()
+        assert display.pop("render_cache")["hit"] is False
+        assert display == metadata
+    assert calls == [source["source_model_sha256"]]
+    source["spaces"][0]["polygon"][0][0] += 0.1
+    with pytest.raises(ValueError, match="does not match"):
+        plan_batch_renderer(source, tmp_path / "cache")
+
+
 def test_native_build_returns_one_actual_representative_and_any_floor_is_retrievable(tmp_path, monkeypatch):
     run, built, source=_build(tmp_path, monkeypatch, 21)
     assert len(built['source_plan_views'])==1

@@ -164,10 +164,14 @@ def observer_tool_specs(dsh=False, *, background=False, routes=None):
         del delegate["inputSchema"]["properties"]["tasks"]["items"]["properties"]["image_view_ids"]
         delegate["description"] = delegate["description"].replace(" image_view_ids prefetch parent crops.", "")
         if background:
+            delegate["description"] = delegate["description"].replace(
+                " and wait for this batch.", " in the background by default.")
             delegate["description"] += (
-                " Set wait=false to freeze and start tasks, then continue independent work. "
-                "The default waits for the results. Use read_worker with wait=true once the answer is needed.")
-            delegate["inputSchema"]["properties"]["wait"] = {"type": "boolean", "default": True}
+                " Inputs are frozen at submission. Delegate independent readings early, "
+                "e.g. have a worker read a typical plan while you measure the mesh and facade. Continue independent "
+                "work without polling. Join with read_worker(task_id, wait=true) when the evidence is needed, "
+                "before relying on it. Set wait=true here only if this batch blocks all further work.")
+            delegate["inputSchema"]["properties"]["wait"] = {"type": "boolean", "default": False}
             read["description"] += " On an in-flight task, wait=true joins it; otherwise return its status immediately."
             read["inputSchema"]["properties"]["wait"] = {"type": "boolean", "default": False}
     return [delegate, read, state]
@@ -202,6 +206,8 @@ def _project_worker_outcome(value, read_tool="read_mesh_worker"):
     value["result_reference"] = {"available": isinstance(result, dict),
         "canonical_result_sha256": _canonical_digest(result) if isinstance(result, dict) else None,
         "read": {"tool": read_tool, "arguments": {"task_id": value.get("task_id")}}}
+    if value.get("status") == "in_flight" and read_tool == "read_worker":
+        value["result_reference"]["read"]["arguments"]["wait"] = True
     if isinstance(result, dict):
         value["result_reference"]["basis"] = {key: result[key] for key in (
             "packet_sha256", "run_id", "input_manifest_sha256", "mesh_sha256", "source_snapshot",
