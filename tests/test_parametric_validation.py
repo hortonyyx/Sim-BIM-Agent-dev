@@ -388,3 +388,16 @@ def test_source_ref_feedback_survives_formal_build_failure_and_preserves_draft(t
     assert list(toolkit.run.glob('candidate_*')) == []
     assert json.loads((toolkit.run / result['draft']).read_bytes()) == value
     assert toolkit.calls == []
+
+
+def test_first_error_reports_repeat_and_mesh_contract_together():
+    value = plan()
+    del value["instances"]
+    value["repeats"] = [{"id": "low", "id_prefix": ""}, {"id": "high", "id_prefix": "A:"}]
+    value["mesh_frame"] = {"yaw_degrees": 0, "translation_m": [0, 0, 0]}
+    rows = parametric_field_diagnostics(value)
+    assert {row["pointer"] for row in rows} == {
+        "/instances", "/repeats/0/id_prefix", "/repeats/1/id_prefix",
+        "/mesh_frame/reason", "/mesh_frame/source_refs",
+    }
+    assert "[]" in rows[0]["message"]

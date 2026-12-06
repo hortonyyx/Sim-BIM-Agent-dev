@@ -128,7 +128,34 @@ def parametric_field_diagnostics(plan) -> list[dict]:
     """
     if not isinstance(plan, dict) or plan.get('schema_version', '2') not in ('2', 'source_polygon_v1'):
         return []
+    # Surface independent declaration mistakes in one response, even when
+    # regularization stops before the compiler can visit the other fields.
+    from src.agent.geometry.parametric_proposal import identifier
     diagnostics = []
+    templates = plan.get("templates")
+    valid_templates = isinstance(templates, dict) and any(isinstance(t, dict) for t in templates.values())
+    for name in ("instances", "assumptions", "unresolved"):
+        if valid_templates and name not in plan:
+            hint = " Use [] when repeats supply every instance." if name == "instances" else ""
+            diagnostics.append(dict(code="missing_field", pointer=_pointer((name,)),
+                                    message="Field required." + hint, required_fields=[name]))
+    if isinstance(plan.get("repeats"), list):
+        for index, row in enumerate(plan["repeats"]):
+            if not isinstance(row, dict):
+                continue
+            for name in ("id", "id_prefix"):
+                try:
+                    identifier(row.get(name))
+                except ValueError as error:
+                    diagnostics.append(dict(code="invalid_field", pointer=_pointer(("repeats", index, name)),
+                                            message=str(error)))
+    frame = plan.get("mesh_frame")
+    if isinstance(frame, dict):
+        # The frozen GLB supplies mesh_sha256. Evidence must come from the caller.
+        for name in ("yaw_degrees", "translation_m", "reason", "source_refs"):
+            if name not in frame:
+                diagnostics.append(dict(code="missing_field", pointer=_pointer(("mesh_frame", name)),
+                                        message="Mesh frame field required.", required_fields=[name]))
     invalid_roles = {}
     opening_model = SourceWallOpening if plan.get('schema_version') == 'source_polygon_v1' else WallOpening
 
