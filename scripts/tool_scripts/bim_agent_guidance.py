@@ -520,7 +520,22 @@ or 'parametric' for your chosen format. inspect_candidate and local edits can
 answer a specific issue without rebuilding unaffected floors. If a worker is
 available, delegate a bounded question when its answer would help. Give it the
 relevant originals or snapshot, the question and the evidence you need back.
+Start independent evidence questions as soon as their inputs are stable. While
+a background task runs, do other work (frame, storeys, unrelated templates or
+assessment). Read when ready. Only wait at a real dependency; avoid polling.
 Resolve contradictions and select the final source yourself.
+
+Treat a repeated building as a small generative plan. Prefer templates, repeats,
+continuous spaces and window rows with exceptions over enumerating objects.
+Build a coherent whole first, including supported special levels. Collect the
+known fixes from one review into one patch, using op=batch for shared evidence.
+The save builds and validates the result. Request relevant mesh_observations on
+that save instead of a second overlay call. Repair the returned draft or failed
+batch locally. Use rechecked plan observations for unchanged floors, follow up
+conflicts and inspect changed areas. Keep inference notes short and specific.
+Combine assessment rules for like objects with common evidence; preserve each
+exception. Avoid separate cosmetic iterations, repeated inventories or resending
+accepted rules. Never omit evidence, validation or requested scope for speed.
 
 Compare the selected saved candidate to the evidence that bears on its envelope,
 storeys, spatial organization, opening hosts and circulation. Use a local overlay
@@ -635,6 +650,7 @@ REFERENCES = {
 On production runs with spatial_assessment_policy=object_evidence_v1, assess EVERY space, boundary
 and opening. Stage partial batches with record_sim_inspection(candidate,inspection_json), or include the
 same packet in finish_bim. Accepted rules persist, so submit only changes on subsequent calls.
+On a new build use explicit selectors for missing objects. missing_spatial is Edit-only.
 A rejected record_sim_inspection batch can be repaired with its retry_sha256 and zero-based replace_rules
 (e.g. {"retry_sha256":"<hash>","replace_rules":{"2":<complete replacement rule>}}). Null removes a rule.
 Unchanged objects retain their declarations on a source revision.
@@ -1651,15 +1667,27 @@ its differences in the same batch. Point the intended instances or repeats at th
  "reason":"Same core layout with a different window band","source_refs":["plan and measured facade"]}.
 Both copy pointers must address whole templates. The copy is independent and takes no value.
 Check inherited evidence against the new storeys. Replace references that no longer apply.
-For every add/replace/remove/copy, include reason and nonempty source_refs, for example
+PREFERRED for related edits: share evidence in one batch inside the operations array.
+[{"op":"batch","at":"/templates/upper","reason":"Measured upper storey changes",
+"source_refs":["actual plan or facade evidence"],"changes":[["copy","","/templates/typical"],
+["replace","/window_rows/{i}/z",[1,2.6],[0,2]],["remove","/doors/1",2]]}]
+Optional at prefixes each target. Empty target means at itself. Copy source is absolute.
+Rows are [add|replace,path,value], [copy,target,from], [remove,path] or
+[append,arrayPath,[values...]]. For add/replace an optional fourth [first,last]
+expands one {i} path segment inclusively. A remove count repeatedly deletes the
+same array index. Use only verified indices. Changes run in order in a single save.
+For every ordinary add/replace/remove/copy, include reason and nonempty source_refs, for example
 {"op":"replace","path":"/templates/typical/spaces/0/rect/2","value":6.2,
  "reason":"Correct measured exterior extent","source_refs":["mesh_004 span"]}.
+If parsing fails, examine failed_batch.syntax and use the returned retry_arguments
+with syntax_edit:{offset,old,new} for one exact local correction. Verify a suggested
+edit before submitting. Never repeat a long batch to fix one delimiter.
 If an unapplied patch fails before saving a draft, failed_batch gives its id/hash
 and original base arguments. Reuse them with operations_json as
 {"retry_failed_batch":{"id":"failed_patch_001","sha256":"RETURNED_HASH"},
  "edits":[{"op":"replace","index":18,"operation":{"op":"add","path":"/connections",
  "value":[],"reason":"Explicitly create the absent field","source_refs":["declared plan"]}}]}.
-Indices are zero-based ORIGINAL batch positions, with at most one edit per index.
+Indices are zero-based ORIGINAL batch positions after expansion, with at most one edit per index.
 replace supplies one complete operation; remove has only op/index; insert supplies
 one operation before index (the original length appends). No unchanged operations
 need repeating. The whole corrected batch is rerun atomically against the bound base.

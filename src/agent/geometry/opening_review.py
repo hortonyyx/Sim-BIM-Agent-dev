@@ -50,8 +50,8 @@ def _source_hash(source: dict) -> str:
 
 
 def revalidate_saved_review(parent: dict, source: dict, saved: dict, images: dict,
-                            *, plan_calibration: dict | None = None) -> dict:
-    """Recompute saved observations after a physically unchanged note/use edit.
+                            *, plan_calibration: dict | None = None, floor_scoped=False) -> dict:
+    """Recompute observations after a note/use or verified out-of-scope edit.
 
     The old verdict is never reused. Unknown source fields remain in the equality
     check; only explicit note/provenance and room-use fields are excluded.
@@ -69,7 +69,12 @@ def revalidate_saved_review(parent: dict, source: dict, saved: dict, images: dic
                             for row in value.get("spaces", [])]
         return result
 
-    if physical(parent) != physical(source):
+    if floor_scoped:
+        from src.agent.geometry.source_floor_selection import review_floor_scope
+        floor_id = saved["observations"]["floor_id"]
+        if review_floor_scope(parent, floor_id) != review_floor_scope(source, floor_id):
+            raise ValueError("opening review floor or its dependencies changed")
+    elif physical(parent) != physical(source):
         raise ValueError("opening review revalidation requires unchanged physical source and hosts")
     observations = saved.get("observations")
     if not isinstance(observations, dict):

@@ -1070,6 +1070,18 @@
       "group": "targeted",
       "reason": "Shared declaration diagnostics aggregate independent field errors without changing geometric acceptance"
     },
+    "tests/test_parametric_batch.py": {
+      "group": "targeted",
+      "reason": "Batched template edits preserve per-operation evidence, order and bounded expansion"
+    },
+    "tests/test_parametric_syntax_retry.py": {
+      "group": "targeted",
+      "reason": "Syntax repair preserves exact base and batch identity across failure and replay"
+    },
+    "tests/test_review_floor_replay.py": {
+      "group": "targeted",
+      "reason": "Scoped plan review rechecks original evidence and floor dependencies on a new source"
+    },
     "tests/test_parametric_patch_retry.py": {
       "group": "targeted",
       "reason": "Failed atomic patch batches preserve intent and allow explicit bounded edits with replay and crash protection"

@@ -74,3 +74,50 @@ def select_source_floor_openings(source: dict, floor: dict, spaces: list[dict]) 
                 continue
         selected.append(opening)
     return selected
+
+
+def review_floor_scope(source: dict, floor_id: str) -> dict:
+    """Dependencies of one calibrated plan sample, including cross-storey membership.
+
+    Only for replaying original observations through the current kernels. Never
+    transfers a pass, coverage, inspection, or an assessment of the full model.
+    Unknown top-level fields remain in the comparison and invalidate by default.
+    """
+    floor, spaces = select_source_floor(source, floor_id)
+    openings = select_source_floor_openings(source, floor, spaces)
+    ids = {row["id"] for row in spaces}
+    opening_ids = {row["id"] for row in openings}
+    hosts = source.get("opening_hosts", {})
+    if not isinstance(hosts, dict):
+        raise ValueError("invalid opening hosts for floor review")
+    local_hosts = {key: hosts[key] for key in opening_ids if key in hosts}
+    host_ids = {host for values in local_hosts.values() for host in values}
+    boundaries = [row for row in source.get("boundaries", [])
+                  if row["space_id"] in ids or row["id"] in host_ids]
+    boundary_ids = {row["id"] for row in boundaries}
+    # A shaft wall can touch many floors. Only contacts with the selected
+    # floor participate in its plan. Keep the shaft's own geometry in full.
+    spanning = set(floor.get("spanning_space_ids", ()))
+    for index, row in enumerate(boundaries):
+        if row["space_id"] in spanning:
+            local = dict(row)
+            for field, members in (("counterpart_ids", boundary_ids), ("adjacent_space_ids", ids)):
+                if field in row:
+                    local[field] = [key for key in row[field] if key in members]
+            boundaries[index] = local
+    # The model-wide enclosure declaration is materialized into boundaries.
+    # Validation, generated names and global digests are also derived data.
+    scoped = {"floors", "spaces", "openings", "opening_hosts", "boundaries",
+              "connections", "boundary_relations", "source_model_sha256",
+              "source_geometry_sha256", "generation", "assumptions", "corrections",
+              "public_names", "source_enclosure", "validation", "vertical_continuity_review"}
+    return {
+        "global": {key: value for key, value in source.items() if key not in scoped},
+        "floor": floor, "spaces": spaces, "openings": openings,
+        "opening_hosts": local_hosts, "boundaries": boundaries,
+        "connections": [row for row in source.get("connections", [])
+                        if row.get("opening_id") in opening_ids or ids.intersection(row["space_ids"])],
+        "boundary_relations": [row for row in source.get("boundary_relations", [])
+                               if ids.intersection(row["space_ids"]) - spanning
+                               or set(row["space_ids"]).issubset(ids)],
+    }

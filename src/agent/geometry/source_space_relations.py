@@ -14,8 +14,8 @@ from src.agent.geometry.source_image_overlay import _axis_anchors, _number, _sou
 from src.agent.geometry.source_volume import space_polygon_at_z, space_sections
 
 
-def revalidate_saved_relation_review(parent, source, saved, images, *, calibration):
-    """Recompute the same sampled observations after a notes-only source edit.
+def revalidate_saved_relation_review(parent, source, saved, images, *, calibration, floor_scoped=False):
+    """Recompute the same sampled observations after a notes-only or verified out-of-scope edit.
 
     Saved verdicts and derived point ownership are never adopted. Older reports
     retain the exact input pixel/expectation/evidence fields within their rows;
@@ -27,7 +27,11 @@ def revalidate_saved_relation_review(parent, source, saved, images, *, calibrati
         raise ValueError('saved space relation review does not belong to the parent source')
     ignored = {'source_model_sha256', 'source_geometry_sha256', 'generation',
                'assumptions', 'corrections'}
-    if ({k: v for k, v in parent.items() if k not in ignored}
+    if floor_scoped:
+        from src.agent.geometry.source_floor_selection import review_floor_scope
+        if review_floor_scope(parent, saved['floor_id']) != review_floor_scope(source, saved['floor_id']):
+            raise ValueError('space relation review floor or its dependencies changed')
+    elif ({k: v for k, v in parent.items() if k not in ignored}
             != {k: v for k, v in source.items() if k not in ignored}):
         raise ValueError('space relation revalidation requires unchanged physical source')
     image = images.get(saved.get('image'), {})

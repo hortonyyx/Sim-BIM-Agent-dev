@@ -460,7 +460,7 @@ def compact_reply(run: Path, tool: str, result: dict, *, full_result: dict | Non
                     'result_candidate', 'failure_summary', 'height_conflicts',
                     'reading_id', 'image', 'facade', 'artifact_sha256',
                     'matched_openings', 'all_readings_consistent', 'comparison_summary',
-                    'saved_reviews', 'process_review',
+                    'saved_reviews', 'process_review', 'space_relation_revalidation', 'opening_review_revalidation',
                     'error', 'error_stage', 'error_type', 'tool_name', 'repair_hint', 'remaining_seconds',
                     'plan_input', 'plan_revision', 'regularization', 'parametric', 'draft', 'draft_sha256', 'plan_sha256',
                     'source_plan_selection', 'drawing_differences', 'building_precision', 'counts'):

@@ -1166,18 +1166,26 @@ class Toolkit:
                                        metadata=report, **calibration)
             for registered in assembly_calibrations or []:
                 self._save_calibration(candidate=candidate, metadata=report, **registered)
-            if parent and operations and all(operation.get("op") in {
-                    "replace_note", "set_notes", "set_space_role"} for operation in operations):
-                refreshed = self.revalidate_opening_reviews(parent, candidate, source)
+            # Only a hash-bound direct parametric parent is eligible. Repaired
+            # drafts' feedback ancestry is not a source or evidence parent.
+            scoped = bool(parent and action == "patch_parametric_bim")
+            if scoped or (parent and operations and all(operation.get("op") in {
+                    "replace_note", "set_notes", "set_space_role"} for operation in operations)):
+                refreshed = self.revalidate_opening_reviews(parent, candidate, source, floor_scoped=scoped)
                 result["opening_review_revalidation"] = refreshed
                 if refreshed["reports"]:
                     result["opening_review"] = (
                         "saved observations rechecked on this source; inspect opening_review_revalidation "
                         "for scopes and findings; drawing fidelity remains not_evaluated")
-            if parent and operations and all(operation.get("op") in {
-                    "replace_note", "set_notes"} for operation in operations):
+            if scoped or (parent and operations and all(operation.get("op") in {
+                    "replace_note", "set_notes"} for operation in operations)):
                 result["space_relation_revalidation"] = self.revalidate_space_relations(
-                    parent, candidate, source)
+                    parent, candidate, source, floor_scoped=scoped)
+            if scoped:
+                for key in ("space_relation_revalidation", "opening_review_revalidation"):
+                    info = result[key]
+                    if not info["reports"] and not info["skipped"] and "status" not in info:
+                        del result[key]
             from scripts.tool_scripts.bim_agent_precision import building_precision
             stage("inventories_and_revalidation_seconds")
             result["building_precision"] = building_precision(self, candidate, source)
@@ -1257,7 +1265,7 @@ class Toolkit:
         self.log(action, result)
         return result
 
-    def revalidate_opening_reviews(self, parent, candidate, source):
+    def revalidate_opening_reviews(self, parent, candidate, source, *, floor_scoped=False):
         """Save fresh kernel reports, leaving the parent observations untouched."""
         from src.agent.geometry.opening_review import revalidate_saved_review
         folder = self.run / "opening_reviews"
@@ -1275,20 +1283,34 @@ class Toolkit:
         except (OSError, ValueError, KeyError, TypeError) as error:
             return {**result, 'status': 'unavailable',
                     'reason': f'Could not load opening review revalidation context: {error}'}
+        recorded = {}
+        if floor_scoped:
+            try:
+                with (self.run / "tools.jsonl").open(encoding="utf-8") as stream:
+                    for line in stream:
+                        row = json.loads(line)
+                        if row["action"] in {"check_openings", "revalidate_openings"}:
+                            data = row["data"]
+                            if data.get("review_sha256"):
+                                recorded[data["review_file"]] = data["review_sha256"]
+            except (OSError, KeyError, TypeError, AttributeError, ValueError) as error:
+                return {**result, "status": "unavailable", "reason": f"Opening review log unavailable: {error}"}
         for path in paths:
-            original = path.read_bytes()
             reference = path.relative_to(self.run).as_posix()
             try:
+                original = path.read_bytes()
                 saved = json.loads(original)
                 if not isinstance(saved, dict):
                     raise ValueError("saved opening review must be an object")
-            except ValueError as error:
+            except (OSError, ValueError) as error:
                 result["skipped"].append({"review_file": reference, "reason": str(error)})
                 continue
             if (saved.get("candidate") != parent
                     or saved.get("source_model_sha256") != parent_source.get("source_model_sha256")):
                 continue
             try:
+                if floor_scoped and recorded.get(reference) != hashlib.sha256(original).hexdigest():
+                    raise ValueError("opening review has no matching original tool digest")
                 observations = saved.get("observations", {})
                 if not isinstance(observations, dict):
                     raise ValueError("saved opening review has no original observations object")
@@ -1296,7 +1318,7 @@ class Toolkit:
                 calibration_entry = calibrations.get((observations.get("image"), observations.get("floor_id")))
                 calibration = calibration_entry[1] if calibration_entry else None
                 report = revalidate_saved_review(parent_source, source, saved, self.manifest["images"],
-                                                plan_calibration=calibration)
+                                                plan_calibration=calibration, floor_scoped=floor_scoped)
             except (OSError, ValueError, KeyError, TypeError) as error:
                 result["skipped"].append({"review_file": reference, "reason": str(error)})
                 continue
@@ -1313,6 +1335,8 @@ class Toolkit:
             # Exclusive creation prevents replacement of any earlier evidence.
             with target.open("x", encoding="utf-8", newline="\n") as stream:
                 stream.write(json.dumps(current, ensure_ascii=False, sort_keys=True, indent=2) + "\n")
+            self.log("revalidate_openings", {"candidate": candidate, "review_file": current["review_file"],
+                                              "review_sha256": digest(target)})
             result["reports"].append({"review_file": current["review_file"], "sha256": digest(target),
                 "review_scope": report["review_scope"], "conclusion": report["conclusion"],
                 "finding_codes": sorted({row["code"] for row in report["findings"]})})
@@ -1468,7 +1492,7 @@ class Toolkit:
         self.log('revalidate_source_space_relation' if inherited else 'check_source_space_relation', result)
         return result
 
-    def revalidate_space_relations(self, parent, candidate, source):
+    def revalidate_space_relations(self, parent, candidate, source, *, floor_scoped=False):
         from src.agent.geometry.source_space_relations import revalidate_saved_relation_review
         from scripts.tool_scripts.bim_agent_replies import compact_reply, report_reference
         result = {'reports': [], 'skipped': [], 'drawing_fidelity': 'not_evaluated',
@@ -1528,7 +1552,7 @@ class Toolkit:
                     raise ValueError('saved space relation calibration file changed')
                 calibration_path, calibration = calibrations[(image, saved['floor_id'])]
                 report = revalidate_saved_relation_review(parent_source, source, saved,
-                    self.manifest['images'], calibration=calibration)
+                    self.manifest['images'], calibration=calibration, floor_scoped=floor_scoped)
                 fresh = self._save_space_relation_review(candidate, image, calibration_path, report,
                     inherited={'review_file': reference, 'review_sha256': hashlib.sha256(original).hexdigest(),
                         'candidate': parent, 'source_model_sha256': saved['source_model_sha256'],
@@ -2787,6 +2811,7 @@ def build_tool_server(run: Path, readonly=False):
                 target = folder / f"review_{len(list(folder.glob('review_*.json'))) + 1:03d}.json"
                 result = {"candidate": candidate, "review_file": target.relative_to(run).as_posix(), **report}
                 dump(target, {**result, "observations": observations})
+                result["review_sha256"] = digest(target)
             result["remaining_seconds"] = toolkit.remaining_seconds()
             result["input_view_status"] = toolkit.input_view_status()
             result["height_coverage"] = toolkit.located_heights(candidate)
@@ -3017,6 +3042,10 @@ def build_tool_server(run: Path, readonly=False):
             copy from /templates/<existing> to path /templates/<new> (no value),
             then edit only the differences and affected instance/repeat references.
             Every change requires reason and source_refs. Read get_bim_reference('parametric').
+            Prefer {"op":"batch","at":"/templates/x","reason":"...","source_refs":["..."],
+            "changes":[["replace","/spaces/0/rect",[0,0,5,6]],["remove","/doors/1",2]]}
+            inside the operations array for related changes. For syntax errors, inspect
+            failed_batch.retry_arguments and correct only the indicated character span.
             A rejected unapplied batch may return failed_batch. Retry operations_json
             as {retry_failed_batch:{id,sha256},edits:[{op,index,operation}]} using its
             original base/hash. Edit op is replace/remove/insert; remove omits operation.
