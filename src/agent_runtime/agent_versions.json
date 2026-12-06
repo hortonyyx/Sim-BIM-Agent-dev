@@ -23,8 +23,8 @@
     "-m",
     "src.agent.version_fingerprints"
   ],
-  "current_runtime_version": "runtime-v82-20261206",
-  "current_domain_version": "domain-v211-20261206",
+  "current_runtime_version": "runtime-v83-20261207",
+  "current_domain_version": "domain-v212-20261207",
   "runtime_versions": {
     "runtime-v46-20261101": {
       "source_commit": "1e3676d351b0cef53c35336d583b1db3b36949df",
@@ -11937,6 +11937,464 @@
         "src/dsh_runtime/launcher.py": {
           "kind": "runtime",
           "sha256": "9ac8ffedf9cb6baeb1e85eadba3acbbceca5c8c74d441089cd32a7304b02cbb6"
+        },
+        "src/dsh_runtime/lifecycle.py": {
+          "kind": "runtime",
+          "sha256": "411125b2ef9482f81aff5689d747cc211abac10b423d04a0bf5b70a5e91e39b2"
+        },
+        "src/dsh_runtime/lifecycle_evidence.py": {
+          "kind": "runtime",
+          "sha256": "21aaccb311b043bb1de239c528cd6a1de938ca5d2ea13e51fa2e1703eb5adbd3"
+        },
+        "src/dsh_runtime/model_routes.py": {
+          "kind": "runtime",
+          "sha256": "665ca1a8bc824c41bfdf48762c85d8e0fd6a386465ac982a563152525e7b3a01"
+        },
+        "src/dsh_runtime/observer_closeout.py": {
+          "kind": "runtime",
+          "sha256": "2577c84f4756953038a6fb9a5484c914c52d2ab661c46c99a69e795bbd7cbea4"
+        },
+        "src/dsh_runtime/product.py": {
+          "kind": "runtime",
+          "sha256": "4a4fad9c170f5a6ed3faa89473598df247811eedb607602b58ab0e48c16a9237"
+        },
+        "src/dsh_runtime/profile.py": {
+          "kind": "runtime",
+          "sha256": "a70fa0789f2b8b26154116d7a3c3fafbcadec7f464ed0d3098202e17bc73586c"
+        },
+        "src/dsh_runtime/rejection.py": {
+          "kind": "runtime",
+          "sha256": "b314e2a01c9c0af7800e6f66ca815908fbf044361dc6ed572a92921c583047f1"
+        },
+        "src/dsh_runtime/relay.py": {
+          "kind": "runtime",
+          "sha256": "def8b783c5ff2ba318314ad4379506a59f8eb1bdde31dc0ead32d63ebf9dc0cf"
+        },
+        "src/dsh_runtime/result_history.py": {
+          "kind": "runtime",
+          "sha256": "02ecfdc9e0d00ea31c40e674f562de13d55a2d5b841421422fcc5c9a1d043625"
+        },
+        "src/dsh_runtime/transport.py": {
+          "kind": "runtime",
+          "sha256": "e14fa7c2b9673935d5238b577266caa89a1185f6347a88263bf5c159cd32cdab"
+        },
+        "src/dsh_runtime/ws_responses.py": {
+          "kind": "runtime",
+          "sha256": "d4823da67236fd9d67cababef25503ffbe4188a1c2fd72436d540063b2752bb0"
+        },
+        "src/harness_contracts/__init__.py": {
+          "kind": "runtime",
+          "sha256": "e227ea1b99f9d03694725018d5198749c2f5fcc3ad55f245269e9d8c6badf7dd"
+        },
+        "src/harness_contracts/base.py": {
+          "kind": "runtime",
+          "sha256": "464d26d3d36443e0ac874c256ea21ee01c945e207d0424468f0f19a3064b08c0"
+        },
+        "src/harness_contracts/budget.py": {
+          "kind": "runtime",
+          "sha256": "1ebfb1badb42b06b5bb080884a2a6e385b1adb64bc5c9fe152139c8cc35b5d5a"
+        },
+        "src/harness_contracts/events.py": {
+          "kind": "runtime",
+          "sha256": "0bb37b55ad1eec93da9eedb5d1198cdd1e67ef10a37b86e03c6d6e11b96fa82e"
+        },
+        "src/harness_contracts/incremental.py": {
+          "kind": "runtime",
+          "sha256": "5a7d17f676beda236df74618f65369370eb7fcff3a72ac7edae2cce79130ec29"
+        },
+        "src/harness_contracts/refs.py": {
+          "kind": "runtime",
+          "sha256": "9b05f49eb980e8dd79d9427ec16865b7ab136fc51fa139f75ec04f74e8a67a0a"
+        },
+        "src/harness_contracts/roles.py": {
+          "kind": "runtime",
+          "sha256": "08080b3efb84d2345920380f509ad50685b438bd53c8cd0e6fa54a82a70d9c67"
+        },
+        "src/harness_contracts/usage.py": {
+          "kind": "runtime",
+          "sha256": "193d31d451f5914e12166589b860052d4d62874f2b3949d14a2a45265df749ce"
+        },
+        "src/harness_contracts/validation.py": {
+          "kind": "runtime",
+          "sha256": "f4d922e26270cf2a0c5e18fdd62b8a938b06ee569b12b70dbb22e6b714ff6007"
+        },
+        "src/utils/file_lock.py": {
+          "kind": "runtime",
+          "sha256": "4826e78aa4204551a09c9c6961e5a87edfa933605e6dab6f7110ec58908c6eaf"
+        },
+        "src/workbench/__init__.py": {
+          "kind": "runtime",
+          "sha256": "bb251db8fe7dd4f841690e2e297bff061889fbbbe8d8affbf8a67fedfaf901a6"
+        },
+        "src/workbench/connections.py": {
+          "kind": "runtime",
+          "sha256": "18f5e819d270c89d76583ca2e96c8aa466cb30371b58b910c83ba44e7328f37e"
+        },
+        "src/workbench/custom_connections.py": {
+          "kind": "runtime",
+          "sha256": "2975cf5d70a2981119dfc23cb65413d5f1dd954ae9f8951ca871bba5dd41c6e8"
+        },
+        "src/workbench/parcel_catalog.py": {
+          "kind": "runtime",
+          "sha256": "97518d8cb94611bfecd7ba035322fb0dbe714aef3b495da0e4dcf2ba1c2668a3"
+        },
+        "src/workbench/parcel_export.py": {
+          "kind": "runtime",
+          "sha256": "a834069e49c54edfbfa51770774e3e0c5fdbd485c27c675696cf9ea28fab566a"
+        },
+        "src/workbench/parcel_geometry.py": {
+          "kind": "runtime",
+          "sha256": "3ee29d3dd9ff766c236dd15e991af2d75c99cb9ed44162ea0dd1c9cc5f4c9081"
+        },
+        "src/workbench/parcel_history.py": {
+          "kind": "runtime",
+          "sha256": "f5e1de145ed67136bf4719e54d1eafbdd3cbdbf3d10b58322d69bb61bcd88079"
+        },
+        "src/workbench/parcel_legacy_geometry.py": {
+          "kind": "runtime",
+          "sha256": "cb00edd690533afff2b55b15d860357292484d8b350d63e58c0ebb05be4f9950"
+        },
+        "src/workbench/parcel_site.py": {
+          "kind": "runtime",
+          "sha256": "89f446db1584645c628a62a11e31d16762302998b54b74dbf359fffab8cec2f5"
+        },
+        "src/workbench/revisions.py": {
+          "kind": "runtime",
+          "sha256": "bdac2823988cfd1291c187f78f8cb6e965aa65174071d42683eaa5cd8e5018a0"
+        },
+        "src/workbench/runs.py": {
+          "kind": "runtime",
+          "sha256": "d9f59880789bbf003eac77b66b3f8fa099cba0cfd48579e9fd4f7eb3adb5ccab"
+        },
+        "src/workbench/server.py": {
+          "kind": "runtime",
+          "sha256": "c601f962dd67c5795853f14f6323d6798689727d1e80d1e56df15b08db40d51c"
+        },
+        "src/workbench/static/GLTFLoader.js": {
+          "kind": "runtime",
+          "sha256": "34901400f96522c19de6dc9b5a2e0f29fa8473914a04a80ddd63d1c4bb657882"
+        },
+        "src/workbench/static/app.js": {
+          "kind": "runtime",
+          "sha256": "668d4b5526bea513b99311a541bce35a6f8e86f54f049e0d158154ef47cfd1d6"
+        },
+        "src/workbench/static/building.css": {
+          "kind": "runtime",
+          "sha256": "610d29fcd50767b80924abab015a8a323ec822408d7335940593ce1c9e6bb1b5"
+        },
+        "src/workbench/static/building.html": {
+          "kind": "runtime",
+          "sha256": "5e6f6d62ae8673d07a8ae657320a038481d868d5a5a400406564181a18d9d18b"
+        },
+        "src/workbench/static/building.js": {
+          "kind": "runtime",
+          "sha256": "43ff0ec1bd8ee6f7f8758688a8c710629ff7241d0edf9b577aff5aa27a6b0349"
+        },
+        "src/workbench/static/case-context.js": {
+          "kind": "runtime",
+          "sha256": "bb4ea1496e1e259c24ea0a111c3c202f2554f0115dbd2d7038883d23955baa39"
+        },
+        "src/workbench/static/connection-form.js": {
+          "kind": "runtime",
+          "sha256": "2ba686f200e9cccd0ded7d50b62c01e17c074d3274a975999e0a7d43bc5c2469"
+        },
+        "src/workbench/static/dom.js": {
+          "kind": "runtime",
+          "sha256": "84e917aa7cf9380e13e148343a1509a9b9fd7fd85d041240e6c6a8ee9501b287"
+        },
+        "src/workbench/static/index.html": {
+          "kind": "runtime",
+          "sha256": "48ecba0a8f07c590a89f29dbc63060430a5d9b4eb2b4dae153cfe03db9e2524a"
+        },
+        "src/workbench/static/language.js": {
+          "kind": "runtime",
+          "sha256": "3927bbab2d7c775df9824a4d4cd4da63728d32c920f32e17814a2e7a6f07e10c"
+        },
+        "src/workbench/static/mark.svg": {
+          "kind": "runtime",
+          "sha256": "513d6e60ea377f71ed1f35e7d143f2793bd11ecfb868553d89c3468fabe01315"
+        },
+        "src/workbench/static/parcel-basemap.js": {
+          "kind": "runtime",
+          "sha256": "53eb9c73954f09a8f53638b63ed3f7822717940f2ef0ea4ace4fafd371a310b5"
+        },
+        "src/workbench/static/parcel-i18n.js": {
+          "kind": "runtime",
+          "sha256": "ab4c7e43c9dd32a04fdf0adb53eaaafbaa65e30dfcdf5d2a0520dd3e6a19823d"
+        },
+        "src/workbench/static/parcel-offline-run.html": {
+          "kind": "runtime",
+          "sha256": "5e494999aa03b62946938617035002fa91ba7d5a62e306f444c3a47b91952285"
+        },
+        "src/workbench/static/parcel-scene.js": {
+          "kind": "runtime",
+          "sha256": "bf80b47c78bd1a27cff49fa208302c2df274996fa6c792e7e635ca836853c81f"
+        },
+        "src/workbench/static/parcel.css": {
+          "kind": "runtime",
+          "sha256": "d48e75e3841067c7adceac4a31793697f4b29b5106e57c6b83c05685a816affe"
+        },
+        "src/workbench/static/parcel.html": {
+          "kind": "runtime",
+          "sha256": "8540d447c238bdebb02fb26979c75b365cf8e097c8b7793588c5739b76030916"
+        },
+        "src/workbench/static/parcel.js": {
+          "kind": "runtime",
+          "sha256": "f92e985a3263a9af6f170a74439af71cb30ec6561a6e1a1dacb7f6317997b670"
+        },
+        "src/workbench/static/preview.js": {
+          "kind": "runtime",
+          "sha256": "29563f210ed2fef3d6797880d856d0a96c1ca5871c2a044e17f177e9f180015e"
+        },
+        "src/workbench/static/run.html": {
+          "kind": "runtime",
+          "sha256": "4e96e65af07ed20f389e63e49e9c9c3344e05eabf641f223402156649eb6edad"
+        },
+        "src/workbench/static/run.js": {
+          "kind": "runtime",
+          "sha256": "33fcb2fca071adaff026561e157d34a39de0480b4b3ffb0ae6ca3ba16cfbdff4"
+        },
+        "src/workbench/static/style.css": {
+          "kind": "runtime",
+          "sha256": "fe7f0aa2d5e5220b2a7e25a3bd38dc96bb33164c7755b9c830bb10e31f8cc09a"
+        },
+        "src/workbench/static/thickness.js": {
+          "kind": "runtime",
+          "sha256": "86648e33bd51f568472fbf759f2d53bf9d16dc447e4ccbaef0dd5e78f360773f"
+        },
+        "src/workbench/static/trace-view.js": {
+          "kind": "runtime",
+          "sha256": "017f6a3a98e837025c63c5cc8940e7eb0429a726a2bcb19dad8076b2d7748690"
+        },
+        "src/workbench/static/trace.css": {
+          "kind": "runtime",
+          "sha256": "060a6a5cd238621285417cd1d829b227b3ba23ca59df8db2d3f86b41942af8ee"
+        },
+        "src/workbench/static/viewer-draft.js": {
+          "kind": "runtime",
+          "sha256": "7a7fbc486bae1793bdca2fc0dad826f8be6acb5dc4cda4e1e1dfb31df2bdc145"
+        },
+        "src/workbench/static/viewer-host.js": {
+          "kind": "runtime",
+          "sha256": "2fdb272a2d37f655130a6e62e2c9b65367b7a77be6566995fb773300a97e39d1"
+        },
+        "src/workbench/static/viewer.html": {
+          "kind": "runtime",
+          "sha256": "8d1503adb93552da4d1a0ba606b8bc190f61c7f592fed7e4ab221d35441b44da"
+        },
+        "src/workbench/storage.py": {
+          "kind": "runtime",
+          "sha256": "806c1f4e320221ed8ad874a80abcf5a9460e225138554dc08345d7dc8ebaf31c"
+        },
+        "src/workbench/trace.py": {
+          "kind": "runtime",
+          "sha256": "8a1d9aab28209cd350f047b36f1cb0e153fad82377d6ceb8d1c1cf002d13efa0"
+        },
+        "src/workbench/trace_detail.py": {
+          "kind": "runtime",
+          "sha256": "b859a23f34a527777a78c9e2d1ccf913743a1af3b417027f11814af8ddc13559"
+        },
+        "uv.lock": {
+          "kind": "runtime",
+          "sha256": "fafd9154c00e42494d1c88367fe7a044a4ab820b4498a3bcff7d8cc485f16354"
+        }
+      }
+    },
+    "runtime-v83-20261207": {
+      "source_commit": "97ddc367396e00ebd6f7855079d71530f9c198d9",
+      "coverage": "automatic_directories",
+      "files": {
+        "AI_agent/workflow/configs/deepseek_harness.yml": {
+          "kind": "runtime",
+          "sha256": "69fd2ff44ae4402f24e569332eec598f12fa629841b0df978f50bb1d2f7e8339"
+        },
+        "pyproject.toml": {
+          "kind": "runtime",
+          "sha256": "758d95d04e0dff2b5d6fe394e8d8655d6b2c108846e21d5cb98039eda872ebf7"
+        },
+        "src/__init__.py": {
+          "kind": "runtime",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "src/agent_runtime/__init__.py": {
+          "kind": "runtime",
+          "sha256": "4918215bfac9a0974a2600798d987f7cf83c5b9bd4c6dc64d2b814ddde1bb8bc"
+        },
+        "src/agent_runtime/accounting.py": {
+          "kind": "runtime",
+          "sha256": "e00b1efc927a4d3de7ac796a9076757f232b64339bf09d52a5796e8a143afca1"
+        },
+        "src/agent_runtime/adapter.py": {
+          "kind": "runtime",
+          "sha256": "247752329ca7dbd45cb058b9a386426b331dce22801093c76fd869928bb56211"
+        },
+        "src/agent_runtime/agent_registry.py": {
+          "kind": "runtime",
+          "sha256": "25eda359e48aa353dc6b963673f11650bdf4c7c2c4eec4f744d1bb62359d2ebe"
+        },
+        "src/agent_runtime/anthropic.py": {
+          "kind": "runtime",
+          "sha256": "6dfdf4b548232ed77cb9ba4d1a26ca737a2322cb3edfb10bccb2a1373e828e06"
+        },
+        "src/agent_runtime/anthropic_binding.py": {
+          "kind": "runtime",
+          "sha256": "7a7213186683cbd7a607d78f00c469a7dcec0d201cdc51ed44ac6fc2418431c1"
+        },
+        "src/agent_runtime/budget.py": {
+          "kind": "runtime",
+          "sha256": "e31d1fef46efd0a346fa70ae06beb056fa8074c3aa7207ddbf45c96acf224ae6"
+        },
+        "src/agent_runtime/budget_projection.py": {
+          "kind": "runtime",
+          "sha256": "d6a95640de2215a53ef7b8ceba34327b0cbd6dbedc02fb66b1fa3bc43f9eb267"
+        },
+        "src/agent_runtime/budget_recovery.py": {
+          "kind": "runtime",
+          "sha256": "15306934e24c72c93a01ce0d7919f4e8a1e42adc703a12303532de99f2bc8ab8"
+        },
+        "src/agent_runtime/call_quota.py": {
+          "kind": "runtime",
+          "sha256": "9e0832b7ce16c3b80a9a30c42910400e67fbb87eac4dc5abed63d7d23ddd2dde"
+        },
+        "src/agent_runtime/connections.py": {
+          "kind": "runtime",
+          "sha256": "217c9c5d25a8c84211776284ead34295355fd6db24471d3a2d5647c6e5822c78"
+        },
+        "src/agent_runtime/context.py": {
+          "kind": "runtime",
+          "sha256": "ec30feee8e07549c4ba3428385f4556bbac00b4f6eb5cca9f65de31613b400ad"
+        },
+        "src/agent_runtime/context_continuation.py": {
+          "kind": "runtime",
+          "sha256": "1d458f111fe611c419cf52e05df0e8544e4c713afb1123243f21ba57f1270c59"
+        },
+        "src/agent_runtime/continuation.py": {
+          "kind": "runtime",
+          "sha256": "6b00abb573e3ad215d5b34b6d459b2dcf47ce06ff1e4353807f58cdaeadaa167"
+        },
+        "src/agent_runtime/control.py": {
+          "kind": "runtime",
+          "sha256": "b59e36be6cf4ed7fe97cec0b630704363fe4b9e8543bee49fafa2f12792a876b"
+        },
+        "src/agent_runtime/dispatch.py": {
+          "kind": "runtime",
+          "sha256": "b6086b8ab216879dbe95797fa8c93aee2d0ed97769fbe5653e4eb89608001295"
+        },
+        "src/agent_runtime/estimation.py": {
+          "kind": "runtime",
+          "sha256": "5d547956df3dead915eb4b5b02ef7702606491a6509cdfdeefef13fa8ee3af2c"
+        },
+        "src/agent_runtime/failures.py": {
+          "kind": "runtime",
+          "sha256": "5b00179c2a1ad9dfc73bafb9cba9dbe687ca53d61ae5cfc4c00149a50ac3e516"
+        },
+        "src/agent_runtime/go_direct.py": {
+          "kind": "runtime",
+          "sha256": "6a9ff884dd7c7a548cd9435d172a5d4e114bf676d8d14515168f81aaa5ac1a40"
+        },
+        "src/agent_runtime/image_capture.py": {
+          "kind": "runtime",
+          "sha256": "9f5e7b79a33a851e0ff9829dda453342f6772427ee258b9818257f52dfd50721"
+        },
+        "src/agent_runtime/json_tree.py": {
+          "kind": "runtime",
+          "sha256": "9aeea569c2fb7f6040df1c334c1c11a3816f0f3ef6f100bb2b59a80b37474d3e"
+        },
+        "src/agent_runtime/loop.py": {
+          "kind": "runtime",
+          "sha256": "ba8fc5cc0eae9b1c4137899a5dd2505a5eb11b0866cccf406f46404ef8d83cc0"
+        },
+        "src/agent_runtime/mcp_tools.py": {
+          "kind": "runtime",
+          "sha256": "7b461e59e84e18e80f680933a6df3bf1b590f7896bba58d704f8a6834ede334c"
+        },
+        "src/agent_runtime/model_profiles.json": {
+          "kind": "runtime",
+          "sha256": "c00cdeff9cbf67b63c003f32e7ca95069ff3bc8485e70fb4dc838a3a715a0d02"
+        },
+        "src/agent_runtime/network_recovery.py": {
+          "kind": "runtime",
+          "sha256": "9f1865fac456d3d3c84f7eb0511fb714b2e743ec0827eb72025f3ee7dabd4abd"
+        },
+        "src/agent_runtime/openai_subscription.py": {
+          "kind": "runtime",
+          "sha256": "3db4c73758c42b5521ec6bd80f4e4329b3c28f7b109d8cf26183488018efe4f5"
+        },
+        "src/agent_runtime/opencode_go.py": {
+          "kind": "runtime",
+          "sha256": "e05d929257d165ac47a90b1bcbb5050c39d566355be6003170614fa8ec9e2c21"
+        },
+        "src/agent_runtime/output_limits.py": {
+          "kind": "runtime",
+          "sha256": "94e2313841eba9d951d325e67a14e276f040f3d0039fdcc8298616c72ed4783d"
+        },
+        "src/agent_runtime/providers.py": {
+          "kind": "runtime",
+          "sha256": "be7e0fef108385d0c7df54a6f27797ee35cffdc07020a24e7f969cc835007c6e"
+        },
+        "src/agent_runtime/responses.py": {
+          "kind": "runtime",
+          "sha256": "712037ec5f6b69775994e647fb3b077b78a3f0e5d4a370baac44822d7199bdd2"
+        },
+        "src/agent_runtime/route_dispatch.json": {
+          "kind": "runtime",
+          "sha256": "587407f13140678ce6c1bce67295f15276972c392b1ecf6a3e69ef29de9a94c0"
+        },
+        "src/agent_runtime/run_paths.py": {
+          "kind": "runtime",
+          "sha256": "7e21ec43015c153d19f88fe30700d7cd224273e4f8e8a757a0f1541a02ec5c4f"
+        },
+        "src/agent_runtime/store.py": {
+          "kind": "runtime",
+          "sha256": "f32ba75408c9a8666db7559e5c377ecfce4e851c7be1118d280fbc167598097d"
+        },
+        "src/agent_runtime/timing.py": {
+          "kind": "runtime",
+          "sha256": "de2111e8ff646712154c4533b52f43e2909316627842f1f4f0b390b7ba13919d"
+        },
+        "src/agent_runtime/versions.py": {
+          "kind": "runtime",
+          "sha256": "b6678c8386e020cc1c41514127f896e0d151ddd33db7fa845a034ec8e5b1da08"
+        },
+        "src/dsh_runtime/__init__.py": {
+          "kind": "runtime",
+          "sha256": "7a6eb1cf88e38a92ab7056fd46f09cc3b6b9df44e86fca1336a1e6383e986c01"
+        },
+        "src/dsh_runtime/__main__.py": {
+          "kind": "runtime",
+          "sha256": "52599717c0fc98e3c25187622b183a83d582b90854d2509bd739eb655844c75e"
+        },
+        "src/dsh_runtime/chat_protocol.py": {
+          "kind": "runtime",
+          "sha256": "637d90cf55fe0d44fb146b6dd8dd9263740acf524ed9edbb3e89524471199ce7"
+        },
+        "src/dsh_runtime/completion.py": {
+          "kind": "runtime",
+          "sha256": "d02ddfe937707b1f21c83cbf688085b9dae6d02396651bd7afa484ca8d76910f"
+        },
+        "src/dsh_runtime/continuation.py": {
+          "kind": "runtime",
+          "sha256": "19722a9b4dc87533427dd7f07d5612ec355d871f3a8e32d6093512576757e88e"
+        },
+        "src/dsh_runtime/credentials.py": {
+          "kind": "runtime",
+          "sha256": "a6125c14a3b58911ae70c72941454a82d6f41a174e9baca09a6893897b2a28db"
+        },
+        "src/dsh_runtime/handoff.py": {
+          "kind": "runtime",
+          "sha256": "13486dc885d7503e8c8dbf8db52ad3485036b869da81f79c9ec04207a65e8072"
+        },
+        "src/dsh_runtime/host-network.cjs": {
+          "kind": "runtime",
+          "sha256": "06984ae8016fa71efdbc2346ebb11ae0f911150658e319330f1cb1c917f783b3"
+        },
+        "src/dsh_runtime/image_history.py": {
+          "kind": "runtime",
+          "sha256": "4973b6df63c227a2070444bc18747065ce4c4e9be0bbf8dd58918ea993c20e45"
+        },
+        "src/dsh_runtime/launcher.py": {
+          "kind": "runtime",
+          "sha256": "2c7129e4046186875c1db3cdf9819755973722a961664b419702493b725f958d"
         },
         "src/dsh_runtime/lifecycle.py": {
           "kind": "runtime",
@@ -47138,6 +47596,866 @@
       "tool_catalog_sha256": {
         "coordinator": "a3f9650b663a3a10cb4428885c9a350d43328b403aeb0f7712da82ca25712192",
         "coordinator_mesh": "2fc63313c2401aeb92b5ba4e63a31ada347cbc86e4ce4e74038b049e465ec6ae",
+        "readonly": "9157cfbc752b998c7e8e7d0d12f6f28623f4b7d73aa2ae009f00d02233d4a8a5",
+        "readonly_mesh": "0738672a68144fa6bc6380bb3ff8523a8b52b465a52e91a6852bf77d77002621"
+      }
+    },
+    "domain-v212-20261207": {
+      "source_commit": "97ddc367396e00ebd6f7855079d71530f9c198d9",
+      "coverage": "automatic_directories",
+      "files": {
+        "scripts/tool_scripts/bim_agent_architectural.py": {
+          "kind": "tool",
+          "sha256": "bc6a655bc604b12b49adb72a1b21f1d6da6cd331918afd8e84a6919d790313a3"
+        },
+        "scripts/tool_scripts/bim_agent_batch.py": {
+          "kind": "tool",
+          "sha256": "b1e369ac46642b75475d9dd8237d7637291777bd0eca8b331a667c30c0d52a7d"
+        },
+        "scripts/tool_scripts/bim_agent_budget.py": {
+          "kind": "tool",
+          "sha256": "79da5ef55e45023b5e4920fecb01c420af4ecf3538f882245fce1825e938cd85"
+        },
+        "scripts/tool_scripts/bim_agent_claims.py": {
+          "kind": "tool",
+          "sha256": "f76277e9cd4016688f641e67cf5b9d60be0c58eb1b02e930ba4d650713ffc597"
+        },
+        "scripts/tool_scripts/bim_agent_closeout.py": {
+          "kind": "tool",
+          "sha256": "b32fff0cb42d82691f74bd09ec59e41e5d997a71f086ce4804af3a612894432b"
+        },
+        "scripts/tool_scripts/bim_agent_delivery_display.py": {
+          "kind": "tool",
+          "sha256": "b9d3f641d7901385a81717de4813fe6b64c114bb9d4d11c7fb7a44453fd38bce"
+        },
+        "scripts/tool_scripts/bim_agent_drawing_readings.py": {
+          "kind": "tool",
+          "sha256": "e7649dd1e862ecea33c7de80a2123443bcaf264b3a3a8dd7fa2ea75050f31ce5"
+        },
+        "scripts/tool_scripts/bim_agent_edit_route.py": {
+          "kind": "tool",
+          "sha256": "d21b6f42766be8289bacc96745f1e221ad870626294edcd0f4309e7259ac90e6"
+        },
+        "scripts/tool_scripts/bim_agent_facade_checks.py": {
+          "kind": "tool",
+          "sha256": "3d234ef85c2b2a8978f85bb751852226019eb2c5fc1cd163582b3360212ba9c7"
+        },
+        "scripts/tool_scripts/bim_agent_feedback.py": {
+          "kind": "tool",
+          "sha256": "d675ec2fa6427da0895b8cbe79dd19443fb49ed79b0bcf348e2a0684fd6150e9"
+        },
+        "scripts/tool_scripts/bim_agent_guidance.py": {
+          "kind": "guidance",
+          "sha256": "627189d1dbba8288ca43a2b8582b2e3780410a0503c9259d18f1124d7d69ecce"
+        },
+        "scripts/tool_scripts/bim_agent_inference.py": {
+          "kind": "tool",
+          "sha256": "5ccbe74285a2862ebbfb07e7e989504d91d6810f55c0644a264d146a4f0ca604"
+        },
+        "scripts/tool_scripts/bim_agent_inputs.py": {
+          "kind": "task_description",
+          "sha256": "ddb2aca4b2782723e19c1bfe8534a10f81ca06712c3980334c2253ef0ffc368c"
+        },
+        "scripts/tool_scripts/bim_agent_inspection.py": {
+          "kind": "tool",
+          "sha256": "60174cde8869f52ce5949d387c9f50893e15bc827fe9d4be14e1c276d67d5cc5"
+        },
+        "scripts/tool_scripts/bim_agent_mesh.py": {
+          "kind": "tool",
+          "sha256": "5388691065a93aee99c8e82ce1c675ccbf6d85512756298d021d178a10a371a2"
+        },
+        "scripts/tool_scripts/bim_agent_mesh_queries.py": {
+          "kind": "tool",
+          "sha256": "79a2627a124abf86fa71c87812b711f5f8155beff623ee35f08389e11fa4b61b"
+        },
+        "scripts/tool_scripts/bim_agent_mesh_review.py": {
+          "kind": "tool",
+          "sha256": "66e743a8cb3cafc4c057aa3c1daf4c11016149146700e665679a90737b3ce9ee"
+        },
+        "scripts/tool_scripts/bim_agent_parametric.py": {
+          "kind": "tool",
+          "sha256": "4420dcc67c9e97f97e3301988c5d7410ec3696ad023cdcc5286f3fa42844a9b6"
+        },
+        "scripts/tool_scripts/bim_agent_parametric_lineage.py": {
+          "kind": "tool",
+          "sha256": "b96da504f25f0a339441c07f07083b1eade554a86010f0305862349f3e7e45c1"
+        },
+        "scripts/tool_scripts/bim_agent_partition_precision.py": {
+          "kind": "tool",
+          "sha256": "31073899d810733edbec11d52da78ec35a8c9d5cb52557451362fcb67f027de8"
+        },
+        "scripts/tool_scripts/bim_agent_precision.py": {
+          "kind": "tool",
+          "sha256": "9c43a06b046a5c6f8cb6065de7e45197b37b89ec5a8cc1736b7009af85a6588b"
+        },
+        "scripts/tool_scripts/bim_agent_process_reviews.py": {
+          "kind": "tool",
+          "sha256": "886890a5e4ff0c4c03828d49743233e24e01058d42fe6d87e933c1d2e5e39c75"
+        },
+        "scripts/tool_scripts/bim_agent_regularization.py": {
+          "kind": "tool",
+          "sha256": "a7538ee79425562e4fa673605bcf3643e1fe915e7a418b5cf558b88692e8a63a"
+        },
+        "scripts/tool_scripts/bim_agent_replies.py": {
+          "kind": "tool",
+          "sha256": "62414b778c0549b7765661fa2f561e9ff41b05ecf44f82250f5b2d36fc27ec64"
+        },
+        "scripts/tool_scripts/bim_agent_review_scope.py": {
+          "kind": "tool",
+          "sha256": "abd0b6401dc0e461f7bbe7fcc14177d586ee5660c8e798edfa2ed4051f6139dd"
+        },
+        "scripts/tool_scripts/bim_agent_role_heights.py": {
+          "kind": "tool",
+          "sha256": "b7d69e46265b650fe86c142907926b8b8917454d447a01f02653c1abf4120055"
+        },
+        "scripts/tool_scripts/bim_agent_save_feedback.py": {
+          "kind": "tool",
+          "sha256": "628f2994ae51f17e106a6dcedfb90fc7413ea48ae49a147f47df66d1d48c3582"
+        },
+        "scripts/tool_scripts/bim_agent_saved_result.py": {
+          "kind": "tool",
+          "sha256": "b7a3ed73ca4bebbbac77697510ac9753fc1073a5bcf6fd143331d55a79393974"
+        },
+        "scripts/tool_scripts/bim_agent_source_precision.py": {
+          "kind": "tool",
+          "sha256": "cabeb6fbd7bd0805a48f9c6d5ab05653b63208a154a9325728860f373c78a021"
+        },
+        "scripts/tool_scripts/bim_agent_view_selection.py": {
+          "kind": "tool",
+          "sha256": "c992c4c33417f7d3f6099e90d9a1104105b00a0105a16cafc2a07dfff4c31ca7"
+        },
+        "scripts/tool_scripts/bim_display_language.py": {
+          "kind": "tool",
+          "sha256": "8f1679922617823f63d3974eb586ed806dbe9904cd209a15a12f4d2a586741e2"
+        },
+        "scripts/tool_scripts/bim_viewer_annotations.py": {
+          "kind": "tool",
+          "sha256": "63b21979b6fa249e8b1455240037cd9213b73d2e94f344a24a6f32b28560da41"
+        },
+        "scripts/tool_scripts/bim_viewer_inspection.py": {
+          "kind": "tool",
+          "sha256": "adf6599cf53e63748037987831a5455625c138e27e825029c3220516620a6e3d"
+        },
+        "scripts/tool_scripts/bim_viewer_legacy_names.py": {
+          "kind": "tool",
+          "sha256": "0cb696e138dda9a1f31e344eb5f13d7f42217662dbc703a184de8cd158e7d98d"
+        },
+        "scripts/tool_scripts/render_geometry_viewer.py": {
+          "kind": "tool",
+          "sha256": "6c46f2e7afa1af6b807ef1a45f0c6e818b6284f9f9c8048dd3875b57bb6547fe"
+        },
+        "scripts/tool_scripts/run_bim_agent.py": {
+          "kind": "task_description",
+          "sha256": "ddd74bf9525cf34d1c789c1b8f2843adb90b0da9da98a7f6aabd710fb265ad2b"
+        },
+        "scripts/tool_scripts/vendor/OrbitControls.js": {
+          "kind": "tool",
+          "sha256": "84e74621b76f7c063dd04dfa6aa8d09b55c8b1c774532ebe0edbe0ce778bab85"
+        },
+        "scripts/tool_scripts/vendor/three.min.js": {
+          "kind": "tool",
+          "sha256": "cd9de529c20c05126990fd5c7ec70f0bcb31dc0d5abe1b6886fd43be2bff71ec"
+        },
+        "src/agent/SDK.md": {
+          "kind": "guidance",
+          "sha256": "48e059c30b96606a55907e4547db04524301d7ae262f8c551e86f2801ed2da80"
+        },
+        "src/agent/SDK_ADVANCED.md": {
+          "kind": "guidance",
+          "sha256": "a0bd5cfb9a76484d4e9c668019fc2e12fee71a8cf571f1629bf2454735a106d5"
+        },
+        "src/agent/__init__.py": {
+          "kind": "tool",
+          "sha256": "54005311aecb72254ced13b51b7deb21430bd5348bc5cc06eaf0dd51bf6c8099"
+        },
+        "src/agent/background_observers.py": {
+          "kind": "tool",
+          "sha256": "bc1f41526420bd9fb2ca5197a24635c889e5b3f768bb1f9542623acf2e846b12"
+        },
+        "src/agent/bim_inputs.py": {
+          "kind": "task_description",
+          "sha256": "e859e1a0bfac31ddd7b723d6e66dc9239ab3ca8bf59a9847e2bd361e3431363f"
+        },
+        "src/agent/construction_check.py": {
+          "kind": "tool",
+          "sha256": "6d44ed3f18c0bab847047f883de863585f2f55d3e06052e595bc6885693ddd82"
+        },
+        "src/agent/data/openstudio/level_1_space_types.json": {
+          "kind": "tool",
+          "sha256": "e2a99276bf824fc38a5ae43720c5f447dbcfbccec41cb03c1fad88fb6eb16b25"
+        },
+        "src/agent/data/room_types.json": {
+          "kind": "tool",
+          "sha256": "ba494c670c1381e802af62fadfd3004994c82f6059aca96261d50a63e5be3673"
+        },
+        "src/agent/execution/__init__.py": {
+          "kind": "tool",
+          "sha256": "f77e44cccee24c507dc1f4679e7f2f9a59bde561a9a0780f467a9085374ed091"
+        },
+        "src/agent/execution/bim_claim_facts.py": {
+          "kind": "tool",
+          "sha256": "8390e75ae95020208c7d0d264d01cb83dfcd3fbe753a62988904936fdc547626"
+        },
+        "src/agent/execution/bim_claim_state.py": {
+          "kind": "tool",
+          "sha256": "633c64837a776bc0c6e80b239ae2035fca738c711f8ccb29c9665722be0e3447"
+        },
+        "src/agent/execution/bim_claims.py": {
+          "kind": "tool",
+          "sha256": "0ae8ff7f89b9916c311316abd607b1c7cd82308ae0002537faac87306af3475b"
+        },
+        "src/agent/execution/bim_height_coverage.py": {
+          "kind": "tool",
+          "sha256": "822663ad294e9d8cd106ab48e817ec543999f64a34ff1865de46c50a7d579373"
+        },
+        "src/agent/execution/handoff_transaction.py": {
+          "kind": "tool",
+          "sha256": "82f1a609755b0b721d2384ba326e930eae96119341a0d2317bb500f4a156adbc"
+        },
+        "src/agent/execution/source_proposal.py": {
+          "kind": "tool",
+          "sha256": "0f8456e4ca74a0c4ff99ad93ae7e2b0465874ba1e8a0ed6d08e88ba494e98cfe"
+        },
+        "src/agent/geometry/__init__.py": {
+          "kind": "tool",
+          "sha256": "5505d531e66b87a5aa20f3e0f0320a72e64d390af60d4356d1bbf69f87e7a0da"
+        },
+        "src/agent/geometry/architectural_incidence.py": {
+          "kind": "tool",
+          "sha256": "e788d1871ef3066dce453ac953ad04717270947e91eb00712df6659cd5570b35"
+        },
+        "src/agent/geometry/architectural_line_paths.py": {
+          "kind": "tool",
+          "sha256": "8d901161fcc3ba9ef9ecfb5fa39489c195520cb54097fff2c47dd65225d02039"
+        },
+        "src/agent/geometry/architectural_regularization.py": {
+          "kind": "tool",
+          "sha256": "ed40c1bfb9c2a5a24181a603f4af959be01dd53a74ce57e435db90cbfaeb1d07"
+        },
+        "src/agent/geometry/bim_delivery.py": {
+          "kind": "tool",
+          "sha256": "692fe60ecf7e4e7c18fd938cf10a5a4fe1752789b381f48d05b67453eeda58a3"
+        },
+        "src/agent/geometry/building_precision.py": {
+          "kind": "tool",
+          "sha256": "06a9ea85618d2061d3d9edcafeaee76a3bd7bb3c7804d219f62b6a91a93fe6fe"
+        },
+        "src/agent/geometry/capability.py": {
+          "kind": "tool",
+          "sha256": "1e640a9e6b3d8e7c9507384c54dbacb1222ea8d855b969a8a3c93d822ccc48d8"
+        },
+        "src/agent/geometry/component_attributes.py": {
+          "kind": "tool",
+          "sha256": "d5df1b4efb6bcd209da25b948a488181269bb41f64b3811994eaf91a99ee5e6e"
+        },
+        "src/agent/geometry/dimension_chain.py": {
+          "kind": "tool",
+          "sha256": "a33898e266aa02d1e140e296a2018aaa432c15dcb620af9d0836f638fe96f073"
+        },
+        "src/agent/geometry/facade_span_comparison.py": {
+          "kind": "tool",
+          "sha256": "07c737be9b3077aa7386480ab37219439673047e91581e31254f2620101d48c2"
+        },
+        "src/agent/geometry/image_calibration.py": {
+          "kind": "tool",
+          "sha256": "bedda830ee0f26a1d41fab2d7c714919a122950fa157c542d337df80bb8ec632"
+        },
+        "src/agent/geometry/input_scale.py": {
+          "kind": "tool",
+          "sha256": "90872f5b0cfe2994e5dc5a8b164b3425dbe417206e1e78bd89d20f93c51866cc"
+        },
+        "src/agent/geometry/lite_bim_regularization.py": {
+          "kind": "tool",
+          "sha256": "035b985ab1aea0d89a09bfdcd1c8875bbe814fb4e94d190806944784af62c507"
+        },
+        "src/agent/geometry/mesh_bim_frame.py": {
+          "kind": "tool",
+          "sha256": "464002ebe929024affb86ad81e39cdea5a317c4f89b9fe424c5f685a87e63bbb"
+        },
+        "src/agent/geometry/mesh_correspondence.py": {
+          "kind": "tool",
+          "sha256": "314d666d014dd958bc7e3e0b74af787972e3712c85d6d0603b08f9433ac6d3e1"
+        },
+        "src/agent/geometry/mesh_observation.py": {
+          "kind": "tool",
+          "sha256": "653df92caf407dd3f868ddf3ff84d3f39c2d84ee9fc8e099523676bba5b726c5"
+        },
+        "src/agent/geometry/mesh_section.py": {
+          "kind": "tool",
+          "sha256": "fbb78d2cbf304a84fa04e506843ccf26977c08418ef3999d77b9e8f429561039"
+        },
+        "src/agent/geometry/opening_review.py": {
+          "kind": "tool",
+          "sha256": "753b540e74084ac3a47565f52d6101831836e9ba28034a25d462d2b62ff78ace"
+        },
+        "src/agent/geometry/opening_segments.py": {
+          "kind": "tool",
+          "sha256": "3615e79f35538fa82d08d3e4b6d932d7e2b08a92e196110e0bd133d2666adfd7"
+        },
+        "src/agent/geometry/openings.py": {
+          "kind": "tool",
+          "sha256": "0899f120462fd549f52c938a66b6dc2f8932cc72174074ae043f37cc878f581f"
+        },
+        "src/agent/geometry/parametric_continuity.py": {
+          "kind": "tool",
+          "sha256": "3e1bd1c82dc2fff17461e67f1485dfd667781e09c2e6a1773391c544aca8aaa1"
+        },
+        "src/agent/geometry/parametric_primitives.py": {
+          "kind": "tool",
+          "sha256": "5ff2dbc6c03c18995224fcd03b46a3239968514605180fdffa9d3edf4822c0d9"
+        },
+        "src/agent/geometry/parametric_proposal.py": {
+          "kind": "tool",
+          "sha256": "d766724cac211acc93cd2efb5c60ab77d29e78d719d81209cf86eb9dcf388370"
+        },
+        "src/agent/geometry/parametric_validation.py": {
+          "kind": "tool",
+          "sha256": "4a89451e7f1b4002a3ea5cd79eecfae57a5daae390b0b288b6cec7d5db915a57"
+        },
+        "src/agent/geometry/pixel_region.py": {
+          "kind": "tool",
+          "sha256": "042ee4905b5fbe6b54b603a4961f7ed2a1667c91fefd2f291db5700cb89b1e13"
+        },
+        "src/agent/geometry/pixel_region_overview.py": {
+          "kind": "tool",
+          "sha256": "bf47a8b3cf676e47839e2751dfb056c617195a452ce3565c0614ac330c9e9ab4"
+        },
+        "src/agent/geometry/plan_alignment.py": {
+          "kind": "tool",
+          "sha256": "db82de6799952db118a8a44865cd4d69c2a75fdedf9568f1c0bebb0b2b50ac16"
+        },
+        "src/agent/geometry/plan_assembly.py": {
+          "kind": "tool",
+          "sha256": "95a4d4fa6b5e3c1a33e825194d71f4639fe04c4fcf9062a39a65cdec44717085"
+        },
+        "src/agent/geometry/plan_dimension_alignment.py": {
+          "kind": "tool",
+          "sha256": "9d14de3bda2f40082530e00241434c185c67e67be8cce9a4311e6c889abf2907"
+        },
+        "src/agent/geometry/plan_draft_view.py": {
+          "kind": "tool",
+          "sha256": "fc328ac8fdb3127e549373591f30dacc185bcd45761b9ea8d432831f8bbe4c5a"
+        },
+        "src/agent/geometry/plan_drawing_differences.py": {
+          "kind": "tool",
+          "sha256": "b1e91f9e22254acc69fb83790694635134dcd235b6c106b52e81b9aee9a37782"
+        },
+        "src/agent/geometry/plan_feedback.py": {
+          "kind": "tool",
+          "sha256": "d07012f40f7cf6cb9cb54ae41b3dd5674298ae9870b3f0bc41a6c1feec17957d"
+        },
+        "src/agent/geometry/plan_input.py": {
+          "kind": "tool",
+          "sha256": "b280e054b48f00ad34c39ec78e7aca9aa19c932b7f69e4c224a8af045fc243c2"
+        },
+        "src/agent/geometry/plan_partition.py": {
+          "kind": "tool",
+          "sha256": "0a02756ee354c11056af0fd12c08720d1db99c00c5ffed547f7d88695470d233"
+        },
+        "src/agent/geometry/plan_regularization.py": {
+          "kind": "tool",
+          "sha256": "a8185cc2586322e45f080c7f928963f940c02cc7d58e94bee4bca29c2f74d34e"
+        },
+        "src/agent/geometry/plan_revision.py": {
+          "kind": "tool",
+          "sha256": "775cd816523f8aac06b03c5ed730faaf1ba5128ecc34bea0fddcf90766753a13"
+        },
+        "src/agent/geometry/plan_wall_metadata_checks.py": {
+          "kind": "tool",
+          "sha256": "6c9bb2d02fbe6b236d802d88813370f7168dd369a274ae13b9b2c1b9f6a2a3bc"
+        },
+        "src/agent/geometry/plan_wall_support.py": {
+          "kind": "tool",
+          "sha256": "f52d85d13bd6cd157f37122e32780ab3e4883134386d21465d1d7cf62c7256b8"
+        },
+        "src/agent/geometry/plan_window_span_checks.py": {
+          "kind": "tool",
+          "sha256": "cc87271da6cff784933e7c0680e28e3fb09ce3f6b2ce1793cdd8f989ec5bd5da"
+        },
+        "src/agent/geometry/principal_material.py": {
+          "kind": "tool",
+          "sha256": "7d603f47968e97bc328d03fa08df0032372d5939359b64639e34f8c888863709"
+        },
+        "src/agent/geometry/profile_observation_binding.py": {
+          "kind": "tool",
+          "sha256": "6a47dca182dececed3761b6461113fc80795b95eec97a39de112fe2c1058f74b"
+        },
+        "src/agent/geometry/proposal_edits.py": {
+          "kind": "tool",
+          "sha256": "d4f8a4118327f5ba0901774cf37e92a6010851ca8847ba8a4ac2c1bf50371567"
+        },
+        "src/agent/geometry/reader_wall_metadata.py": {
+          "kind": "tool",
+          "sha256": "d48600772e4875bf4a51d254aa47373041b6fda478e7e156a89f53bcdbc98b11"
+        },
+        "src/agent/geometry/ring_failure_diagnostics.py": {
+          "kind": "tool",
+          "sha256": "ddcd2c1cd31f241a14a6eb11b0e81141012d800e12a1d11cf7dc2e30a1542c3b"
+        },
+        "src/agent/geometry/sim_component_topology.py": {
+          "kind": "tool",
+          "sha256": "d9b930082d05da7518a2a0a4eaf951f018697fc85f407c0e37189abf25a28b0c"
+        },
+        "src/agent/geometry/sim_components.py": {
+          "kind": "tool",
+          "sha256": "0b651a251ebfe4f9aed0be03dbd719869229b552b6238227cfd579d3e639a3d8"
+        },
+        "src/agent/geometry/source_bim.py": {
+          "kind": "tool",
+          "sha256": "10a947ce9664327b13b79bc227f70c704cd5eedf59199d2829c1d3b93bf80ee2"
+        },
+        "src/agent/geometry/source_curves.py": {
+          "kind": "tool",
+          "sha256": "6e543ac58f160a3fa9c1e470c752bae658e29cc0866497ada1d1b2e7f2392486"
+        },
+        "src/agent/geometry/source_elevation_overlay.py": {
+          "kind": "tool",
+          "sha256": "feb3368705cde39bf7bca555238823b0996e05bdd22e525137614d8964957f16"
+        },
+        "src/agent/geometry/source_elevation_view.py": {
+          "kind": "tool",
+          "sha256": "d1c2c272ed2d6c04a4b9aceb3f665e1250d244f7a8d1abd71ef3e528c72b097c"
+        },
+        "src/agent/geometry/source_enclosure.py": {
+          "kind": "tool",
+          "sha256": "024b655a743d8be94ed6d73ba059e1b93dec40f11742ead2b81b37b6f0008c10"
+        },
+        "src/agent/geometry/source_enclosure_intent.py": {
+          "kind": "tool",
+          "sha256": "ce8299c2d629c8ac42166f4434e5213ec5ccca4fd38e237d4e3d1741ae935f22"
+        },
+        "src/agent/geometry/source_floor_selection.py": {
+          "kind": "tool",
+          "sha256": "4caabb7e0863fffa24e02afb16792d5df8317b05dff95efa72afc5eaed4e5a40"
+        },
+        "src/agent/geometry/source_image_overlay.py": {
+          "kind": "tool",
+          "sha256": "7c5ff64c9716484b7816827c9ad86c5899dc843cb9707f58255fb8ab20a7f911"
+        },
+        "src/agent/geometry/source_model.py": {
+          "kind": "tool",
+          "sha256": "25652481e3501c1fced6c53953e19b24249f592e9babe126c3adc25607470aaa"
+        },
+        "src/agent/geometry/source_naming.py": {
+          "kind": "tool",
+          "sha256": "fec948dbac2125048dad0523fc006e21aa134fa5d168a33de3b30a16802fc069"
+        },
+        "src/agent/geometry/source_plan_view.py": {
+          "kind": "tool",
+          "sha256": "8f4c86d4dfd6d002263342dd0e6410c0e9815c0847b652246252703e58003ba0"
+        },
+        "src/agent/geometry/source_space_relations.py": {
+          "kind": "tool",
+          "sha256": "216047e7b5c59f02d042746d7e7cf33d7603c78ee93352b99214299d3327355a"
+        },
+        "src/agent/geometry/source_vertical_continuity.py": {
+          "kind": "tool",
+          "sha256": "a8f86263ae45aa71e71578bb8cc04c7199a9d8c7b327a105b054f09ccb45d8ef"
+        },
+        "src/agent/geometry/source_visibility.py": {
+          "kind": "tool",
+          "sha256": "3b634573681617ac7545853606938d1022e7106bd08fa7d05b96a68019483868"
+        },
+        "src/agent/geometry/source_volume.py": {
+          "kind": "tool",
+          "sha256": "17d12539d3522ac1ab34ce034baa8f7ba2e9bfa2e0404490840bd59d4e2713f0"
+        },
+        "src/agent/geometry/storey_codes.py": {
+          "kind": "tool",
+          "sha256": "8c3187fb01d6f50f8490cadf2df7d674cda2e281bd3479d16c459acdee151d59"
+        },
+        "src/agent/geometry/surfaces.py": {
+          "kind": "tool",
+          "sha256": "96f9b4ebdee2323ffcaa9c8fa9de77bdec88d1db94196907a6a50ce31e94d20a"
+        },
+        "src/agent/geometry/thickness_options.py": {
+          "kind": "tool",
+          "sha256": "86d0ce94fec21a3b525fb0d327fb0cf46ace60f2930a0e8a94d8399f803fbc3c"
+        },
+        "src/agent/geometry/viewer_metrics.py": {
+          "kind": "tool",
+          "sha256": "10ae3ed8b384d515f0036c71ab78252185f52fe3aa3cd17608c76ce0310b92ff"
+        },
+        "src/agent/geometry/wall_merge_policy.py": {
+          "kind": "tool",
+          "sha256": "bfc6b97b7d1a47bb320d89effa059a28a837cced9b6d59505d64e37de322ea04"
+        },
+        "src/agent/geometry/wall_placement.py": {
+          "kind": "tool",
+          "sha256": "5b46ce018c599894a2d5e866edeaff3b6f51e25a123eae85fb0def5573946b13"
+        },
+        "src/agent/geometry/wall_reference.py": {
+          "kind": "tool",
+          "sha256": "d9e8d5cf947d8d7aa869f205857e81b41bfc185b8ebc315c83a89196526e06f5"
+        },
+        "src/agent/geometry_model/__init__.py": {
+          "kind": "tool",
+          "sha256": "c36bdca04167a84fb1979da5822517851866022a36d9d94a3c2f1ea5b7cfcc09"
+        },
+        "src/agent/geometry_model/cells.py": {
+          "kind": "tool",
+          "sha256": "9300234e4b131f272db0c72195badcebe34b2b581532027e19adf117b30c0313"
+        },
+        "src/agent/geometry_model/config.py": {
+          "kind": "tool",
+          "sha256": "b5ea98f4acc95865f1091a64f908105d177b150d9dd06448539558153e7be491"
+        },
+        "src/agent/geometry_model/constants.py": {
+          "kind": "tool",
+          "sha256": "49cf4f610c32e249ce33cfb834fbe3974ff1c9ed1400e06b856bbeba0b1b8781"
+        },
+        "src/agent/geometry_model/orthogonality.py": {
+          "kind": "tool",
+          "sha256": "2a6fc4dfb75cf6375e448e5ccb6973efaa6987928d320813fe455a31d0c49bf2"
+        },
+        "src/agent/geometry_model/parse.py": {
+          "kind": "tool",
+          "sha256": "6ada31282427f25881558079112ac6f24964b6122c979d5673d901028a4b3a96"
+        },
+        "src/agent/geometry_model/schema.py": {
+          "kind": "tool",
+          "sha256": "f8132d703ea0362214b947c141890e00e34d6c915b9c85f9a2dfcd58ede47fd7"
+        },
+        "src/agent/geometry_model/source_polygon.py": {
+          "kind": "tool",
+          "sha256": "be818c7fcffb317921e6c642f597fa17d5e52771fd74446922dbe8c0f56edd08"
+        },
+        "src/agent/input_image_view.py": {
+          "kind": "tool",
+          "sha256": "f95fb505be69bb8a595c9b3e10b33c7548e24c2d8ed24f9b17bbf7bb66f0bc06"
+        },
+        "src/agent/model_revision.py": {
+          "kind": "tool",
+          "sha256": "f1e66b1f31da5bc3ff895880c9e3e9a08e174a4d45abbe57fac622e9e3214d8e"
+        },
+        "src/agent/modeling.py": {
+          "kind": "tool",
+          "sha256": "4b38789ff927f1ca3dd67da342ec46a97e7e01cf9c429ed2ecc4714832965d93"
+        },
+        "src/agent/observer_mcp.py": {
+          "kind": "tool",
+          "sha256": "2283d21b68af355c50e09b35dc44a84d456c04cca099d4e934411f0d148eb875"
+        },
+        "src/agent/product_cli.py": {
+          "kind": "tool",
+          "sha256": "6d4141b0e56d7698d0f2175e914af4086d00590955f3abb52b094de67bd6d867"
+        },
+        "src/agent/roles.py": {
+          "kind": "tool",
+          "sha256": "e70d2607e8c227bc3e0cd071fab077e5ec3a5ecc3423130f2b6f765f3b33d57d"
+        },
+        "src/agent/runtime_behaviour.py": {
+          "kind": "tool",
+          "sha256": "9403a91ebe14df827dfeb95c6aefbfc6730cc4db9ac485e4f379da7783f0c8fa"
+        },
+        "src/agent/runtime_configuration.py": {
+          "kind": "tool",
+          "sha256": "6fd7c872e6a4d35a0830b20428dd3ebf89d2627abb2596b49e4cf8d73c8a326e"
+        },
+        "src/agent/runtime_context.py": {
+          "kind": "tool",
+          "sha256": "29563671db35dc406a3978ab74d600c69d930fec8b543201d156bda7fe5982d9"
+        },
+        "src/agent/runtime_delivery.py": {
+          "kind": "tool",
+          "sha256": "93536cae35cf0e18e55a574c22e8bd5ebe7f9e2508eb98270108a5e3e1bc96ed"
+        },
+        "src/agent/runtime_entry.py": {
+          "kind": "tool",
+          "sha256": "f6a165bb95cde40de841542040e030971fe2eeaeb8a0dc6a96bba4f116a664d3"
+        },
+        "src/agent/runtime_mesh_continuation.py": {
+          "kind": "tool",
+          "sha256": "379c05270153cc8d9e019f6db6e81845a3daffbd2ff16011b390a5fb236a8bb8"
+        },
+        "src/agent/runtime_mesh_evidence.py": {
+          "kind": "tool",
+          "sha256": "cd1e11bf861f091946e545544c6b44a601eb86497c738c1e4e59e3097e0bed9e"
+        },
+        "src/agent/runtime_mesh_image_views.py": {
+          "kind": "tool",
+          "sha256": "598b8c6f4683dd1720cb4abb81ecd9d958875fe6eaaed025e1de1dfa662a632e"
+        },
+        "src/agent/runtime_mesh_workers.py": {
+          "kind": "tool",
+          "sha256": "d5ceb0d933ca662c3bb0475b548fc0333dffd0ac0de1276ca974d5712e4aec0b"
+        },
+        "src/agent/runtime_roles/__init__.py": {
+          "kind": "tool",
+          "sha256": "2d857cd2b15d957718589d2fed186ad2ef1d6f5fe73702684a3dbd84aed8212e"
+        },
+        "src/agent/runtime_roles/accounting.py": {
+          "kind": "tool",
+          "sha256": "94d566fe15be525cf642c491df720e486131796362e78136054722e5415fb56c"
+        },
+        "src/agent/runtime_roles/artifacts.py": {
+          "kind": "tool",
+          "sha256": "4f7341376db9873a1bb9466cace81a881c8b5cdb4c19a55925ad5e0b66231e28"
+        },
+        "src/agent/runtime_roles/assembly.py": {
+          "kind": "tool",
+          "sha256": "bfcadcdf2afda76c4d7949b663fe64e112715c31baa877185040886fc181143a"
+        },
+        "src/agent/runtime_roles/assembly_review.py": {
+          "kind": "tool",
+          "sha256": "69851206f5b33af9caefeb8305935f016904c571878c922ee42a76bb91caf48c"
+        },
+        "src/agent/runtime_roles/building_review.py": {
+          "kind": "tool",
+          "sha256": "d00aec0c46b9193cc3d0dc27974f05d6c1a28395ce008eadf4b1d8c8f3ab56a8"
+        },
+        "src/agent/runtime_roles/config.py": {
+          "kind": "tool",
+          "sha256": "dab2443866f4fee92951848aa3c0744de0755a6d4929b876e64bfbef0f6c897a"
+        },
+        "src/agent/runtime_roles/context_policy.py": {
+          "kind": "tool",
+          "sha256": "02c6e0f0bc0a952ca3fe1b3398eb615ea54c3b0fa11c9a0d921e01946c4f502a"
+        },
+        "src/agent/runtime_roles/continuation.py": {
+          "kind": "tool",
+          "sha256": "943c9d5e70c98efb27dcfc589830a1c4afd5514ed5eee72d81904867a297dd0a"
+        },
+        "src/agent/runtime_roles/coordinates.py": {
+          "kind": "tool",
+          "sha256": "23dfee904e84e62dc962a0c6a384ce3a63045e80f9548f24cacbd21fd298150d"
+        },
+        "src/agent/runtime_roles/elevation.py": {
+          "kind": "tool",
+          "sha256": "9dc4b3133e8723496c7f7237caa14a0125b416478c52dedd0ef739bd7820a9e1"
+        },
+        "src/agent/runtime_roles/elevation_ink.py": {
+          "kind": "tool",
+          "sha256": "1ac17d72019feddc89a5de9ee3bb1587ce37e8f30cc516a79fa0ab8b4e803b51"
+        },
+        "src/agent/runtime_roles/elevation_regularization.py": {
+          "kind": "tool",
+          "sha256": "1838d545d87c32f3b07efe3ec2fdc590837901924e44b40ce463c1739d8d6e99"
+        },
+        "src/agent/runtime_roles/elevation_trial.py": {
+          "kind": "tool",
+          "sha256": "67ef7636df834aab10678c8c039c8d07097da4e9278a9372a058450444bed37c"
+        },
+        "src/agent/runtime_roles/elevation_views.py": {
+          "kind": "tool",
+          "sha256": "917be2c650ce3f42ba73e2d3febcda07a3f9853f950fb372e87c6e622aea38df"
+        },
+        "src/agent/runtime_roles/entry.py": {
+          "kind": "tool",
+          "sha256": "0aa6427f12448cadc7235ed7f5bc788012c7d7ccbbb9c05c6fd8566e1a1071e6"
+        },
+        "src/agent/runtime_roles/feedback.py": {
+          "kind": "tool",
+          "sha256": "79299e067656d053d0edd3a153d581838ed9aefc352ad761addd17d0aec67faf"
+        },
+        "src/agent/runtime_roles/guidance.py": {
+          "kind": "guidance",
+          "sha256": "8348ef40daaa1d9fa3116311f234270dc2a3537bba9751293d656a3a8b272801"
+        },
+        "src/agent/runtime_roles/height_evidence.py": {
+          "kind": "tool",
+          "sha256": "d45729bf66123de38e17faf2fc7f6188451fc6b37efab050491dddeefb0871e6"
+        },
+        "src/agent/runtime_roles/height_writes.py": {
+          "kind": "tool",
+          "sha256": "e5ce7bec335d71a0abae8814faa229fd0097ed0c16c2d82293c426d0e6ccfe86"
+        },
+        "src/agent/runtime_roles/levels.py": {
+          "kind": "tool",
+          "sha256": "f8e33981424f2ddd0929f8fb776a25570eec22606588fdf28bc5acc75476a01b"
+        },
+        "src/agent/runtime_roles/lineage.py": {
+          "kind": "tool",
+          "sha256": "e9f5df93437fb81e93a11c538a40bb4ee6e16393ac501111b98ad950caac6db0"
+        },
+        "src/agent/runtime_roles/opening_checks.py": {
+          "kind": "tool",
+          "sha256": "b17ad5214a8fb08c48481bca96ec8e7e03b4d0e475aa7cc582e7011dc7d63757"
+        },
+        "src/agent/runtime_roles/parameters.py": {
+          "kind": "tool",
+          "sha256": "2adb730763329a0cc84111eebea8f13863e3056592bd95a6fcbae97dba7aabe6"
+        },
+        "src/agent/runtime_roles/plan_format.py": {
+          "kind": "tool",
+          "sha256": "d35b2aa60ac55b49b5084af0b15141e3b19c0ab77e5e5db21a4305aa71877870"
+        },
+        "src/agent/runtime_roles/plan_materialization.py": {
+          "kind": "tool",
+          "sha256": "519bb4e7b54b365b54dff5d27b059fd8264773cc1ffb53f65781e3f2ba765cea"
+        },
+        "src/agent/runtime_roles/plan_reading.py": {
+          "kind": "tool",
+          "sha256": "e6526e4049cb8bd0f9a7ee2a07c90cf75fad48b0624cc536cdb334a18967e240"
+        },
+        "src/agent/runtime_roles/plan_review.py": {
+          "kind": "tool",
+          "sha256": "12fe732c6c745b48d07213978238c110ff58876aa259ec0ba64b993c212e7e9f"
+        },
+        "src/agent/runtime_roles/plan_views.py": {
+          "kind": "tool",
+          "sha256": "259cccd2bab9a65d3b35fc7273b90e2042628cbe09cc20b2cd7293237b017c8c"
+        },
+        "src/agent/runtime_roles/reader_context.py": {
+          "kind": "tool",
+          "sha256": "f49d7fda52d3be43af2e270dc0f9f5024872de7ccc0b962c72b82c93890e23f6"
+        },
+        "src/agent/runtime_roles/reader_delivery.py": {
+          "kind": "tool",
+          "sha256": "7547729bf04959d8fce0ad3a8a1558ff29d11c623f6cb807b4330c558e1c7103"
+        },
+        "src/agent/runtime_roles/readers.py": {
+          "kind": "tool",
+          "sha256": "6ce7ff96b26d7a5b27a4c41c3e7b0dda2a856a845dc5100255415d2cdb5b15f7"
+        },
+        "src/agent/runtime_roles/session.py": {
+          "kind": "tool",
+          "sha256": "c33c572705aea84fb267f41d673e8c2f26fe92b0389535f12d8f619994d6ca65"
+        },
+        "src/agent/runtime_roles/submission.py": {
+          "kind": "tool",
+          "sha256": "4b6e9b428e64a8f88fabeab19d00918c417a53b2b7c2eb770d95c40d1437709c"
+        },
+        "src/agent/runtime_roles/trial.py": {
+          "kind": "tool",
+          "sha256": "bc53aa55e6319371ecee942d34b93141ab3d8f39aa5412f94f7911c86f18c644"
+        },
+        "src/agent/runtime_roles/trial_feedback.py": {
+          "kind": "tool",
+          "sha256": "60405cd92782d624d0433375c6c57c43b87a306868c41ce3623fa34a94c6d851"
+        },
+        "src/agent/runtime_tools.py": {
+          "kind": "tool",
+          "sha256": "b1cd712ae57e9878c3a73d03203f25af73851d051bf42e784e4bb472d3245463"
+        },
+        "src/agent/runtime_worker_budget.py": {
+          "kind": "tool",
+          "sha256": "883f18ad417ea86395cec0ea4d59d88513f6bbc000ee4b1b92eeb54de6419a5b"
+        },
+        "src/agent/sdk.py": {
+          "kind": "tool",
+          "sha256": "dd49518f65d46bcb57f7df9370873ec0deee1831c689a696f244a87f2cc01339"
+        },
+        "src/agent/sdk_delivery.py": {
+          "kind": "tool",
+          "sha256": "ca7bb5532133ec2fff34524d3fa2bb45d0a632627b987f9843e3faa01bcdb571"
+        },
+        "src/agent/sdk_presentation.py": {
+          "kind": "tool",
+          "sha256": "dbb361fa6c6d7661f08f0c89a1e35f87e42611ef410dd8e1e32ba68625f2aa3c"
+        },
+        "src/agent/sdk_workflow.py": {
+          "kind": "tool",
+          "sha256": "8faa09a8b55f30fc6e5bfc72a173026f278fb5e2fbdeb9030828a007adf67b36"
+        },
+        "src/agent/version_fingerprints.py": {
+          "kind": "tool",
+          "sha256": "6fa215442ffa19fef808ce22ff0492f7678d71e55fca7a6c68e45eed29d6dbd8"
+        },
+        "src/agent/viewer_publication.py": {
+          "kind": "tool",
+          "sha256": "80f828c527da07249de7439e1ed16f396115d3780bc828ea4636be0d56d2612c"
+        },
+        "src/configs/geometry.yaml": {
+          "kind": "tool",
+          "sha256": "e0306675fda8a1315eaa4cf835e54f541e06a32505c85378c28c5689a731da63"
+        }
+      },
+      "mode_fingerprints": {
+        "mesh_workers/coordinator": {
+          "guidance_sha256": "c554f5e7df04affe22c0c3615cf8de91612a40849bcceceed17e3509972504aa",
+          "sha256": "7852c40a472d98c5fadd42fe71c1b9b6c917484007f3848f778e6e14df629504",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "75203ae9e376ef7bea50ccbd2cd14d56d9f3590180f71ef23bf939d947345221"
+        },
+        "mesh_workers/observer": {
+          "guidance_sha256": "647868a3211f743d06abf1180d51424adac71075051c370a37366a4e77f7165d",
+          "sha256": "9e60372cdb3cee98e4a7bf7f52fd391478c8a0eb024cbfa2672ca06200471c87",
+          "task_template_sha256": "edd745ad0c0f62d8e54ba2791fb5bad82a5c5459edb337f436299d4fca27353a",
+          "tools_sha256": "0738672a68144fa6bc6380bb3ff8523a8b52b465a52e91a6852bf77d77002621"
+        },
+        "orchestrator/dsh/coordinator": {
+          "guidance_sha256": "b7e35a75311db1c8f96ce6b5014b2286742ca3ba604923e311b3f1d649c748f8",
+          "sha256": "84d14d0e9e9451028e1e2e9a6802108a1dd16f98007eb2ffc71980f13851885b",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "8d44829ae638f0def07332adf5da1219fff61b065686d28e89adea0da6474b65"
+        },
+        "orchestrator/dsh/coordinator_mesh": {
+          "guidance_sha256": "0af12bf306421bd06120f0f80bd7b011eeec251347a0dadbe76622f9817815e2",
+          "sha256": "10b3530a1bd8d75cc990f8253f57fa1d7019f72537e6b591ee751776fa6bd07e",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "d3116cc3dd294031dc70457c77bfdac2c28178478df517f4a8b5690e4c3f09e2"
+        },
+        "orchestrator/native/coordinator": {
+          "guidance_sha256": "b7e35a75311db1c8f96ce6b5014b2286742ca3ba604923e311b3f1d649c748f8",
+          "sha256": "ff59cabe9e0f2f9b6d8a926023ad2b63f3cb8c5452f7f7349ecd68c3f6978085",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "fd34a97ccd084525b580190df65795dd8e9271f72b7ed78466d49cfe7ca8ea8f"
+        },
+        "orchestrator/native/coordinator_mesh": {
+          "guidance_sha256": "0af12bf306421bd06120f0f80bd7b011eeec251347a0dadbe76622f9817815e2",
+          "sha256": "8eb29c11d288a4f31a54203f9887480f238f9ed23938cace7dd2bc9b0203bc72",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "02ec8ea92964d92da1d818abdfb76883d0aa99ebd02cd3640651d2aefb13fa80"
+        },
+        "orchestrator/readonly": {
+          "guidance_sha256": "b5f01b0d00d7db04bd2752175a9800744eea0a02d86490371f6ff82c114fb1e5",
+          "sha256": "1153a054627271bab304086bc02941d5bb3c74260722c1efa735af6991d8a5e1",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "9157cfbc752b998c7e8e7d0d12f6f28623f4b7d73aa2ae009f00d02233d4a8a5"
+        },
+        "orchestrator/readonly_mesh": {
+          "guidance_sha256": "b5f01b0d00d7db04bd2752175a9800744eea0a02d86490371f6ff82c114fb1e5",
+          "sha256": "816978b673041d23dd3c9c257e3d971ade9c87156cb47acd3558f0a01020c26c",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "0738672a68144fa6bc6380bb3ff8523a8b52b465a52e91a6852bf77d77002621"
+        },
+        "role_division/coordinator": {
+          "guidance_sha256": "740d76e2e376e6457c773b948efce6def2cfe07180f95a492471777cda02b214",
+          "sha256": "59224c0eb93186c20e3c035643220b548b9fdd825bf02571ed21323e9e0c7de9",
+          "task_template_sha256": "31b3cc013fbe865f04fd59185190206f6137fd5621634af6aaf7b18d99c89cf1",
+          "tools_sha256": "1a8f4ee8cfa5755a8e7d34c4ca9e842b87e6a459790268359cc3c9a0c6385d7f"
+        },
+        "role_division/elevation_reader": {
+          "guidance_sha256": "e43bd5934864be2abe14298a88b3a9c7049222e3da7a3bebb86077df144d5502",
+          "sha256": "dd31fd102d70aeb0411bd47297acfb8f49f5352e5f50c8ff314b9d2df16423fd",
+          "task_template_sha256": "05ba17ea364aab7166ec2497391ebc45777fddd4ef8bd91dd1fcbc12a218dd14",
+          "tools_sha256": "e1575d98562ec36c449e06f73aa155bde2e753a7f0bf1b1de8927171345f538e"
+        },
+        "role_division/plan_reader": {
+          "guidance_sha256": "39ad97a7fc52ee261553961bac8e321ff04444962b21c67c784532cab70dbcec",
+          "sha256": "bc43eb84c508dea21787fd3452fd4ed3ed4220849ded3fb16cf4bfd5e0fc0fb6",
+          "task_template_sha256": "12e2b839d761b2baf0f2c209255bc79aaf17b9222b778c86e2d402f5f3f5a009",
+          "tools_sha256": "24b30b0fd5621c264c77881a4801f367c5c95ecc109166070f34bb77a37a36c4"
+        },
+        "single_model/coordinator": {
+          "guidance_sha256": "c61c6e830ad52647b0bf31f64ace26b04b5f1a10c6d1b486e14b822a055bbbc1",
+          "sha256": "9fe45bb655e1c34a3e3e5cd8d3c73890e7f2f803a4dca1f72c3b5f4c180510a4",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "96b72c1d9852288ce3d30fe2fa8956e33108d424ea79fdb59690929df531c870"
+        },
+        "single_model/coordinator_mesh": {
+          "guidance_sha256": "336c28b1b165ef169416bf3dc8257703df8facb438a1382c0422d46e6d037985",
+          "sha256": "da806049fd787b4a6f0b748cdca09cd249e673c24badec22a1e4c0db9a2a37ac",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "3dc8c11bf0ae7c02d9005b4f6c7ec9e02fb730e76638211b76b226c082f5c043"
+        },
+        "single_model/readonly": {
+          "guidance_sha256": "c61c6e830ad52647b0bf31f64ace26b04b5f1a10c6d1b486e14b822a055bbbc1",
+          "sha256": "d5c94f11b03f5711d28c1b699140f11b2668bdb7ddd7a7fa63bd21efe1a38641",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "9157cfbc752b998c7e8e7d0d12f6f28623f4b7d73aa2ae009f00d02233d4a8a5"
+        },
+        "single_model/readonly_mesh": {
+          "guidance_sha256": "336c28b1b165ef169416bf3dc8257703df8facb438a1382c0422d46e6d037985",
+          "sha256": "3c4f5cd062af764cd7fa75d86902eefae3ec5bed39ae2ab9a45faa163fbe47cf",
+          "task_template_sha256": "7b8d577e6d31287c59bc420affb4e13e7b8091554d9204481005c628fd73e4f6",
+          "tools_sha256": "0738672a68144fa6bc6380bb3ff8523a8b52b465a52e91a6852bf77d77002621"
+        }
+      },
+      "tool_catalog_sha256": {
+        "coordinator": "96b72c1d9852288ce3d30fe2fa8956e33108d424ea79fdb59690929df531c870",
+        "coordinator_mesh": "3dc8c11bf0ae7c02d9005b4f6c7ec9e02fb730e76638211b76b226c082f5c043",
         "readonly": "9157cfbc752b998c7e8e7d0d12f6f28623f4b7d73aa2ae009f00d02233d4a8a5",
         "readonly_mesh": "0738672a68144fa6bc6380bb3ff8523a8b52b465a52e91a6852bf77d77002621"
       }
