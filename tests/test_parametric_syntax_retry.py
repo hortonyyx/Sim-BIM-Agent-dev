@@ -178,6 +178,101 @@ def _compact(*rows):
     return {"op": "batch", "reason": "observed", "source_refs": ["plan"], "changes": list(rows)}
 
 
+def _scattered_closers(count):
+    raw, edits, values = "[", [], []
+    for i in range(count):
+        # Include escaped quotes, backslashes and apparent structural characters in strings.
+        values.append(f'测量 {i} 🏢 "}}]{{[" \\ }}]}}')
+        group = json.dumps(_compact(["append", "/assumptions", [values[-1]]]), ensure_ascii=False)
+        if i:
+            raw += ","
+        close = "}" if i % 2 == 0 else "]"
+        index = len(group) - (2 if close == "}" else 1)
+        edits.append({"offset": len(raw) + index, "old": close, "new": ""})
+        raw += group[:index] + close + group[index:]
+    return raw + "]", edits, values
+
+
+@pytest.mark.parametrize("count", [2, 6])
+def test_multiple_closers_one_explicit_retry_uses_original_offsets_and_preserves_strings(base, count):
+    kit, args = base
+    raw, edits, values = _scattered_closers(count)
+    batch = reject(kit, args, raw)
+    assert batch["syntax"]["syntax_edits"] == edits
+    retry = batch["retry_arguments"]["operations_json"]
+    assert json.loads(retry)["syntax_edits"] == edits and len(kit.calls) == 1
+    saved = subject.patch_parametric(kit, retry, **args)
+    assert saved["saved_candidate"] == "candidate_02"
+    audit = json.loads((kit.run / saved["parametric"]["patch"]["file"]).read_bytes())
+    assert audit["retry"]["syntax_edits"] == edits
+    assert [row["value"] for row in audit["operations"]] == values
+    assert subject.patch_parametric(kit, retry, **args)["retry_receipt"]["status"] == "reused"
+    assert len(kit.calls) == 2
+
+
+def test_multiple_closers_still_allow_explicit_single_edit_and_later_manual_repair(base):
+    kit, args = base
+    raw, edits, _ = _scattered_closers(2)
+    batch = reject(kit, args, raw)
+    retry = json.loads(batch["retry_arguments"]["operations_json"])
+    retry["syntax_edit"] = retry.pop("syntax_edits")[0]
+    second = subject.patch_parametric(kit, json.dumps(retry), **args)["failed_batch"]
+    assert "syntax_edits" not in second["syntax"] and len(kit.calls) == 1
+    next_retry = second["retry_arguments"]["operations_json"]
+    assert json.loads(next_retry)["syntax_edit"]["offset"] == edits[1]["offset"] - 1
+    assert subject.patch_parametric(kit, next_retry, **args)["saved_candidate"] == "candidate_02"
+
+
+@pytest.mark.parametrize("change", ["omitted", "float", "reordered", "value", "shifted", "extra", "base", "record"])
+def test_multi_retry_cannot_change_suggestion_or_bypass_binding(base, change):
+    kit, args = base
+    raw, _, _ = _scattered_closers(3)
+    batch = reject(kit, args, raw)
+    retry = json.loads(batch["retry_arguments"]["operations_json"])
+    edits = retry["syntax_edits"]
+    if change == "omitted":
+        edits.pop()
+    elif change == "float":
+        edits[0]["offset"] = float(edits[0]["offset"])
+    elif change == "reordered":
+        edits.reverse()
+    elif change == "value":
+        edits[0]["new"] = " "
+    elif change == "shifted":
+        edits[1]["offset"] -= 1
+    elif change == "extra":
+        retry["syntax_edit"] = edits[0]
+    elif change == "base":
+        args["candidate"] = subject.build_parametric(kit, json.dumps(_parametric_function_plan()))["candidate"]
+    elif change == "record":
+        path = kit.run / "parametric_patch_failures" / (batch["id"] + ".json")
+        record = json.loads(path.read_bytes())
+        edits[0]["offset"] -= 1
+        record["error_details"]["syntax_edits"] = edits
+        path.write_text(json.dumps(record), encoding="utf-8")
+        retry["retry_failed_batch"]["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    before = _parametric_file_hashes(kit.run)
+    refused = subject.patch_parametric(kit, json.dumps(retry), **args)
+    assert refused["error"] and "failed_batch" not in refused
+    assert _parametric_file_hashes(kit.run) == before
+
+
+def test_multiple_suggestions_require_only_forced_closers_and_complete_operation_array(base):
+    kit, args = base
+    raw, edits, _ = _scattered_closers(2)
+    i = edits[1]["offset"]
+    for rejected in (_scattered_closers(7)[0], raw[:-1], raw[:i] + "," + raw[i + 1:],
+                     raw.replace('"batch"', '"unknown"'), raw.replace('"op"', '"other"')):
+        batch = reject(kit, args, rejected)
+        assert "syntax_edits" not in batch["syntax"]
+        request = json.loads(batch["retry_arguments"]["operations_json"])
+        assert "syntax_edit" in request
+        request["syntax_edits"] = edits
+        del request["syntax_edit"]
+        assert subject.patch_parametric(kit, json.dumps(request), **args)["error"]
+    assert len(kit.calls) == 1
+
+
 def _compact_failure(kit, args, operations):
     before = _parametric_file_hashes(kit.run)
     failure = subject.patch_parametric(kit, json.dumps(operations), **args)

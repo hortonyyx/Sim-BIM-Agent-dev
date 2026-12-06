@@ -798,7 +798,11 @@ def _apply(plan, operations):
         try:
             _apply_operation(value, operation)
         except (ValueError, TypeError, KeyError) as error:
-            raise _PatchError(error, _patch_error_context(value, operation, index, len(operations))) from error
+            details = _patch_error_context(value, operation, index, len(operations))
+            if str(error) == "copy target must be a new template name":
+                from scripts.tool_scripts.bim_agent_batch import copy_collision_hints
+                details.update(copy_collision_hints(value, operations, index))
+            raise _PatchError(error, details) from error
     return value
 
 
@@ -854,6 +858,53 @@ def _delimiter_suggestion(raw, offset):
     return found[1] if found else None
 
 
+def _redundant_closers(raw, offset):
+    """Only propose forced mismatches at successive parser stops, never backtrack.
+
+    A wrong closer immediately before the expected one is the only admissible
+    deletion. Keep an original-text cursor for Unicode offsets and quoted data.
+    """
+    if raw[offset:offset + 1] not in ("}", "]"):
+        return None
+    edits, stack = [], []
+    quoted = escaped = False
+    corrected = raw
+    for i, char in enumerate(raw):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            stack.append("]" if char == "[" else "}")
+        elif char in "]}":
+            if stack and char == stack[-1]:
+                stack.pop()
+                continue
+            if (not stack or i != offset + len(edits) or len(edits) >= 6
+                    or not raw[i + 1:].lstrip(" \t\r\n").startswith(stack[-1])):
+                return None
+            corrected = corrected[:offset] + corrected[offset + 1:]
+            edits.append({"offset": i, "old": char, "new": ""})
+            try:
+                parsed = _load(corrected)
+            except json.JSONDecodeError as error:
+                offset = error.pos
+                continue
+            except (ValueError, RecursionError):
+                return None
+            if (len(edits) < 2 or not isinstance(parsed, list) or not 1 <= len(parsed) <= 1000
+                    or not all(isinstance(op, dict) and op.get("op") in
+                               ("add", "replace", "remove", "test", "copy", "batch") for op in parsed)):
+                return None
+            return edits
+    return None
+
+
 def _compact_target(operations, details):
     """Pin the repair to the rejected raw row or its header, never an expanded index."""
     i, j = details["operation_index"], details["change_index"]
@@ -880,8 +931,9 @@ def _save_failed_batch(toolkit, base, operations, error, retry=None):
         digest = hashlib.sha256(raw.encode()).hexdigest()
         start = max(0, offset - 96)
         suggestion = _delimiter_suggestion(raw, offset)
+        multiple = None if suggestion else _redundant_closers(raw, offset)
         details = {"kind": "parametric_patch_syntax", "offset": offset, "context_start": start,
-                   "context": raw[start:offset + 96], "suggested": suggestion is not None}
+                   "context": raw[start:offset + 96], "suggested": bool(suggestion or multiple)}
         record.update(raw_operations_json=raw, raw_sha256=digest, error_details=details, retry_of=error.retry)
         summary = {"syntax": details, "raw_sha256": digest}
         changes = {"syntax_edit": suggestion or {"offset": offset, "old": "", "new": ""}}
@@ -889,6 +941,13 @@ def _save_failed_batch(toolkit, base, operations, error, retry=None):
                     "Unicode character offset in the original operations_json (within shown context, max 64 "
                     "characters each). Empty old inserts; empty new deletes. Omit overlays/inferences. "
                     "No change applied until retry; the entire batch will be revalidated.")
+        if multiple:
+            details["syntax_edits"] = multiple
+            changes = {"syntax_edits": multiple}
+            contract = ("To approve all suggested redundant closers, submit retry_arguments unchanged. "
+                        "syntax_edits only accepts the exact list at original Unicode offsets. Alternatively "
+                        "replace syntax_edits with a single syntax_edit {offset,old,new} in the shown context. "
+                        "Omit overlays/inferences. No change applied until retry and full validation.")
     else:
         record.update(operations=operations, operations_sha256=_digest(operations),
                       error_details=error.details, retry_of=retry)
@@ -927,14 +986,28 @@ def _save_failed_batch(toolkit, base, operations, error, retry=None):
             "operations_json": _json({"retry_failed_batch": reference, **changes})}}
 
 
-def _retry_syntax(record, edit, reference, base):
+def _retry_syntax(record, submitted, reference, base):
     raw = record["raw_operations_json"]
     if not isinstance(raw, str) or hashlib.sha256(raw.encode()).hexdigest() != record.get("raw_sha256"):
         raise ValueError("failed patch text changed after rejection")
+    details = record["error_details"]
+    if "syntax_edits" in submitted:
+        edits = submitted["syntax_edits"]
+        # Do not trust new offsets from the caller, or a modified saved suggestion.
+        if (not isinstance(edits, list) or not 2 <= len(edits) <= 6
+                or _json(edits) != _json(details.get("syntax_edits"))
+                or _json(edits) != _json(_redundant_closers(raw, details["offset"]))):
+            raise ValueError("syntax_edits must exactly match the original redundant closer suggestion")
+        for change in reversed(edits):
+            i = change["offset"]
+            raw = raw[:i] + raw[i + 1:]
+        retry = {"failed_batch": reference, "syntax_edits": edits,
+                 "request_sha256": _digest({"batch": reference, "base": base, "syntax_edits": edits})}
+        return raw, retry
+    edit = submitted.get("syntax_edit")
     if not isinstance(edit, dict) or set(edit) != {"offset", "old", "new"}:
         raise ValueError("syntax_edit requires exactly offset, old and new")
     offset, old, new = edit["offset"], edit["old"], edit["new"]
-    details = record["error_details"]
     if (type(offset) is not int or not all(isinstance(s, str) and len(s) <= 64 for s in (old, new))
             or old == new or not details["context_start"] <= offset <= len(raw)
             or offset + len(old) > details["context_start"] + len(details["context"])
@@ -976,8 +1049,8 @@ def _retry_compact(record, edit, reference, base):
 
 def _retry_batch(toolkit, submitted, base):
     if set(submitted) not in ({"retry_failed_batch", "edits"}, {"retry_failed_batch", "syntax_edit"},
-                              {"retry_failed_batch", "compact_edit"}):
-        raise ValueError("retry object requires retry_failed_batch and one of edits, syntax_edit or compact_edit")
+                              {"retry_failed_batch", "syntax_edits"}, {"retry_failed_batch", "compact_edit"}):
+        raise ValueError("retry requires retry_failed_batch and one of edits, syntax_edit, syntax_edits or compact_edit")
     reference = submitted["retry_failed_batch"]
     if (not isinstance(reference, dict) or set(reference) != {"id", "sha256"}
             or not isinstance(reference["id"], str)
@@ -994,7 +1067,7 @@ def _retry_batch(toolkit, submitted, base):
     if record.get("base") != base:
         raise ValueError("failed patch batch base is stale or differs from the selected plan/source")
     if "raw_operations_json" in record:
-        corrected, retry = _retry_syntax(record, submitted.get("syntax_edit"), reference, base)
+        corrected, retry = _retry_syntax(record, submitted, reference, base)
         return corrected, retry, path.with_suffix(".claim.json")
     operations = record["operations"]
     if (not isinstance(operations, list) or not 1 <= len(operations) <= 1000
@@ -1111,7 +1184,7 @@ def patch_parametric(toolkit, operations_json: str, *, candidate: str = "", draf
             operations, retry, claim_path = _retry_batch(toolkit, operations, base)
             if claim_path.exists():
                 return _read_retry(toolkit, action, claim_path, retry, base)
-            if "syntax_edit" in retry:
+            if "syntax_edit" in retry or "syntax_edits" in retry:
                 operations = _load_operations(operations, retry)
         operations = expand_batch_operations(operations)
         updated = _apply(plan, operations)
