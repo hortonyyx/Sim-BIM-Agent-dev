@@ -87,4 +87,3 @@ def test_scoped_build_rechecks_both_reports_and_rejects_modified_observations(tm
     path.write_bytes(path.read_bytes() + b" ")
     replay = toolkit.revalidate_opening_reviews(parent, "unused", model, floor_scoped=True)
     assert not replay["reports"] and "digest" in replay["skipped"][0]["reason"]
-
