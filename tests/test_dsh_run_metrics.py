@@ -113,3 +113,24 @@ def test_wire_coverage_respects_failures_rewrites_missing_files_and_unreported_u
     assert result['append_coverage'] == {'eligible': 0, 'zero': 0, 'unmeasured': 2,
                                          'previous_input': None, 'cached': None}
 
+
+
+def test_stage_costs_separate_shell_and_first_openings_and_count_mixed_batches_once():
+    drafts = [{"viewable": False, "time_s": 2, "counts": {}},
+              {"viewable": True, "time_s": 4, "counts": {"spaces": 2, "openings": 0}},
+              {"viewable": True, "time_s": 11, "counts": {"spaces": 5, "openings": 10}}]
+    def success(start, tools, output):
+        return dict(state="response", start=start, tools=tools, output=output,
+                    input=10, cached=None, seconds=1, gap_s=2)
+    rows = [success(1, ["build_parametric_bim"], 5), {"state": "provider_error"},
+            success(5, ["get_bim_reference", "read_worker"], 1),
+            success(9, ["patch_parametric_bim"], 12), success(13, ["finish_bim"], 3)]
+    result = metrics.stage_costs(rows, drafts)
+    assert result["first_viewable_with_openings_s"] == 11
+    assert result["first_viewable_counts"]["openings"] == 0
+    assert result["after_first_viewable"]["output"] == 16
+    assert result["after_observer_read_gap_s"] == 2
+    assert sum(g["responses"] for g in result["by_response_batch"].values()) == 4
+    rows[2]["output"] = None
+    assert metrics.stage_costs(rows, drafts)["after_first_viewable"]["output"] is None
+    assert metrics.stage_costs(rows, [])["after_first_viewable"] is None

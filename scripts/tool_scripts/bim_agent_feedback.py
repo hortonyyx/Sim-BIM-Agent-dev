@@ -221,8 +221,9 @@ def _json_zero(value):
 
 def _json_content(content):
     result = []
+    compact = os.environ.get("SIM_BIM_WRITER") == "1"
     for block in content:
-        if not isinstance(block, TextContent) or "-0" not in block.text:
+        if not isinstance(block, TextContent) or ("-0" not in block.text and not compact):
             result.append(block)
             continue
         try:
@@ -237,6 +238,11 @@ def _json_content(content):
         tokens = r'"(?:[^"\\]|\\.)*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?'
         text = re.sub(tokens, lambda match: match[0][1:] if
                       re.fullmatch(r'-0(?:\.0+)?(?:[eE][+-]?\d+)?', match[0]) else match[0], block.text)
+        if compact:
+            # Keep numeric spellings, escaped strings, evidence and IDs byte-for-byte.
+            # Only structural whitespace in well-formed JSON is redundant for DSH.
+            text = re.sub(r'"(?:[^"\\]|\\.)*"|[ \t\r\n]+',
+                          lambda match: match[0] if match[0].startswith('"') else '', text)
         if text != block.text:
             block = block.model_copy(update={"text": text})
         result.append(block)
@@ -283,10 +289,11 @@ def _observer_notice(toolkit, seen):
         return None
     if not changes:
         return None
-    seen.update(changes)
-    notices = [f"{key}={label}" for key, label in changes.items()]
-    if len(notices) > 8:
-        notices = notices[:8] + ["more in worker_state"]
+    shown = list(changes.items())[:8]
+    seen.update(shown)
+    notices = [f"{key}={label}" for key, label in shown]
+    if len(changes) > len(shown):
+        notices.append("more in worker_state")
     return "Observers: " + ", ".join(notices) + ". Read ready evidence via read_worker. Do not poll pending tasks."
 
 

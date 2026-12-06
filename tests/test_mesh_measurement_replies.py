@@ -219,3 +219,42 @@ def test_legacy_numeric_buffer_remains_queryable_without_png(prepared):
                 'mesh_observations/mesh_001.json', 'mesh_observations/mesh_001.npz'}
             assert full_result_metadata(_envelope(full), run)['queries'] == full['queries']
     asyncio.run(scenario())
+
+
+def test_dsh_writer_returns_compact_measurements_with_full_report(prepared):
+    from mcp import ClientSession
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+    from test_bim_agent_tools import SERVER, ROOT
+    import sys
+
+    run = prepared[0].run
+    manifest = run / "inputs.json"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_bytes()), "orchestrator": True}), encoding="utf8")
+
+    async def scenario():
+        params = StdioServerParameters(command=sys.executable, args=[str(SERVER), "serve", str(run)],
+            cwd=str(ROOT), env={"PYTHONUTF8": "1", "SIM_BIM_WRITER": "1"})
+        async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
+            await session.initialize()
+            response = await session.call_tool("measure_mesh_pixels", {
+                "observation": "mesh_001", "pixels": [[12, 12], [10, 10]]})
+            visible = _json_result(response)
+            assert json.loads(response.content[0].text) == visible
+            assert "\n" not in response.content[0].text
+            complete = full_result_metadata(_envelope(visible), run)
+            assert len(visible["queries"]) == len(complete["queries"]) == 2
+            assert "triangle_vertices_xyz" not in json.dumps(visible)
+            assert "triangle_vertices_xyz" in json.dumps(complete)
+            assert visible["queries"][0]["world_xyz"] == complete["queries"][0]["world_xyz"]
+    asyncio.run(scenario())
+
+
+def test_compact_json_keeps_strings_and_exact_number_tokens(monkeypatch):
+    from scripts.tool_scripts.bim_agent_feedback import _json_content, TextContent
+    raw = r'{ "label": "休息  室 \" -0 \"", "x": [ 1.2300, -2e-500, -0.0, 9007199254740993 ] }'
+    block = TextContent(type="text", text=raw)
+    note = TextContent(type="text", text="time left    22 s")
+    monkeypatch.setenv("SIM_BIM_WRITER", "1")
+    compact, other = _json_content([block, note])
+    assert compact.text == r'{"label":"休息  室 \" -0 \"","x":[1.2300,-2e-500,0.0,9007199254740993]}'
+    assert other is note and block.text == raw

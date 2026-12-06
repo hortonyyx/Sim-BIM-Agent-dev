@@ -174,6 +174,11 @@ def test_scheduling_notice_only_for_opted_in_coordinator_and_current_run(tmp_pat
     notice = _observer_notice(toolkit, seen)
     assert "roof=ready" in notice and "private" not in notice
     assert _observer_notice(toolkit, seen) is None
+    record["tasks"] = [{"task_id": f"task_{i}", "status": "completed"} for i in range(10)]
+    path.write_text(json.dumps(record))
+    assert "more in worker_state" in _observer_notice(toolkit, seen)
+    assert "task_9=ready" in _observer_notice(toolkit, seen)
+    assert _observer_notice(toolkit, seen) is None
 
 
 def test_background_observer_allows_independent_bim_work_and_joins_on_read(tmp_path):

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 
@@ -275,6 +276,12 @@ def register_mesh_tools(server, toolkit):
         result.update(reference)
         toolkit.log('measure_mesh_pixels', {'observation': observation, 'pixels': pixels,
                                           'candidate': candidate, 'result': result})
+        # The standalone DSH coordinator bypasses FrozenBimTools' model projection.
+        # Its journal and the hash-checked report above retain the full triangles.
+        if (os.environ.get("SIM_BIM_WRITER") == "1" and not toolkit.readonly
+                and toolkit.manifest.get("orchestrator")):
+            from scripts.tool_scripts.bim_agent_replies import measurement_summary
+            return measurement_summary(result)
         return result
 
     @server.tool()

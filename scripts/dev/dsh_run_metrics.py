@@ -112,7 +112,8 @@ def relay(events, start, stop):
                 row["state"] = "response_" + event["finish_reason"]
             elif kind == "response":
                 row.update(usage(event.get("usage") or {}))
-                calls.update(event.get("tool_calls") or [])
+                row["tools"] = event.get("tool_calls") or []
+                calls.update(row["tools"])
     success = [row for row in turns if row["state"] == "response"]
     failed = 0
     spans = []
@@ -306,6 +307,41 @@ def draft_metrics(bim, journal_entries, start):
     return records
 
 
+def stage_costs(rows, drafts):
+    """Read-only response accounting. Group by call batch, never attribute mixed tool time twice."""
+    successful = [row for row in rows if row["state"] == "response"]
+    seen = [d for d in drafts if d["viewable"]]
+    first = seen[0] if seen else None
+    first_open = next((d for d in seen if d["counts"].get("openings", 0) > 0), None)
+
+    def account(batch):
+        return {"responses": len(batch), "request_s": sum(r["seconds"] for r in batch),
+                "output": totals(batch)["output"]}
+
+    groups = {}
+    for row in successful:
+        names = set(row["tools"])
+        if "read_worker" in names:
+            key = "observer_read"
+        elif names & {"build_parametric_bim", "patch_parametric_bim", "build_bim",
+                      "revise_bim", "build_plan_bim", "revise_plan_bim", "assemble_plan_bim"}:
+            key = "modelling"
+        elif names & {"record_sim_inspection", "finish_bim"}:
+            key = "inspection_or_finish"
+        else:
+            key = "other"
+        groups.setdefault(key, []).append(row)
+    return {
+        "first_viewable_counts": first["counts"] if first else None,
+        "first_viewable_with_openings_s": first_open["time_s"] if first_open else None,
+        "after_first_viewable": account([row for row in successful if row["start"] >= first["time_s"]])
+            if first else None,
+        "by_response_batch": {key: account(batch) for key, batch in groups.items()},
+        "after_observer_read_gap_s": sum(r["gap_s"] for r in groups.get("observer_read", [])),
+        "note": "Gaps include other tool work and scheduling. An opening is not evidence of completeness.",
+    }
+
+
 def analyze(directory, *, wire=False, turns=False, verify=False):
     workbench = (directory / "production").is_dir() or (directory / "input.json").is_file()
     prod = directory / "production" if workbench else directory
@@ -350,6 +386,7 @@ def analyze(directory, *, wire=False, turns=False, verify=False):
     if turns:
         result["turns"] = rows
         result["drafts"] = draft_metrics(bim, saves, start)
+        result["stage_costs"] = stage_costs(rows, result["drafts"])
     return result
 
 

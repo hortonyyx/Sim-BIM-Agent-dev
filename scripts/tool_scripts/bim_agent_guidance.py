@@ -1675,7 +1675,13 @@ Optional at prefixes each target. Empty target means at itself. Copy source is a
 Rows are [add|replace,path,value], [copy,target,from], [remove,path] or
 [append,arrayPath,[values...]]. For add/replace an optional fourth [first,last]
 expands one {i} path segment inclusively. A remove count repeatedly deletes the
-same array index. Use only verified indices. Changes run in order in a single save.
+same array index. Append and counted removal work on variable-length plan lists,
+template spaces/doors/window_rows/opening_rows, row spans, space holes, floor memberships
+and enclosure lists. For other paths use ordinary add with /-, remove or replace.
+Use only verified indices. Changes run in order in a single save.
+For rejected compact input, reuse failed_batch.retry_arguments. Fill its compact_edit
+null field with one corrected change row, header (op and metadata only) or group
+(if the changes list was unusable). Keep all returned original indices and hashes.
 For every ordinary add/replace/remove/copy, include reason and nonempty source_refs, for example
 {"op":"replace","path":"/templates/typical/spaces/0/rect/2","value":6.2,
  "reason":"Correct measured exterior extent","source_refs":["mesh_004 span"]}.
