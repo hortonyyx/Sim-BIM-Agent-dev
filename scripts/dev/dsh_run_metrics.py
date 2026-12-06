@@ -65,9 +65,14 @@ def totals(rows):
 
 def relay(events, start, stop):
     turns, calls, recoveries = [], Counter(), 0
+    connections, tails = [], Counter()
     projected = {}
     for event in events:
         kind, t = event["event"], event["time"]
+        if kind == "upstream_http_headers":
+            connections.append(event.get("new_connection"))
+        if kind == "completed_stream_tail":
+            tails[event.get("outcome", "unknown")] += 1
         if kind == "image_history_projection":
             projected[event["turn"]] = event.get("projected_body_sha256")
         if kind == "automatic_request_recovery":
@@ -112,11 +117,9 @@ def relay(events, start, stop):
                "relay_keys_present": sum(r["relay_key_present"] is True for r in turns),
                "relay_keys_reported": sum(r["relay_key_present"] is not None for r in turns),
                "last_completed_input": success[-1]["input"] if success else None}
-    connections = [a.get("new_connection") for a in events if a["event"] == "upstream_http_headers"]
     summary["connections"] = {"new": connections.count(True), "reused": connections.count(False),
                               "unknown": connections.count(None)}
-    summary["stream_tails"] = dict(Counter(a.get("outcome", "unknown") for a in events
-                                           if a["event"] == "completed_stream_tail"))
+    summary["stream_tails"] = dict(tails)
     return turns, summary, spans
 
 
@@ -224,6 +227,34 @@ def delivery(bim, terminal, verify):
     return result
 
 
+def draft_metrics(bim, journal_entries, start):
+    """Elapsed intervals include model and tool work. Count deltas are not quality scores."""
+    prior, previous = start, None
+    records = []
+    for entry in journal_entries:
+        data = entry['data']
+        name = data.get('candidate')
+        if not isinstance(name, str) or not re.fullmatch(r"candidate_\d+", name):
+            name = None
+        folder = bim / name if name else None
+        report = read(folder / 'report.json') if folder and folder.resolve().is_relative_to(bim.resolve()) else {}
+        counts = {key: n for key, n in (report.get('counts') or {}).items()
+                  if key in {'spaces', 'boundaries', 'connections', 'openings', 'unbuilt_openings', 'unsupported'}
+                  and type(n) is int}
+        viewable = bool(folder and report and (folder / 'source_model.json').is_file() and (folder / 'viewer.html').is_file())
+        validation = report.get('source_validation') or {}
+        row = {'draft_number': len(records) + 1, 'candidate': name, 'time_s': entry['time'] - start,
+               'since_prior_draft_s': entry['time'] - prior, 'viewable': viewable,
+               'saved': data.get('status'), 'geometry_check': validation.get('status'), 'counts': counts}
+        if viewable and counts:
+            if previous is not None:
+                row['delta_from_prior_viewable'] = {k: v - previous[k] for k, v in counts.items() if k in previous}
+            previous = counts
+        prior = entry['time']
+        records.append(row)
+    return records
+
+
 def analyze(directory, *, wire=False, turns=False, verify=False):
     workbench = (directory / "production").is_dir() or (directory / "input.json").is_file()
     prod = directory / "production" if workbench else directory
@@ -242,11 +273,12 @@ def analyze(directory, *, wire=False, turns=False, verify=False):
     events = journal(ctrl / "relay.jsonl")
     rows, coordinator, spans = relay(events, start, stop)
     worker = workers(journal(prod / "private/workers/events.jsonl"), start, stop, spans)
-    activity, drafts, finished = Counter(), {}, None
+    activity, drafts, finished, saves = Counter(), {}, None, []
     for entry in journal(bim / "tools.jsonl"):
         action = entry["action"]
         activity[action] += 1
         if action == "parametric_draft_saved":
+            saves.append(entry)
             name = entry["data"].get("candidate")
             if name and re.fullmatch(r"candidate_\d+", name):
                 drafts[name] = entry["time"] - start
@@ -266,6 +298,7 @@ def analyze(directory, *, wire=False, turns=False, verify=False):
         result["wire"] = wire_audit(ctrl / "wire/dsh", rows)
     if turns:
         result["turns"] = rows
+        result["drafts"] = draft_metrics(bim, saves, start)
     return result
 
 

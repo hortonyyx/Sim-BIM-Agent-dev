@@ -1074,6 +1074,10 @@
       "group": "targeted",
       "reason": "Failed atomic patch batches preserve intent and allow explicit bounded edits with replay and crash protection"
     },
+    "tests/test_dsh_run_metrics.py": {
+      "group": "fast",
+      "reason": "Local relay telemetry and viewable candidate accounting"
+    },
     "tests/test_dsh_context_results.py": {
       "group": "targeted",
       "reason": "Exact tool history recovery, bounded context and session-scoped cache keys"
