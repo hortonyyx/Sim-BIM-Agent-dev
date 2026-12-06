@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 
+from scripts.tool_scripts.bim_agent_batch import expand_batch_operations
 from scripts.tool_scripts.bim_agent_saved_result import saved_result
 from src.agent.geometry.parametric_proposal import expand_parametric_proposal
 
@@ -815,29 +816,111 @@ def _patch_base(candidate, state, expected_sha):
             "proposal_sha256": state.get("proposal_sha256")}
 
 
+class _PatchSyntaxError(ValueError):
+    """Only a malformed operations array, never a corrupt base, receipt or retry envelope."""
+
+    def __init__(self, raw, error, retry):
+        super().__init__(str(error))
+        self.raw, self.offset, self.retry = raw, error.pos, retry
+
+
+def _load_operations(raw, retry=None):
+    try:
+        return _load(raw)
+    except json.JSONDecodeError as error:
+        if isinstance(raw, str) and raw.lstrip().startswith("["):
+            raise _PatchSyntaxError(raw, error, retry) from error
+        raise
+
+
+def _delimiter_suggestion(raw, offset):
+    # A premature closing brace can surface only at the next key's colon.
+    # Bound the search and offer only one unambiguous, parseable result.
+    if len(raw) > 1024 * 1024:
+        return None
+    options = [(i, raw[i], "") for i in range(max(0, offset - 24), min(len(raw), offset + 1))
+               if raw[i] in "}],"]
+    options.extend((offset, "", char) for char in ",:]}")
+    found = None
+    for index, old, new in options:
+        candidate = raw[:index] + new + raw[index + len(old):]
+        try:
+            parsed = _load(candidate)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(parsed, list) or not 1 <= len(parsed) <= 1000:
+            continue
+        if found and found[0] != candidate:
+            return None
+        found = candidate, {"offset": index, "old": old, "new": new}
+    return found[1] if found else None
+
+
 def _save_failed_batch(toolkit, base, operations, error, retry=None):
-    path = _new_path(toolkit, "parametric_patch_failures", "failed_patch")
-    record = {"schema_version": 1, "id": path.stem, "run_binding": _run_binding(toolkit),
-        "status": "rejected_unapplied", "base": base, "operations": operations,
-        "operations_sha256": _digest(operations), "error": str(error),
-        "error_details": error.details, "retry_of": retry}
-    with path.open("x", encoding="utf-8", newline="\n") as stream:
-        stream.write(_json(record) + "\n")
+    record = {"schema_version": 1, "run_binding": _run_binding(toolkit),
+        "status": "rejected_unapplied", "base": base, "error": str(error)}
+    if isinstance(error, _PatchSyntaxError):
+        raw, offset = error.raw, error.offset
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        start = max(0, offset - 96)
+        suggestion = _delimiter_suggestion(raw, offset)
+        details = {"kind": "parametric_patch_syntax", "offset": offset, "context_start": start,
+                   "context": raw[start:offset + 96], "suggested": suggestion is not None}
+        record.update(raw_operations_json=raw, raw_sha256=digest, error_details=details, retry_of=error.retry)
+        summary = {"syntax": details, "raw_sha256": digest}
+        changes = {"syntax_edit": suggestion or {"offset": offset, "old": "", "new": ""}}
+        contract = ("Review or fill syntax_edit in retry_arguments. Replace exact old with new at zero-based "
+                    "Unicode character offset in the original operations_json (within shown context, max 64 "
+                    "characters each). Empty old inserts; empty new deletes. Omit overlays/inferences. "
+                    "No change applied until retry; the entire batch will be revalidated.")
+    else:
+        record.update(operations=operations, operations_sha256=_digest(operations),
+                      error_details=error.details, retry_of=retry)
+        summary = {"operation_count": len(operations), "operations_sha256": record["operations_sha256"]}
+        changes = {"edits": []}
+        contract = ("Fill edits with replace/remove/insert at unique original zero-based indices; "
+                    "replace/insert require one complete operation. insert precedes index (length appends). "
+                    "All unchanged operations are retained, then the full batch is revalidated atomically.")
+    while True:
+        path = _new_path(toolkit, "parametric_patch_failures", "failed_patch")
+        record["id"] = path.stem
+        try:
+            with path.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(_json(record) + "\n")
+            break
+        except FileExistsError:
+            continue
     reference = {"id": path.stem, "sha256": _sha(path)}
     selector = {"candidate": base["candidate"]} if base["candidate"] else {"draft": base["draft"]}
     return {**reference, "status": "rejected_unapplied", "geometry_applied": False,
-        "operation_count": len(operations), "operations_sha256": record["operations_sha256"],
+        **summary, "edit_contract": contract,
         "base": base, "retry_tool": "patch_parametric_bim", "retry_arguments": {
             **selector, "expected_plan_sha256": base["plan_sha256"],
-            "operations_json": _json({"retry_failed_batch": reference, "edits": []})},
-        "edit_contract": "Fill edits with replace/remove/insert at unique original zero-based indices; "
-            "replace/insert require one complete operation. insert precedes index (length appends). "
-            "All unchanged operations are retained, then the full batch is revalidated atomically."}
+            "operations_json": _json({"retry_failed_batch": reference, **changes})}}
+
+
+def _retry_syntax(record, edit, reference, base):
+    raw = record["raw_operations_json"]
+    if not isinstance(raw, str) or hashlib.sha256(raw.encode()).hexdigest() != record.get("raw_sha256"):
+        raise ValueError("failed patch text changed after rejection")
+    if not isinstance(edit, dict) or set(edit) != {"offset", "old", "new"}:
+        raise ValueError("syntax_edit requires exactly offset, old and new")
+    offset, old, new = edit["offset"], edit["old"], edit["new"]
+    details = record["error_details"]
+    if (type(offset) is not int or not all(isinstance(s, str) and len(s) <= 64 for s in (old, new))
+            or old == new or not details["context_start"] <= offset <= len(raw)
+            or offset + len(old) > details["context_start"] + len(details["context"])
+            or not raw.startswith(old, offset)):
+        raise ValueError("syntax_edit must change matching text within the original error context (max 64 characters)")
+    corrected = raw[:offset] + new + raw[offset + len(old):]
+    retry = {"failed_batch": reference, "syntax_edit": edit,
+             "request_sha256": _digest({"batch": reference, "base": base, "syntax_edit": edit})}
+    return corrected, retry
 
 
 def _retry_batch(toolkit, submitted, base):
-    if set(submitted) != {"retry_failed_batch", "edits"}:
-        raise ValueError("retry object requires exactly retry_failed_batch and edits")
+    if set(submitted) not in ({"retry_failed_batch", "edits"}, {"retry_failed_batch", "syntax_edit"}):
+        raise ValueError("retry object requires retry_failed_batch and either edits or syntax_edit")
     reference = submitted["retry_failed_batch"]
     if (not isinstance(reference, dict) or set(reference) != {"id", "sha256"}
             or not isinstance(reference["id"], str)
@@ -853,6 +936,11 @@ def _retry_batch(toolkit, submitted, base):
         raise ValueError("failed patch batch does not belong to this run")
     if record.get("base") != base:
         raise ValueError("failed patch batch base is stale or differs from the selected plan/source")
+    if "raw_operations_json" in record:
+        corrected, retry = _retry_syntax(record, submitted.get("syntax_edit"), reference, base)
+        return corrected, retry, path.with_suffix(".claim.json")
+    if "edits" not in submitted:
+        raise ValueError("failed operation batch needs edits, not syntax_edit")
     operations = record["operations"]
     if (not isinstance(operations, list) or not 1 <= len(operations) <= 1000
             or record.get("operations_sha256") != _digest(operations)):
@@ -949,7 +1037,7 @@ def patch_parametric(toolkit, operations_json: str, *, candidate: str = "", draf
                      expected_sha: str, action="patch_parametric_bim") -> dict:
     if getattr(toolkit, "readonly", False):
         return _failure(toolkit, action, "parametric writes are unavailable in readonly mode")
-    admitted, retry, claim_path = False, None, None
+    admitted, retry, claim_path, operations = False, None, None, None
     try:
         plan, state, parent = _base(toolkit, candidate, draft)
         if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
@@ -958,11 +1046,14 @@ def patch_parametric(toolkit, operations_json: str, *, candidate: str = "", draf
             raise ValueError("stale expected_sha; inspect the intended base before patching")
         admitted = True
         base = _patch_base(candidate, state, expected_sha)
-        operations = _load(operations_json)
+        operations = _load_operations(operations_json)
         if isinstance(operations, dict):
             operations, retry, claim_path = _retry_batch(toolkit, operations, base)
             if claim_path.exists():
                 return _read_retry(toolkit, action, claim_path, retry, base)
+            if "syntax_edit" in retry:
+                operations = _load_operations(operations, retry)
+        operations = expand_batch_operations(operations)
         updated = _apply(plan, operations)
         encoded = _json(updated)
         feedback_parent, feedback_error = _feedback_parent(toolkit, state, parent)
@@ -971,7 +1062,9 @@ def patch_parametric(toolkit, operations_json: str, *, candidate: str = "", draf
         if admitted:
             from scripts.tool_scripts.bim_agent_edit_route import candidate_edit_route, draft_edit_route
             route = candidate_edit_route(toolkit, candidate) if candidate else draft_edit_route(toolkit, draft)
-        failed_batch = _save_failed_batch(toolkit, base, operations, error, retry) if isinstance(error, _PatchError) else None
+        failed_batch = None
+        if isinstance(error, (_PatchError, _PatchSyntaxError)):
+            failed_batch = _save_failed_batch(toolkit, base, operations, error, retry)
         return _failure(toolkit, action, error, edit_route=route, failed_batch=failed_batch)
     record = {"schema_version": 1, "base": base, "operations": operations,
               "new_draft_sha256": hashlib.sha256(encoded.encode()).hexdigest()}
