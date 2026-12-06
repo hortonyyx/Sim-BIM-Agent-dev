@@ -308,6 +308,11 @@ def run(case, resume=False, *, credential=None, host=execute_host, image_history
         results_enabled = not resume if policy is None else 'result_history' in policy
         if config.get('provider', 'chatgpt-subscription') == 'chatgpt-subscription' and results_enabled:
             proposed['result_history'] = result_history.REVISION
+            # Only new subscription sessions using the workbench's default
+            # retention target opt in. Preserve previously frozen policies.
+            if image_history_batches == 3 and config.get('context_window') and (
+                    (policy is None and not resume) or (policy and 'prefix_window' in policy)):
+                proposed['prefix_window'] = config['context_window']
         # Validate before persisting a controlled runtime overlay; the frozen
         # domain catalog, user inputs, and original request records stay intact.
         ImageHistory(control / 'image-history', image_history_batches)
@@ -324,7 +329,7 @@ def run(case, resume=False, *, credential=None, host=execute_host, image_history
                                            config.get('provider', 'chatgpt-subscription') != 'chatgpt-subscription'):
             raise ValueError('Unsupported runtime tool result overlay')
         images = ImageHistory(control / 'image-history', policy['image_history_batches'],
-                              compact_results='result_history' in policy)
+                              compact_results='result_history' in policy, prefix_window=policy.get('prefix_window'))
     session = case / 'private/dsh/session'
     run = case / 'private/dsh/work/bim'
     if resume:
@@ -359,6 +364,7 @@ def run(case, resume=False, *, credential=None, host=execute_host, image_history
         credential,
         config.get('minimum_floor_elevations', 1),
         image_history=images,
+        incremental=True,
         **({'provider': 'deepseek', 'output_tokens': config['output_tokens']} if config.get('provider') == 'deepseek' else {}),
         **({'provider': config['provider'], 'output_tokens': config['output_tokens'],
             'output_parameter': config.get('output_parameter', 'max_tokens')}
@@ -428,6 +434,8 @@ def run(case, resume=False, *, credential=None, host=execute_host, image_history
         if serving:
             server.shutdown()
         server.server_close()
+        if server.responses_socket is not None:
+            server.responses_socket.close()
         server.transport.client.close()
 
 def main():

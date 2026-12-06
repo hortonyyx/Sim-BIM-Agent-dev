@@ -22,6 +22,23 @@ def test_streaming_journal_counts_reused_connections_and_does_not_invent_cache_h
     assert summary['tokens']['cache_pct'] is None
 
 
+def test_payload_evidence_counts_both_a_refused_delta_and_its_full_recovery():
+    events = [
+        {'event': 'request', 'turn': 1, 'time': 0, 'bytes': 1000},
+        {'event': 'upstream_payload', 'turn': 1, 'time': 1, 'protocol': 'websocket',
+         'bytes': 102, 'incremental': True, 'send_s': 0.1, 'new_connection': False},
+        {'event': 'upstream_payload', 'turn': 1, 'time': 2, 'protocol': 'websocket',
+         'bytes': 1011, 'incremental': False, 'send_s': 0.2, 'new_connection': False},
+        {'event': 'response', 'turn': 1, 'time': 3},
+    ]
+    rows, summary, _ = metrics.relay(events, 0, 4)
+    assert rows[0]['payload_bytes'] == 1113 and not rows[0]['incremental']
+    assert summary['transfer'] == {'logical_bytes': 1000, 'recorded_payload_bytes': 1113,
+                                   'requests_with_payload': 1, 'incremental_frames': 1,
+                                   'protocols': {'websocket': 2}}
+    assert metrics.relay([events[0]], 0, 4)[1]['transfer']['recorded_payload_bytes'] is None
+
+
 def test_rejected_or_incomplete_turn_is_neither_pending_nor_a_zero_hit():
     events = [
         {'time': 0, 'turn': 1, 'event': 'request'},

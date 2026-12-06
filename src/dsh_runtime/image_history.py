@@ -57,13 +57,48 @@ def native_tool():
 
 
 class ImageHistory:
-    def __init__(self, directory: Path, batches: int = 3, *, max_images: int = 16, compact_results=False):
+    def __init__(self, directory: Path, batches: int = 3, *, max_images: int = 16, compact_results=False,
+                 prefix_window=None):
         self.directory = Path(directory)
         policy = ContextPolicy(image_history_batches=batches, max_images=max_images)
         self.batches = policy.image_history_batches
         self.max_images = policy.max_images
         self.max_image_bytes = policy.max_image_bytes
+        self.prefix_window = prefix_window
         self.results = result_history.ResultHistory(self.directory / 'results') if compact_results else None
+
+    def _prefix_budget(self, body):
+        """Defer *both* projections while the full conversation fits.
+
+        This depends only on the canonical request, so restoring a turn after
+        a disconnect takes the same branch as its original submission.
+        """
+        if not self.prefix_window:
+            return None
+        from src.agent_runtime.estimation import approximate_text_tokens
+        # Never tokenize base64. Reserve space for media and model output,
+        # counting initial user pixels as well as tool-generated images.
+        image_bytes = count = 0
+        def without_media(value):
+            nonlocal image_bytes, count
+            if isinstance(value, list):
+                return [without_media(v) for v in value]
+            if not isinstance(value, dict):
+                return value
+            if value.get('type') == 'input_image':
+                count += 1
+                url = value.get('image_url', '')
+                if not isinstance(url, str) or not url.startswith('data:') or ';base64,' not in url:
+                    image_bytes += self.max_image_bytes + 1
+                else:
+                    size = len(url) - url.index(',') - 1
+                    image_bytes += size // 4 * 3 - int(url.endswith('=')) - int(url.endswith('=='))
+                return {'type': 'input_image'}
+            return {k: without_media(v) for k, v in value.items()}
+        text = encoded(without_media(body)).decode()
+        estimate = approximate_text_tokens(text) + 3072 * count
+        return {'estimated_tokens': estimate, 'image_bytes': image_bytes, 'images': count,
+                'retained': estimate <= self.prefix_window * 0.75 and image_bytes <= self.max_image_bytes}
 
     def records(self):
         path = self.directory / 'index.json'
@@ -222,6 +257,8 @@ class ImageHistory:
         if pending:
             reads.clear()
         write_json(self.directory / 'index.json', records)
+        budget = self._prefix_budget(body)
+        stable = budget is not None and budget['retained']
         groups = sorted({group for group, *_ in images})
         # Evict in chunks, not a different early image on every turn. Keep
         # at least the latest pair for visual comparison when the policy allows.
@@ -230,14 +267,14 @@ class ImageHistory:
             keep = 2 + (len(groups) - 2) % (self.batches - 1)
         recent_groups = set(groups[-keep:])
         recent = {r['view_id']: r for group, _, _, r in images if group in recent_groups}
-        kept = self._comparison(body, recent, reads)
+        kept = ({r['view_id']: r for _, _, _, r in images} if stable else self._comparison(body, recent, reads))
         removed = []
         for group, item_index, block_index, record in images:
             if record['view_id'] not in kept:
                 projected['input'][item_index]['output'][block_index] = self.reference(record)
                 removed.append(record['view_id'])
         text_audit = None
-        if self.results:
+        if self.results and not stable:
             evictions = groups[self.batches::max(1, self.batches - 1)]
             text_audit = self.results.project(projected['input'], image_evictions=evictions)
         evidence = {
@@ -254,6 +291,8 @@ class ImageHistory:
         if text_audit is not None:
             evidence.update(revision='dsh-context-v4', non_image_content=result_history.REVISION,
                             result_history=text_audit)
+        if budget is not None:
+            evidence.update(revision='dsh-context-v5', prefix_budget=budget)
         return projected, evidence
 
     def restore_full(self, body):

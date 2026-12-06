@@ -1,5 +1,5 @@
 {
-  "development_lock_sha256": "a9c71210eb87584abc2340b1abc89709cee01e5004a46b9cc7f9f4cf3b18968b",
+  "development_lock_sha256": "fafd9154c00e42494d1c88367fe7a044a4ab820b4498a3bcff7d8cc485f16354",
   "direct_dependencies": [
     "anyio==4.13.0",
     "httpcore==1.0.9",
@@ -17,11 +17,12 @@
     "shapely==2.1.2",
     "starlette==1.0.0",
     "trimesh==4.11.5",
-    "uvicorn==0.44.0"
+    "uvicorn==0.44.0",
+    "websockets==16.1.1"
   ],
-  "locked_package_count": 39,
-  "product_lock_sha256": "44075f238f2d560f85d025e2525aff408891685f095f3700dc4f3a890b391d88",
-  "product_pyproject_sha256": "4d6d6b90c4eec916a2a1ac55945d60062725b47febd786138f0bc7d763a9b29c",
-  "profile_sha256": "2d11d7a8bfa654fd775a2ba0d078ef76a1fabab9251130b3f802835c2d3cd6b0",
+  "locked_package_count": 40,
+  "product_lock_sha256": "69fc7ebb7afde1782c2cd27c66eb5f34bca3d4b59ac27942bf29b30a73b03805",
+  "product_pyproject_sha256": "be6600093741c8ff88f2340a2a00337b89f327057aaf52c846c7243041a1b5f9",
+  "profile_sha256": "16a961c4fe57a497a6651eef7df5a7a8b6c275bb47cdd07c24d2d416a1ab79ad",
   "schema_version": "sim-bim-product-dependencies.v1"
 }

@@ -213,6 +213,12 @@ def test_http_rejection_is_recorded_with_classified_recovery(tmp_path,monkeypatc
                 json={"model":"gpt-6.1-sol","stream":True,"reasoning":{"effort":"high"},"input":[],"tools":[]})
         assert response.status_code==status
         assert len(received)==1 and server.state.requests==1
+        if status == 400 and problem in ({'error': None}, {'error': 'temporarily unavailable'}):
+            pending = True
+            diagnosis = server.state.failure['diagnostic']
+            assert diagnosis['recovery'] == 'retry_full_request_once'
+            assert diagnosis['rejection'] == ('unspecified_rejection' if problem['error'] is None
+                                               else 'transient_rejection')
         assert (server.state.pending is not None)==pending
         if pending:
             assert not server.state.pending["safe_to_repeat"]
@@ -239,6 +245,27 @@ def image_body():
             {'type': 'input_text', 'text': 'unaltered geometry and coordinates'}, image(c['call_id'].encode())]} for c in calls)
     body['input'].insert(1, {'type': 'reasoning', 'id': 'rs', 'encrypted_content': 'private fixture', 'summary': []})
     return body
+
+
+def test_subscription_prefix_persists_until_token_or_media_pressure(tmp_path):
+    from src.dsh_runtime.image_history import ImageHistory
+    body = image_body()
+    body['input'][3]['output'].append({'type': 'input_text', 'text': 'archived coordinates ' * 8000})
+    history = ImageHistory(tmp_path, batches=3, compact_results=True, prefix_window=1050000)
+    short, _ = history.project({**body, 'input': body['input'][:10]})
+    projected, audit = history.project(body)
+    assert projected == body and projected['input'][:10] == short['input']
+    assert audit['prefix_budget']['retained'] and audit['prefix_budget']['images'] == 9
+    assert audit['tool_images_before'] == audit['tool_images_after'] == 8
+    history.max_image_bytes = audit['prefix_budget']['image_bytes'] - 1
+    small, media_audit = history.project(body)
+    assert not media_audit['prefix_budget']['retained'] and small != body
+    assert history.restore_full(small) == body
+    limited = ImageHistory(tmp_path, batches=3, compact_results=True, prefix_window=1024)
+    assert limited.project(body)[0] == small
+    assert limited.restore_full(small) == body
+    reopened = ImageHistory(tmp_path, batches=3, compact_results=True, prefix_window=1050000)
+    assert reopened.project(body) == (projected, audit)
 
 
 def test_compact_history_preserves_prefix_until_a_whole_group_can_be_evicted(tmp_path):

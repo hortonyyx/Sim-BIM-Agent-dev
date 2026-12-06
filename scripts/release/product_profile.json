@@ -68,6 +68,7 @@
   "import_distributions": {
     "starlette": "starlette",
     "uvicorn": "uvicorn",
+    "websockets": "websockets",
     "PIL": "pillow",
     "anyio": "anyio",
     "dotenv": "python-dotenv",

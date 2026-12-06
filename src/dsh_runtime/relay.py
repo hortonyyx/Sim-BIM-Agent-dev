@@ -22,6 +22,7 @@ from src.agent_runtime.openai_subscription import SubscriptionCredentials
 from src.agent_runtime.providers import is_custom_provider
 from .handoff import attest_response_input
 from .transport import PooledTransport, classify_failure, finish_stream, public_error, response_ids
+from .ws_responses import ResponsesSocket, upstream
 MODEL = 'gpt-6.1-sol'
 PREFIX = 'mcp__sim_bim__'
 IO_TIMEOUT = 1500.0
@@ -121,7 +122,7 @@ def _retry_seconds(headers, now):
                 continue
 
 
-def provider_failure(status, problem, headers=None):
+def provider_failure(status, problem, headers=None, *, rejection=None):
     """Separate service/access failures from rejected adapter requests."""
     fields = public_provider_fields(problem)
     code = fields['code']
@@ -135,6 +136,13 @@ def provider_failure(status, problem, headers=None):
             'code': code or f'HTTP_{status}', 'http_status': status,
             'message': 'The upstream service rejected the request; inspect the recorded status and error code.',
             'external': external, 'retryable': retryable}
+    if status == 400 and rejection is not None:
+        # A rejected request has emitted no model events. Use the normal
+        # checkpoint/snapshot checks and budgets before one full resubmission.
+        retryable = rejection['recovery'] == 'retry_full_request_once'
+        failure.update(diagnostic=rejection, retryable=retryable)
+        if rejection['rejection'] == 'transient_rejection':
+            failure.update(category='external_service', external=True)
     if retryable:
         now = time.time()
         nested = problem.get('headers') if isinstance(problem, dict) else None
@@ -517,6 +525,9 @@ class Handler(BaseHTTPRequestHandler):
             if size <= 0:
                 raise Gate('invalid request length')
             raw = json.loads(self.rfile.read(size))
+            # Resume verified requests from their full frozen body. A failed
+            # WS stream cannot serve as a parent for another continuation.
+            recovering = state.pending is not None
             body = state.request(raw)
             state.last_raw = copy.deepcopy(raw)
             full_body = body
@@ -593,10 +604,9 @@ class Handler(BaseHTTPRequestHandler):
                 upstream=self.server.endpoint,
             )
             started = time.time()
-            with self.server.transport.stream(
-                'POST',
-                self.server.endpoint,
-                content=encoded(wire_body),
+            with upstream(
+                self.server.transport, self.server.responses_socket,
+                body=wire_body, force_http=recovering,
                 timeout=httpx.Timeout(left, connect=min(20, left)),
                 headers={
                     **self.server.subscription_headers,
@@ -620,7 +630,11 @@ class Handler(BaseHTTPRequestHandler):
                         },
                     }
                     save(WIRE / f'{turn:02}-reply.json', public)
-                    state.failure = provider_failure(r.status_code, problem, r.headers)
+                    rejection = None
+                    if r.status_code == 400 and self.server.provider == 'chatgpt-subscription':
+                        from .rejection import rejected_request
+                        rejection = rejected_request(raw_error, CONTROL / 'relay.jsonl', digest(encoded(body)))
+                    state.failure = provider_failure(r.status_code, problem, r.headers, rejection=rejection)
                     audit('provider_error', turn=turn, status=r.status_code, error=public['error'],
                           failure=state.failure, request_ids=response_ids(r))
                     state.stop = True
@@ -705,6 +719,8 @@ class Handler(BaseHTTPRequestHandler):
                                 ) > state.limits['tool_calls']:
                                     raise Gate('tool call budget exceeded')
                                 state.observed(full_body, rep)
+                                if self.server.responses_socket is not None and not recovering:
+                                    self.server.responses_socket.accept(body, rep)
                                 if not state.last_calls:
                                     from .completion import delivery_checkpoint
                                     try:
@@ -829,7 +845,7 @@ def publish_budget(state):
         },
     )
 
-def create_server(case, control, model, credential, minimum_floors=1, image_history=None, *,
+def create_server(case, control, model, credential, minimum_floors=1, image_history=None, *, incremental=False,
                   provider="chatgpt-subscription", output_tokens=None, output_parameter="max_tokens"):
     endpoints = {"chatgpt-subscription": ENDPOINT, "deepseek": "https://api.deepseek.com/responses"}
     if is_custom_provider(provider) and credential.descriptor.route_id == provider:
@@ -855,6 +871,7 @@ def create_server(case, control, model, credential, minimum_floors=1, image_hist
     server.minimum_floors = minimum_floors
     server.endpoint = endpoints[provider]
     server.transport = PooledTransport(server.endpoint, audit)
+    server.responses_socket = ResponsesSocket(audit) if incremental and provider == 'chatgpt-subscription' else None
     publish_budget(server.state)
     return server
 

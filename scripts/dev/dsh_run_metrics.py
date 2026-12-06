@@ -67,11 +67,16 @@ def totals(rows):
 def relay(events, start, stop):
     turns, calls, recoveries = [], Counter(), 0
     connections, tails = [], Counter()
+    payloads = []
     projected = {}
     for event in events:
         kind, t = event["event"], event["time"]
         if kind == "upstream_http_headers":
             connections.append(event.get("new_connection"))
+        if kind == "upstream_payload":
+            payloads.append(event)
+            if event.get("protocol") == "websocket":
+                connections.append(event.get("new_connection"))
         if kind == "completed_stream_tail":
             tails[event.get("outcome", "unknown")] += 1
         if kind == "image_history_projection":
@@ -91,6 +96,12 @@ def relay(events, start, stop):
         if event.get("turn", row["turn"]) != row["turn"]:
             continue
         elapsed = t - start - row["start"]
+        if kind == "upstream_payload":
+            row["payload_bytes"] = row.get("payload_bytes", 0) + event["bytes"]
+            row["protocol"] = event["protocol"]
+            row["incremental"] = event["incremental"]
+            if "send_s" in event:
+                row["send_s"] = row.get("send_s", 0) + event["send_s"]
         if kind == "first_event":
             row["first_event_s"] = elapsed
         if kind in ("response", "relay_error", "provider_error"):
@@ -125,6 +136,16 @@ def relay(events, start, stop):
     summary["connections"] = {"new": connections.count(True), "reused": connections.count(False),
                               "unknown": connections.count(None)}
     summary["stream_tails"] = dict(tails)
+    # Application payloads before compression, excluding framing and headers.
+    # An interrupted write may have transferred only a fragment.
+    summary["transfer"] = {
+        "logical_bytes": sum(r["bytes"] for r in turns) if turns and all(
+            type(r["bytes"]) is int for r in turns) else None,
+        "recorded_payload_bytes": sum(p["bytes"] for p in payloads) if payloads else None,
+        "requests_with_payload": sum("payload_bytes" in r for r in turns),
+        "incremental_frames": sum(p["incremental"] for p in payloads),
+        "protocols": dict(Counter(p["protocol"] for p in payloads)),
+    }
     return turns, summary, spans
 
 
