@@ -10,6 +10,7 @@ from scripts.tool_scripts.bim_agent_budget import saved_floor_status
 from scripts.tool_scripts.bim_agent_parametric import build_parametric
 from scripts.tool_scripts.bim_agent_process_reviews import record_reviews, process_status
 from scripts.tool_scripts.run_bim_agent import Toolkit
+from tests.sim_inspection_fixtures import synthetic_inspection
 from tests.test_drawing_source_precision import drawing_run, rotated_plan
 
 
@@ -163,9 +164,19 @@ def test_sdk_ordinary_drawing_overlay_review_and_finish_to_are_executable(tmp_pa
             basis="Synthetic original image axes; no independent quality claim.").require_ok()
         # In a real run the model must inspect this returned overlay before
         # supplying its actual judgment. This fixture tests evidence plumbing.
-        publication = session.finish_to(tmp_path / "published", candidate, reviews=[
-            _review(image="plan.png", floor_id="F1"), _review("building")])
+        reviews = [_review(image="plan.png", floor_id="F1"), _review("building")]
+        with pytest.raises(RuntimeError, match="Spatial coverage incomplete"):
+            session.finish_to(tmp_path / "published", candidate, reviews=reviews)
+        assert not (tmp_path / "published").exists()
+        assert not (run / "delivery_selection.json").exists()
+        publication = session.finish_to(tmp_path / "published", candidate, reviews=reviews,
+                                        inspection=synthetic_inspection())
         assert publication["candidate"] == candidate
     assert Path(publication["source_model"]).is_file()
+    source = json.loads(Path(publication["source_model"]).read_bytes())
+    inspection = json.loads((run / candidate / "sim_inspection.json").read_bytes())
+    assert inspection["source_model_sha256"] == source["source_model_sha256"]
+    for group in ("spaces", "boundaries", "openings"):
+        assert set(inspection["spatial"][group]) == {item["id"] for item in source[group]}
     assert Path(publication["viewer"]) == tmp_path / "published" / "Sim-BIM.html"
     assert saved_floor_status(Toolkit(run), candidate)["complete_building"]

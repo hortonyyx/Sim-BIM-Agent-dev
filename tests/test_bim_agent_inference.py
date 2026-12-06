@@ -235,5 +235,8 @@ def test_registers_only_for_writable_runs(tmp_path):
     writable, readonly = _Server(), _Server()
     inference.register_inference_tools(writable, _Toolkit(_run(tmp_path)))
     inference.register_inference_tools(readonly, _Toolkit(tmp_path / "unused", readonly=True))
-    assert set(writable.tools) == {"record_inference", "inspect_inference", "audit_inference_candidate"}
+    assert set(writable.tools) == {
+        "record_inference", "inspect_inference", "audit_inference_candidate", "record_sim_inspection",
+    }
+    assert all(callable(tool) for tool in writable.tools.values())
     assert readonly.tools == {}

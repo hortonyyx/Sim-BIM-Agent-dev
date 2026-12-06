@@ -240,8 +240,15 @@ def test_plan_compile_failures_preserve_raw_input_without_candidate(tmp_path):
             ):
                 response = await session.call_tool(
                     "build_plan_bim", {"image": "plan.png", "plan_json": raw})
-                result = _json_result(response)
+                # Failed compilations keep structured diagnostics and draft views
+                # while explicitly signalling failure to the MCP client.
+                assert response.isError is True
+                result = response.structuredContent
+                assert isinstance(result, dict)
                 assert result["status"] == "error"
+                assert result["save_effects"] == {
+                    "created_candidates": [], "geometry_applied": False, "audit_written": True,
+                }
                 assert expected_error in result["error"]
                 images = [block for block in response.content if block.type == "image"]
                 assert len(images) == image_count
