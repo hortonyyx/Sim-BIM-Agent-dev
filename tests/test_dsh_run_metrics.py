@@ -22,6 +22,24 @@ def test_streaming_journal_counts_reused_connections_and_does_not_invent_cache_h
     assert summary['tokens']['cache_pct'] is None
 
 
+def test_rejected_or_incomplete_turn_is_neither_pending_nor_a_zero_hit():
+    events = [
+        {'time': 0, 'turn': 1, 'event': 'request'},
+        {'time': 2, 'turn': 1, 'event': 'response', 'finish_reason': 'completed',
+         'usage': {'input_tokens': 100, 'input_tokens_details': {'cached_tokens': 75}}},
+        {'time': 3, 'turn': 2, 'event': 'request'},
+        {'time': 4, 'turn': 2, 'event': 'response', 'finish_reason': 'incomplete'},
+        {'time': 5, 'turn': 2, 'event': 'relay_error'},
+        {'time': 6, 'turn': 3, 'event': 'request'},
+        {'time': 8, 'turn': 3, 'event': 'provider_error', 'status': 400},
+    ]
+    rows, summary, spans = metrics.relay(events, 0, 9)
+    assert [r['state'] for r in rows] == ['response', 'response_incomplete', 'provider_error']
+    assert rows[-1]['http_status'] == 400 and 'in_flight_s' not in rows[-1]
+    assert summary['successful'] == 1 and summary['tokens']['cache_pct'] == 75
+    assert summary['failed_request_through_next_start_s'] == 6 and spans == [(0, 2)]
+
+
 def test_drafts_compare_only_viewable_models_and_include_rejections(tmp_path):
     for i in (1, 3):
         directory = tmp_path / ('candidate_%02d' % i)

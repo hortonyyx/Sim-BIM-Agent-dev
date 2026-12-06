@@ -93,9 +93,13 @@ def relay(events, start, stop):
         elapsed = t - start - row["start"]
         if kind == "first_event":
             row["first_event_s"] = elapsed
-        if kind in ("response", "relay_error"):
+        if kind in ("response", "relay_error", "provider_error"):
             row.update(state=kind, seconds=elapsed)
-            if kind == "response":
+            if kind == "provider_error":
+                row["http_status"] = event.get("status")
+            elif kind == "response" and event.get("finish_reason") in ("failed", "incomplete"):
+                row["state"] = "response_" + event["finish_reason"]
+            elif kind == "response":
                 row.update(usage(event.get("usage") or {}))
                 calls.update(event.get("tool_calls") or [])
     success = [row for row in turns if row["state"] == "response"]
@@ -103,7 +107,7 @@ def relay(events, start, stop):
     spans = []
     for i, row in enumerate(turns):
         next_request = turns[i + 1]["start"] if i + 1 < len(turns) else stop - start
-        if row["state"] == "relay_error":
+        if row["state"] not in ("response", "pending"):
             failed += next_request - row["start"]
         elif row["state"] == "pending":
             row["in_flight_s"] = next_request - row["start"]
