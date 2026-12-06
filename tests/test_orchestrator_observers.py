@@ -175,9 +175,22 @@ def test_scheduling_notice_only_for_opted_in_coordinator_and_current_run(tmp_pat
     assert "roof=ready" in notice and "private" not in notice
     assert _observer_notice(toolkit, seen) is None
     record["tasks"] = [{"task_id": f"task_{i}", "status": "completed"} for i in range(10)]
+    record["tasks"][8]["status"] = "in_flight"
     path.write_text(json.dumps(record))
-    assert "more in worker_state" in _observer_notice(toolkit, seen)
-    assert "task_9=ready" in _observer_notice(toolkit, seen)
+    first = _observer_notice(toolkit, seen)
+    assert "more in worker_state" in first
+    assert {key for key in seen if key.startswith("task_")} == {f"task_{i}" for i in range(8)}
+    assert all(f"task_{i}=ready" in first for i in range(8))
+    assert "task_8=" not in first and "task_9=" not in first
+
+    # A deferred task can finish before the next BIM reply. Only show its current state.
+    record["tasks"][8]["status"] = "completed"
+    path.write_text(json.dumps(record))
+    second = _observer_notice(toolkit, seen)
+    assert "task_8=ready" in second and "task_9=ready" in second
+    assert "task_8=pending" not in second
+    assert "more in worker_state" not in second
+    assert all(f"task_{i}=" not in second for i in range(8))
     assert _observer_notice(toolkit, seen) is None
 
 
