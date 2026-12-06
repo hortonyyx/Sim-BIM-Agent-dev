@@ -19,6 +19,7 @@ import json
 from pathlib import Path
 import re
 import time
+import zlib
 
 
 def read(path):
@@ -124,21 +125,31 @@ def relay(events, start, stop):
 
 
 def wire_audit(directory, rows):
-    """Compare archived Responses requests. Deliberately omit keys and key hashes."""
-    last = None
-    keys = {"in": set(), "out": set()}
+    """Count only top-level keys, never disclosing their values or hashes.
+
+    Append coverage uses adjacent successful requests with measured counters.
+    Cached tokens are raw provider counts and may include newly appended items.
+    """
+    last = previous = None
+    keys = {"in": set(), "out": set(), "reply": set()}
     counts, readable = Counter(), Counter()
+    coverage = Counter()
     for row in rows:
         pair = {}
         for side in keys:
-            path = directory / f"{row['turn']:02}-{side}.json.gz"
+            suffix = ".json" if side == "reply" else ".json.gz"
+            path = directory / f"{row['turn']:02}-{side}{suffix}"
             try:
-                raw = gzip.decompress(path.read_bytes())
-                body = json.loads(raw)
-            except (FileNotFoundError, gzip.BadGzipFile, EOFError, json.JSONDecodeError):
+                raw = path.read_bytes()
+                body = json.loads(raw if side == "reply" else gzip.decompress(raw))
+            except (FileNotFoundError, gzip.BadGzipFile, EOFError, zlib.error,
+                    UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(body, dict):
                 continue
             readable[side] += 1
-            pair[side] = body.get("prompt_cache_key")
+            key = body.get("prompt_cache_key")
+            pair[side] = key if isinstance(key, str) and key.strip() else None
             if pair[side]:
                 keys[side].add(pair[side])
                 counts[side] += 1
@@ -148,7 +159,18 @@ def wire_audit(directory, rows):
                     append = current[:len(last)] == last
                     counts["append_only" if append else "rewritten"] += 1
                     row["append_only"] = append
+                    if (append and previous["state"] == row["state"] == "response"
+                            and previous["turn"] + 1 == row["turn"]):
+                        before, cached = previous.get("input"), row.get("cached")
+                        if type(before) is int and before > 0 and type(cached) is int and cached >= 0:
+                            coverage["eligible"] += 1
+                            coverage["zero"] += cached == 0
+                            coverage["previous_input"] += before
+                            coverage["cached"] += cached
+                        else:
+                            coverage["unmeasured"] += 1
                 last = current if isinstance(current, list) else None
+        previous = row
         if "out" not in pair:
             last = None
         if pair.get("in") and pair.get("in") == pair.get("out"):
@@ -157,6 +179,10 @@ def wire_audit(directory, rows):
     return {"readable": dict(readable),
             "key_present": {side: counts[side] for side in keys},
             "distinct_nonempty_keys": {side: len(values) for side, values in keys.items()},
+            "append_coverage": {"eligible": coverage["eligible"], "zero": coverage["zero"],
+                                "unmeasured": coverage["unmeasured"],
+                                "previous_input": coverage["previous_input"] if coverage["eligible"] else None,
+                                "cached": coverage["cached"] if coverage["eligible"] else None},
             "projection_digest_checked": sum(r["projection_matches_request"] is not None for r in rows),
             "projection_digest_mismatch": sum(r["projection_matches_request"] is False for r in rows),
             **{k: counts[k] for k in ("preserved", "append_only", "rewritten")}}

@@ -16,6 +16,7 @@ from collections import Counter
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from time import perf_counter
+from uuid import uuid4
 
 import httpx
 
@@ -32,6 +33,19 @@ from .store import json_bytes
 
 
 ENDPOINT = "https://api.openai.com/v1/responses"
+
+
+def subscription_session_headers() -> dict[str, str]:
+    """Create once per independent subscription conversation, never per POST.
+
+    The subscription gateway may replace a body-only prompt_cache_key on
+    every turn. Keep this opaque ID local to the caller, independent of
+    account, case paths, incoming host headers and mutable prompt content.
+    It is a cache hint only. We still send complete stateless input.
+    """
+    return {"session_id": str(uuid4())}
+
+
 TOOL_NAMESPACE = "runtime"
 # Preview-unsupported fields may be audited locally, but never reach the wire.
 _OMITTED = frozenset({"max_tokens", "max_completion_tokens", "max_output_tokens",
@@ -430,6 +444,7 @@ returns failure evidence for the parser/truncation journal, never executable cal
 
     def __init__(self, *, token_provider, transport=None):
         self._token_provider = token_provider
+        self._session_headers = subscription_session_headers()
         self.client = httpx.AsyncClient(transport=transport, follow_redirects=False)
         self.last_send_timing = {}
         self.last_received_usage = UsageMissing(reason="no request usage received")
@@ -485,7 +500,7 @@ returns failure evidence for the parser/truncation journal, never executable cal
                 response = await acquire(stack.enter_async_context(self.client.stream(
                     "POST", ENDPOINT, content=request.wire_bytes,
                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
-                             "Accept": "text/event-stream"}, timeout=timeout)))
+                             "Accept": "text/event-stream", **self._session_headers}, timeout=timeout)))
                 header_seconds = perf_counter() - started
                 self.last_send_timing["response_headers_wait_seconds"] = header_seconds
                 if on_connected is not None:

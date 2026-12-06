@@ -155,6 +155,16 @@ def test_two_round_tools_image_cache_opaque_replay_and_wire_capture(store):
                 assert prepared.body["tools"][0]["type"] == "namespace"
                 assert prepared.body["tools"][0]["tools"][0]["strict"] is False
             assert len(tokens) == 2
+            from uuid import UUID
+            sid = seen[0].headers["session_id"]
+            assert UUID(sid).version == 4 and seen[1].headers["session_id"] == sid
+            other = HttpResponsesAdapter(token_provider=token_provider, transport=httpx.MockTransport(handle))
+            try:
+                await other.send(first_request, timeout=5)
+                assert seen[2].headers["session_id"] != sid
+                assert seen[2].content == seen[0].content
+            finally:
+                await other.close()
         finally:
             await adapter.close()
     asyncio.run(run())

@@ -1,4 +1,8 @@
 """Small offline fixtures for comparable, non-overlapping workbench timings."""
+import gzip
+import hashlib
+import json
+
 from scripts.dev import dsh_run_metrics as metrics
 
 
@@ -30,4 +34,47 @@ def test_drafts_compare_only_viewable_models_and_include_rejections(tmp_path):
     assert [r['viewable'] for r in rows] == [True, False, True]
     assert [r['since_prior_draft_s'] for r in rows] == [9, 10, 10]
     assert rows[-1]['delta_from_prior_viewable'] == {'spaces': 2}
+
+
+def _turn(directory, n, items, *, state='response', inputs=100, cached=None):
+    request = gzip.compress(json.dumps({'input': items, 'prompt_cache_key': 'request-secret'}).encode())
+    for side in ('in', 'out'):
+        (directory / f'{n:02}-{side}.json.gz').write_bytes(request)
+    return {'turn': n, 'state': state, 'input': inputs, 'cached': cached,
+            'projection_matches_request': None}
+
+
+def test_wire_counts_only_top_level_reply_keys_and_never_discloses_values(tmp_path):
+    rows = []
+    for n, key in enumerate(('reply-one', 'reply-one', 'reply-two', '', None, ['invalid']), 1):
+        rows.append(_turn(tmp_path, n, list(range(n)), cached=0 if n == 2 else 40))
+        reply = {'prompt_cache_key': key, 'metadata': {'prompt_cache_key': 'nested-secret'}}
+        (tmp_path / f'{n:02}-reply.json').write_text(json.dumps(reply))
+    result = metrics.wire_audit(tmp_path, rows)
+    assert result['readable'] == {'in': 6, 'out': 6, 'reply': 6}
+    assert result['key_present'] == {'in': 6, 'out': 6, 'reply': 3}
+    assert result['distinct_nonempty_keys'] == {'in': 1, 'out': 1, 'reply': 2}
+    assert result['preserved'] == 6 and result['append_only'] == 5
+    assert result['append_coverage'] == {'eligible': 5, 'zero': 1, 'unmeasured': 0,
+                                         'previous_input': 500, 'cached': 160}
+    output = json.dumps([result, rows])
+    for value in ('request-secret', 'reply-one', 'reply-two', 'nested-secret'):
+        assert value not in output and hashlib.sha256(value.encode()).hexdigest() not in output
+
+
+def test_wire_coverage_respects_failures_rewrites_missing_files_and_unreported_usage(tmp_path):
+    rows = [_turn(tmp_path, 1, [1]), _turn(tmp_path, 2, [1, 2], state='relay_error'),
+            _turn(tmp_path, 3, [1, 2, 3], cached=0), _turn(tmp_path, 4, [4], cached=0),
+            _turn(tmp_path, 5, [4, 5], inputs=None), _turn(tmp_path, 6, [4, 5, 6], cached=0),
+            _turn(tmp_path, 7, [4, 5, 6, 7], cached=0), _turn(tmp_path, 8, [4, 5, 6, 7, 8], cached=0),
+            _turn(tmp_path, 10, [4, 5, 6, 7, 8, 10], cached=0)]
+    (tmp_path / '07-out.json.gz').unlink()
+    (tmp_path / '01-reply.json').write_bytes(b'{"prompt_cache_key":')
+    (tmp_path / '02-assembled-reply.json').write_text('{"prompt_cache_key":"ignored"}')
+    (tmp_path / '03-reply.json').write_text('[]')
+    result = metrics.wire_audit(tmp_path, rows)
+    assert result['key_present']['reply'] == result['distinct_nonempty_keys']['reply'] == 0
+    assert result['append_only'] == 5 and result['rewritten'] == 1
+    assert result['append_coverage'] == {'eligible': 0, 'zero': 0, 'unmeasured': 2,
+                                         'previous_input': None, 'cached': None}
 

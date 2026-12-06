@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import httpx
-from src.agent_runtime.responses import build_responses_body, ENDPOINT, TOOL_NAMESPACE
+from src.agent_runtime.responses import build_responses_body, ENDPOINT, TOOL_NAMESPACE, subscription_session_headers
 from src.agent_runtime.openai_subscription import SubscriptionCredentials
 from src.agent_runtime.providers import is_custom_provider
 from .handoff import attest_response_input
@@ -599,6 +599,7 @@ class Handler(BaseHTTPRequestHandler):
                 content=encoded(wire_body),
                 timeout=httpx.Timeout(left, connect=min(20, left)),
                 headers={
+                    **self.server.subscription_headers,
                     **({'Authorization': 'Bearer ' + token} if token else {}),
                     'Accept': 'application/json' if self.server.chat_output_tokens else 'text/event-stream',
                     'Content-Type': 'application/json',
@@ -692,6 +693,8 @@ class Handler(BaseHTTPRequestHandler):
                                 turn=turn,
                                 seconds=time.time() - started,
                                 upstream_model=rep.get('model'),
+                                **({'cache_session_matched': rep['prompt_cache_key'] == self.server.subscription_headers['session_id']}
+                                   if self.server.subscription_headers and rep.get('prompt_cache_key') else {}),
                                 finish_reason=rep.get('status'),
                                 usage=rep.get('usage'),
                                 tool_calls=[it['name'] for it in rep.get('output', []) if it.get('type') == 'function_call'],
@@ -841,6 +844,9 @@ def create_server(case, control, model, credential, minimum_floors=1, image_hist
     server.mutex = threading.Lock()
     server.credential = credential
     server.provider = provider
+    # Keep affinity across tool calls and in-process recovery. Only the
+    # official subscription route gets this header, never a custom endpoint.
+    server.subscription_headers = subscription_session_headers() if provider == "chatgpt-subscription" else {}
     server.chat_output_tokens = output_tokens if is_custom_provider(provider) else None
     server.chat_output_parameter = output_parameter
     if server.chat_output_tokens:

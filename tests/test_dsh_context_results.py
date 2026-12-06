@@ -36,6 +36,67 @@ def test_subscribed_session_preserves_one_native_key_never_copies_unreviewed_opt
     assert 'prompt_cache_key' not in foreign.request(_raw(foreign, prompt_cache_key='no'))
 
 
+def test_subscription_affinity_is_local_to_relay_and_never_copied_from_host(tmp_path):
+    import threading
+    import time
+    import uuid
+    import httpx
+
+    class Credential:
+        async def get_access_token(self):
+            return 'offline-test-token'
+
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    run = tmp_path / 'private/dsh/work/bim'
+    run.mkdir(parents=True)
+    epoch = time.time()
+    (run / 'inputs.json').write_text(json.dumps({'started_epoch': epoch}))
+    (tmp_path / 'private/start.json').write_text(json.dumps({'epoch': epoch}))
+    for name, value in {'initial-messages': [{'role': 'user', 'content': 'fixture'}],
+                        'tools': [], 'limits': {'model_calls': 4, 'tool_calls': 4, 'wall_seconds': None}}.items():
+        (shared / (name + '.json')).write_text(json.dumps(value))
+
+    seen = []
+
+    def upstream(request):
+        seen.append(request.headers.get('session_id'))
+        idx = str(len(seen))
+        call = {'id': 'fc_' + idx, 'type': 'function_call', 'name': 'inputs',
+                'call_id': 'call_' + idx, 'arguments': '{}', 'namespace': 'runtime'}
+        reply = {'type': 'response.completed', 'response': {
+            'id': 'r_' + idx, 'output': [call], 'status': 'completed', 'prompt_cache_key': seen[-1]}}
+        return httpx.Response(200, content=relay.wire_frame(reply['type'], reply))
+
+    for n, provider in enumerate(('chatgpt-subscription', 'chatgpt-subscription', 'deepseek')):
+        server = relay.create_server(tmp_path, tmp_path / f'ctrl{n}', 'gpt-6.1-sol',
+                                     Credential(), provider=provider, output_tokens=1024)
+        server.auth = 'Bearer fixture'
+        server.transport.client.close()
+        server.transport.client = httpx.Client(transport=httpx.MockTransport(upstream))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            raw = _raw(server.state, prompt_cache_key='external-body')
+            with httpx.Client(trust_env=False) as client:
+                for _ in range(2):
+                    res = client.post(f'http://127.0.0.1:{server.server_port}/dsh/v1/responses',
+                                      headers={'Authorization': server.auth, 'session_id': 'external-header'}, json=raw)
+                    assert res.status_code == 200 and 'response.completed' in res.text
+                    raw['input'] = [{'type': 'function_call_output', 'call_id': 'call_' + str(len(seen)),
+                                     'output': 'ok'}]
+        finally:
+            server.shutdown()
+            server.server_close()
+            server.transport.client.close()
+        audit = (tmp_path / f'ctrl{n}' / 'relay.jsonl').read_text(encoding='utf-8')
+        if n < 2:
+            assert uuid.UUID(seen[-1]).version == 4 and seen[-1] == seen[-2]
+            assert seen[-1] not in audit
+            assert [row['cache_session_matched'] for row in map(json.loads, audit.splitlines())
+                    if row['event'] == 'response'] == [True, True]
+    assert seen[0] != seen[2] and seen[4:] == [None, None]
+
+
 def _items():
     items = [{'role': 'user', 'content': 'unchanged'}]
     for i in range(6):
