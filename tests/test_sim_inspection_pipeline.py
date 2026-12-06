@@ -53,6 +53,12 @@ def test_failed_inspection_repairs_only_bad_rule_and_rechecks_binding(tmp_path):
         draft = directory / "sim_inspection_draft.json"
         space = {"kind": "space", "all": True, "spatial": _grade(1, "Unobserved.", "未观察到。")}
         door = {"kind": "opening", "type": "door", "thickness": {"source": "inference", "value_mm": 24}}
+        wall = {"kind": "boundary", "type": "wall", "physical_only": True,
+                "thickness": {"source": "inference", "value_mm": 25}}
+        both = bim.call("record_sim_inspection", candidate=candidate, inspection_json={"rules": [space, door, wall]})
+        assert both.is_error and "door rules [1]" in both.data["error"]
+        assert "wall rules [2] allowed mm [180]" in both.data["error"]
+        assert not draft.exists()
         rejected = bim.call("record_sim_inspection", candidate=candidate, inspection_json={"rules": [space, door]})
         assert rejected.is_error
         error = rejected.data["error"]

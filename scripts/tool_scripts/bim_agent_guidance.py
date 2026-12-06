@@ -14,7 +14,7 @@ Examples are independent of case inputs. Reference reads never inspect run files
 """
 from __future__ import annotations
 
-from src.agent.geometry.thickness_options import DOOR_THICKNESS_MM
+from src.agent.geometry.thickness_options import DOOR_THICKNESS_MM, PRESETS_MM
 from src.agent.roles import ROOM_TYPES, room_types_reference
 
 _DRAWING_PRIORITIES = """What matters, in order: the actual physical spaces and the partitions between
@@ -594,7 +594,7 @@ Before finish_bim assess every saved zone, boundary and opening. Give a short re
 naming the spatial evidence, where it applies and the main estimate. Assign broad room-use types to zones.
 For physical surfaces record a short bilingual observation about the principal construction material and
 the total component thickness in mm, with a separate source for each: from material, inference, or from user.
-Use each group's selected thickness candidates for inferred values, or ordinary modules when none were selected.
+Use each group's selected thickness candidates for inferred values, or the default lists in get_bim_reference('sim_inspection') for empty groups.
 Choosing a value from a shortlist is inference. Use from user for a thickness explicitly assigned to that component.
 Both sides of a shared construction use the same total thickness. Glazing uses total unit thickness including
 cavities. Material and thickness are independent of spatial confidence. Use get_bim_reference('sim_inspection')
@@ -697,7 +697,9 @@ Apply those distinctions before grouping similar openings. Where information is 
 These observations do not influence the spatial grade. A selected thickness shortlist is a constraint on an inferred
 choice and is not an explicit user assertion about that element. Wall, horizontal floor/ceiling, roof
 and total glazing thickness use their respective inputs().thickness_candidates_mm groups. For inferred
-values choose an admitted candidate if selected, otherwise a common module. For a door, even a glazed
+values a nonempty group overrides its default. Empty or omitted groups require these default mm choices:
+""" + str(PRESETS_MM) + """.
+For a door, even a glazed
 entrance, infer the whole leaf thickness from """ + str(list(DOOR_THICKNESS_MM)) + """ mm. Window glazing
 uses the full unit thickness including cavities. Do not construct layers or change opening
 geometry. Both sides of a physical component share its total thickness.

@@ -507,6 +507,30 @@ def _save_rejected_inspection(run, packet, base):
     return digest
 
 
+def _thickness_repairs(toolkit, source, records, rule_ids):
+    """Group additional invalid final choices only after the physical gate rejected one."""
+    from src.agent.geometry.thickness_options import DOOR_THICKNESS_MM, PRESETS_MM, normalize_candidates
+    choices = {**PRESETS_MM, **normalize_candidates(toolkit.manifest.get("thickness_candidates_mm")),
+               "door": list(DOOR_THICKNESS_MM)}
+    conflicts = {}
+    def check(group, identity, kind):
+        field = records[group].get(identity, {}).get("thickness")
+        if (identity in rule_ids and isinstance(field, dict) and field.get("source") == "inference"
+                and field.get("value_mm") not in choices[kind]):
+            conflicts.setdefault(kind, set()).add(rule_ids[identity])
+
+    for family, kind, _, _ in physical_families(source, _inventory(source)["boundaries"]):
+        for bid in family:
+            check("boundaries", bid, kind)
+    for row in source["openings"]:
+        if row["kind"] in {"door", "window"}:
+            check("openings", row["id"], "glazing" if row["kind"] == "window" else "door")
+    if sum(map(len, conflicts.values())) <= 1:
+        return ""
+    return " Check these inferred thickness rules together: " + "; ".join(
+        f"{kind} rules {sorted(indices)[:24]} allowed mm {choices[kind]}" for kind, indices in conflicts.items())
+
+
 def record_inspection(toolkit, candidate, text):
     with handoff_writer(toolkit.run):
         source, path, source_sha = _source(toolkit, candidate)
@@ -515,6 +539,7 @@ def record_inspection(toolkit, candidate, text):
             packet = _inspection_retry(toolkit.run, packet, _retry_base(candidate, path, source_sha))
         prior = _load(source, path.parent, draft=True)
         thickness_rules = {}
+        records = None
         try:
             records = apply_rules(toolkit, source, prior, packet, thickness_rules=thickness_rules)
             assessment = snapshot(toolkit, source, records)
@@ -526,7 +551,8 @@ def record_inspection(toolkit, candidate, text):
             match = re.match(r"inferred thickness on (.+) must use a ", str(exc))
             index = thickness_rules.get(match.group(1)) if match else None
             where = f"inspection rule[{index}]: " if index is not None else ""
-            raise ValueError(f"{where}{exc}. Batch not applied. Retry record_sim_inspection on {candidate} "
+            additional = _thickness_repairs(toolkit, source, records, thickness_rules) if match and records else ""
+            raise ValueError(f"{where}{exc}.{additional} Batch not applied. Retry record_sim_inspection on {candidate} "
                              f'with inspection_json={{"retry_sha256":"{digest}",'
                              '"replace_rules":{"<zero-based index>":<complete rule or null to remove>}}. '
                              f"Original rules in tool_reports/inspection_batch_{digest}.json") from exc
