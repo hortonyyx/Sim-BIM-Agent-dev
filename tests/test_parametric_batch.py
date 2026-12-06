@@ -167,3 +167,22 @@ def test_excessive_input_or_expansion_does_not_offer_local_replay(operation):
     with pytest.raises(ValueError) as exc:
         expand([operation])
     assert not isinstance(exc.value, BatchExpansionError)
+
+
+def test_copy_conflicts_preview_all_target_names_without_mutating_or_predicting_past_reset():
+    from scripts.tool_scripts.bim_agent_batch import copy_collision_hints
+    from scripts.tool_scripts.bim_agent_parametric import _apply, _PatchError
+
+    value = {"templates": {key: {} for key in ("low", "high", "removed", "first/floor")}}
+    operations = [{"op": "copy", "path": "/templates/" + key, "from": "/templates/low",
+                   "reason": "same core", "source_refs": ["plan"]}
+                  for key in ("high", "first~1floor", "removed", "new", "new")]
+    operations.insert(2, {"op": "remove", "path": "/templates/removed"})
+    operations.extend([{"op": "replace", "path": "/templates", "value": {}}, operations[0]])
+    before = repr(value)
+    hints = copy_collision_hints(value, operations, 0)
+    assert [item["index"] for item in hints["copy_target_conflicts"]] == [0, 1, 5]
+    with pytest.raises(_PatchError) as exc:
+        _apply(value, operations)
+    assert exc.value.details["copy_target_conflicts"] == hints["copy_target_conflicts"]
+    assert repr(value) == before

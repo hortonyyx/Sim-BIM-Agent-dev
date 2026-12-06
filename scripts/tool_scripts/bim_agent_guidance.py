@@ -1666,6 +1666,8 @@ its differences in the same batch. Point the intended instances or repeats at th
 {"op":"copy","from":"/templates/typical","path":"/templates/upper",
  "reason":"Same core layout with a different window band","source_refs":["plan and measured facade"]}.
 Both copy pointers must address whole templates. The copy is independent and takes no value.
+A copy never overwrites an existing template. If you need to replace one completely,
+explicitly remove the old target immediately before copying and check inherited references.
 Check inherited evidence against the new storeys. Replace references that no longer apply.
 PREFERRED for related edits: share evidence in one batch inside the operations array.
 [{"op":"batch","at":"/templates/upper","reason":"Measured upper storey changes",
@@ -1687,7 +1689,9 @@ For every ordinary add/replace/remove/copy, include reason and nonempty source_r
  "reason":"Correct measured exterior extent","source_refs":["mesh_004 span"]}.
 If parsing fails, examine failed_batch.syntax and use the returned retry_arguments
 with syntax_edit:{offset,old,new} for one exact local correction. Verify a suggested
-edit before submitting. Never repeat a long batch to fix one delimiter.
+edit before submitting. For multiple redundant closing brackets inspect the returned
+syntax_edits list and submit that exact list only if every deletion is intended.
+Never repeat a long batch to fix one delimiter.
 If an unapplied patch fails before saving a draft, failed_batch gives its id/hash
 and original base arguments. Reuse them with operations_json as
 {"retry_failed_batch":{"id":"failed_patch_001","sha256":"RETURNED_HASH"},

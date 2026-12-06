@@ -145,3 +145,33 @@ def expand_batch_operations(operations):
         except ValueError as error:
             raise BatchExpansionError(error, index) from error
     return result
+
+
+def copy_collision_hints(value, operations, index):
+    """Preview name collisions only. Do not execute later edits or assume replacement."""
+    names = set(value["templates"])
+    conflicts = []
+    for i in range(index, len(operations)):
+        item = operations[i]
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            break
+        path = item["path"]
+        if path == "/templates":
+            break  # The rest of the namespace depends on a whole-collection edit.
+        if not re.fullmatch(r"/templates/[^/]+", path):
+            continue
+        key = path.split("/")[-1].replace("~1", "/").replace("~0", "~")
+        op = item.get("op")
+        if op == "copy" and key in names:
+            conflicts.append({"index": i, "path": path, "from": item.get("from")})
+            if len(conflicts) == 12:
+                break
+        if op == "remove":
+            names.discard(key)
+        elif op in ("add", "copy", "replace"):
+            names.add(key)
+    return {"copy_target_conflicts": conflicts, "suggestion":
+            "Copy creates a NEW template. Check the listed targets together. Use new names or edit "
+            "existing templates directly. Only if full replacement is intended, insert an explicit "
+            "remove before each conflicting copy in one retry. Check source and instance references. "
+            "Indices refer to expanded operations. This name preview does not validate later edits."}
