@@ -144,12 +144,44 @@ def test_selected_worker_models_are_dispatched_and_reused_across_restart(tmp_pat
     assert requests == {"first": "first-model", "second": "second-model", "selected": "second-model"}
 
 
+def test_scheduling_notice_only_for_opted_in_coordinator_and_current_run(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scripts.tool_scripts.bim_agent_feedback import _observer_notice
+
+    run = tmp_path / "private/dsh/work/bim"
+    path = tmp_path / "private/workers/worker_state.json"
+    path.parent.mkdir(parents=True)
+    toolkit = SimpleNamespace(run=run, readonly=False, manifest={"orchestrator": True, "started_epoch": 10})
+    seen = {}
+    record = {"started_epoch": 10, "tasks": [{"task_id": "roof", "status": "completed",
+                                            "question": "private", "result": "private"}]}
+    path.write_text(json.dumps(record))
+    monkeypatch.setenv("SIM_BIM_RUN", str(run))
+    monkeypatch.delenv("SIM_BIM_BACKGROUND_OBSERVERS", raising=False)
+    assert _observer_notice(toolkit, seen) is None
+    monkeypatch.setenv("SIM_BIM_BACKGROUND_OBSERVERS", "1")
+    toolkit.readonly = True
+    assert _observer_notice(toolkit, seen) is None
+    toolkit.readonly = False
+    toolkit.manifest["started_epoch"] = 9
+    assert _observer_notice(toolkit, seen) is None
+    toolkit.manifest["started_epoch"] = 10
+    path.write_text("{")
+    assert _observer_notice(toolkit, seen) is None
+    path.write_text(json.dumps({**record, "tasks": [{"task_id": "bad id", "status": "completed"}]}))
+    assert _observer_notice(toolkit, seen) is None
+    path.write_text(json.dumps(record))
+    notice = _observer_notice(toolkit, seen)
+    assert "roof=ready" in notice and "private" not in notice
+    assert _observer_notice(toolkit, seen) is None
+
+
 def test_background_observer_allows_independent_bim_work_and_joins_on_read(tmp_path):
     from src.agent.runtime_tools import frozen_bim_client
     from src.dsh_runtime.observer_closeout import observer_closeout
 
     inputs = Path(_case(tmp_path)["input_root"])
-    run, _, _ = runtime_entry.prepare_inputs(tmp_path / "parent", images=inputs / "sketches",
+    run, _, _ = runtime_entry.prepare_inputs(tmp_path / "private/dsh/work", images=inputs / "sketches",
         mesh=None, building_input=None, image_kind="drawings", scope="Read the drawings.",
         max_candidates=2, started_epoch=time.time(), seconds=120, orchestrator=True)
     answer = {"uncertain": [{"uncertainty_id": "scale", "statement": "Scale is unverified.",
@@ -190,24 +222,41 @@ asyncio.run(m.serve(m.parser().parse_args()))
                 submitted = await obs.call_tool("delegate_workers", {"tasks": [task]})
                 row = submitted["structuredContent"]["results"][0]
                 assert row["status"] == "in_flight"
-                join = row["result_reference"]["read"]
-                assert join == {"tool": "read_worker", "arguments": {"task_id": "scale", "wait": True}}
+                read = row["result_reference"]["read"]
+                assert read == {"tool": "read_worker", "arguments": {"task_id": "scale"}}
                 again = await obs.call_tool("delegate_workers", dispatch)
                 assert again["structuredContent"]["results"][0]["status"] == "in_flight"
                 conflict = await obs.call_tool("delegate_workers", {**dispatch, "tasks": [{**task, "question": "changed"}]})
                 assert conflict["structuredContent"]["results"][0]["status"] == "rejected"
                 wait_at_finish = asyncio.create_task(asyncio.to_thread(observer_closeout, tmp_path, time.time()+45))
-                async with frozen_bim_client(run) as parent:
+                parent = frozen_bim_client(run)
+                parent.env.update(SIM_BIM_RUN=str(run), SIM_BIM_BACKGROUND_OBSERVERS="1")
+                async with parent:
                     result = await parent.call_tool("inputs", {})
                     assert not result.get("isError")
-                state = (await obs.call_tool("worker_state", {}))["structuredContent"]
-                assert state["background_in_flight"] == ["scale"] and not wait_at_finish.done()
-                pending = await obs.call_tool("read_worker", {"task_id": "scale"})
-                assert pending["structuredContent"]["status"] == "in_flight"
+                    assert "scale=pending" in result["content"][-1]["text"]
+                    again = await parent.call_tool("inputs", {})
+                    assert "scale=pending" not in str(again)
+                    pending = await obs.call_tool(read["tool"], read["arguments"])
+                    assert pending["structuredContent"]["status"] == "in_flight"
+                    assert pending["structuredContent"]["waited_seconds"] == 0
+                    bad = await obs.call_tool("read_worker", {"task_id": "scale", "wait_seconds": 1})
+                    assert bad["isError"]
+                    join = {"task_id": "scale", "wait": True, "wait_seconds": 1}
+                    timeout = (await obs.call_tool("read_worker", join))["structuredContent"]
+                    assert timeout["status"] == "in_flight" and timeout["result"] is None
+                    assert .9 <= timeout["waited_seconds"] < 5
+                    assert timeout["progress"]["elapsed_seconds"] >= 1
+                    state = (await obs.call_tool("worker_state", {}))["structuredContent"]
+                    assert state["background_in_flight"] == ["scale"] and not wait_at_finish.done()
+                    gate.touch()
+                    result = await obs.call_tool("read_worker", {**join, "wait_seconds": 20})
+                    assert result["structuredContent"]["result"]["uncertain"] == answer["uncertain"]
+                    ready = await parent.call_tool("inputs", {})
+                    assert "scale=ready" in ready["content"][-1]["text"]
+                    assert answer["uncertain"][0]["statement"] not in str(ready)
             finally:
                 gate.touch()
-            result = await obs.call_tool(join["tool"], join["arguments"])
-            assert result["structuredContent"]["result"]["uncertain"] == answer["uncertain"]
             assert (await wait_at_finish)["tasks"] == {"scale": "completed"}
         async with McpToolClient(command=sys.executable, args=["-m", "src.agent.observer_mcp", *argv],
                                  cwd=runtime_entry.ROOT, run_directory=run) as restarted:

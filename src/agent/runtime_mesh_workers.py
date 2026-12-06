@@ -85,7 +85,14 @@ uncertainties separately, using the supplied answer_schema. For a drawing readin
 structured data such as dimensions, spaces, openings or located geometry, with its coordinate frame
 and claims from that image. The coordinator can then reuse the data. Cite actual tool-call IDs for
 computed mesh measurements. You can return uncertainty alone. You share the coordinator's budget.
-Do not modify the parent BIM or delegate further tasks."""
+Do not modify the parent BIM or delegate further tasks.
+Work on the specific decision the coordinator needs. Batch independent crops or measurements.
+Once supported, answer promptly with compact observations, the requested numbers, their evidence
+and any material uncertainty. Omit empty optional fields and avoid repeating a finding in prose,
+structured readings and interpretations. Do not expand a local question into a building audit."""
+
+DEFAULT_JOIN_SECONDS = 20
+MAX_JOIN_SECONDS = 120
 
 _BUDGET_SCHEMA = {"type": "object", "additionalProperties": False,
     "properties": {"model_calls": {"type": "integer", "minimum": 1,
@@ -167,13 +174,19 @@ def observer_tool_specs(dsh=False, *, background=False, routes=None):
             delegate["description"] = delegate["description"].replace(
                 " and wait for this batch.", " in the background by default.")
             delegate["description"] += (
-                " Inputs are frozen at submission. Delegate independent readings early, "
-                "e.g. have a worker read a typical plan while you measure the mesh and facade. Continue independent "
-                "work without polling. Join with read_worker(task_id, wait=true) when the evidence is needed, "
-                "before relying on it. Set wait=true here only if this batch blocks all further work.")
+                " Freeze inputs early. Ask focused questions whose answers can change a decision. "
+                "While a worker reads the plan, measure the mesh and facade; while it reviews a roof, "
+                "assess unaffected floors. BIM replies announce status changes. Do not poll or wait while "
+                "independent work remains. Read the result before using it. wait=true here blocks the whole batch.")
             delegate["inputSchema"]["properties"]["wait"] = {"type": "boolean", "default": False}
-            read["description"] += " On an in-flight task, wait=true joins it; otherwise return its status immediately."
+            read["description"] += (
+                " Returns immediately by default. If in_flight, continue independent work; BIM replies announce "
+                "ready tasks. Only when all remaining work depends on this result use wait=true for a bounded join. "
+                "Timeout leaves the worker running. Do not loop on status reads.")
             read["inputSchema"]["properties"]["wait"] = {"type": "boolean", "default": False}
+            read["inputSchema"]["properties"]["wait_seconds"] = {
+                "type": "integer", "minimum": 1, "maximum": MAX_JOIN_SECONDS,
+                "description": f"Only with wait=true. Wait up to this many seconds (default {DEFAULT_JOIN_SECONDS})."}
     return [delegate, read, state]
 
 
@@ -207,7 +220,8 @@ def _project_worker_outcome(value, read_tool="read_mesh_worker"):
         "canonical_result_sha256": _canonical_digest(result) if isinstance(result, dict) else None,
         "read": {"tool": read_tool, "arguments": {"task_id": value.get("task_id")}}}
     if value.get("status") == "in_flight" and read_tool == "read_worker":
-        value["result_reference"]["read"]["arguments"]["wait"] = True
+        value["result_reference"]["next"] = (
+            "Continue independent work. Read when ready; use wait=true only if blocked. Do not poll.")
     if isinstance(result, dict):
         value["result_reference"]["basis"] = {key: result[key] for key in (
             "packet_sha256", "run_id", "input_manifest_sha256", "mesh_sha256", "source_snapshot",

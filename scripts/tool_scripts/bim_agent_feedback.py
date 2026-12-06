@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 from pathlib import Path
 from typing import Annotated
@@ -256,10 +257,44 @@ def mcp_json_result(result):
     return _json_content(result)
 
 
+def _observer_notice(toolkit, seen):
+    """Attach only new scheduling hints to live parent replies. Never replay worker evidence here."""
+    if (os.environ.get("SIM_BIM_BACKGROUND_OBSERVERS") != "1" or toolkit.readonly
+            or not toolkit.manifest.get("orchestrator") or os.environ.get("SIM_BIM_RUN") != str(toolkit.run)
+            or toolkit.run.parts[-4:] != ("private", "dsh", "work", "bim")):
+        return None
+    path = toolkit.run.parents[2] / "workers" / "worker_state.json"
+    try:
+        if path.resolve() != path:
+            return None
+        snapshot = json.loads(path.read_bytes())
+        if snapshot["started_epoch"] != toolkit.manifest["started_epoch"]:
+            return None
+        changes = {}
+        for row in snapshot["tasks"]:
+            key, status = row["task_id"], row["status"]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", key):
+                return None
+            label = {"completed": "ready", "in_flight": "pending"}.get(status, "stopped")
+            if seen.get(key) != label:
+                changes[key] = label
+    except (OSError, RuntimeError, KeyError, ValueError, TypeError):
+        # The independent MCP may still be starting. A missing hint must not invalidate a BIM result.
+        return None
+    if not changes:
+        return None
+    seen.update(changes)
+    notices = [f"{key}={label}" for key, label in changes.items()]
+    if len(notices) > 8:
+        notices = notices[:8] + ["more in worker_state"]
+    return "Observers: " + ", ".join(notices) + ". Read ready evidence via read_worker. Do not poll pending tasks."
+
+
 class FeedbackMCP(FastMCP):
     """One response boundary shared by successful, image and failed tools."""
     def __init__(self, toolkit, *args, **kwargs):
         self.toolkit = toolkit
+        self.observer_status = {}
         super().__init__(*args, **kwargs)
 
     async def list_tools(self):
@@ -307,6 +342,9 @@ class FeedbackMCP(FastMCP):
             result = CallToolResult(isError=True, content=[TextContent(type="text",
                 text=json.dumps(failure, ensure_ascii=False))], structuredContent=failure)
         notes.append(time_status(self.toolkit)["line"])
+        notice = _observer_notice(self.toolkit, self.observer_status)
+        if notice:
+            notes.append(notice)
         if notes:
             extra = [TextContent(type="text", text="\n".join(notes))]
             if isinstance(result, CallToolResult):

@@ -203,6 +203,7 @@ def execute_host(case, session, config, url, nonce, attempt, resume):
             worker_args += ['--seconds', str(config['limits']['wall_seconds'])]
         if worker.get('background'):
             worker_args.append('--background')
+            env['SIM_BIM_BACKGROUND_OBSERVERS'] = '1'
     patch.write_text(make_patch(url, config['model'], images, worker_args=worker_args,
                                 context_window=config.get('context_window', 1050000),
                                 **({'display_name': 'Custom model API', 'max_tokens': config['output_tokens']}
