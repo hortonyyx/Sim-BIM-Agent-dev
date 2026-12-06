@@ -12,10 +12,33 @@ import re
 _MAX_OPERATIONS = 1000
 _MAX_INPUT_BYTES = 1024 * 1024
 _MAX_OUTPUT_BYTES = 4 * _MAX_INPUT_BYTES
+_INDEX = r"(?:0|[1-9][0-9]*)"
+# Keep counted removal and append on known variable-length collections. In
+# particular, footprint can be an object, and endpoints/rect/z have fixed arity.
 _ARRAY = re.compile(
     r"/(?:instances|repeats|continuous_spaces|separated_spaces|connections|core_connections|"
-    r"assumptions|unresolved|templates/[^/]+/(?:spaces|doors|window_rows|opening_rows))"
+    r"assumptions|unresolved|enclosure_declaration/(?:spaces|boundaries)|"
+    rf"instances/{_INDEX}/spanning_space_ids|repeats/{_INDEX}/(?:spanning_space_ids|exclude_ids)|"
+    rf"(?:continuous_spaces|core_connections)/{_INDEX}/(?:instance_ids|repeat_ids)|"
+    rf"templates/[^/]+/(?:spaces(?:/{_INDEX}/holes)?|doors|(?:window_rows|opening_rows)(?:/{_INDEX}/spans)?))"
 )
+
+
+class BatchExpansionError(ValueError):
+    """Identify a malformed row in the compact input before any expansion is applied."""
+
+    def __init__(self, error, operation_index, change_index=None):
+        at = f"operations[{operation_index}]"
+        if change_index is not None:
+            at += f": changes[{change_index}]"
+        super().__init__(f"{at}: {error}")
+        self.operation_index, self.change_index = operation_index, change_index
+        self.details = {"kind": "parametric_batch_expansion", "operation_index": operation_index,
+                        "change_index": change_index, "index_base": 0, "applied": False}
+
+
+class _LimitError(ValueError):
+    """An over-limit batch must be split, never saved for local replay."""
 
 
 def _size(value):
@@ -39,8 +62,11 @@ def _changes(row, prefix):
         interval = args[1]
         if (not isinstance(interval, list) or len(interval) != 2
                 or any(type(n) is not int for n in interval)
-                or not 0 <= interval[0] <= interval[1] or interval[1] - interval[0] >= _MAX_OPERATIONS
-                or path.split("/").count("{i}") != 1 or path.count("{i}") != 1):
+                or not 0 <= interval[0] <= interval[1]):
+            raise ValueError("use one {i} path segment and inclusive nonnegative [first,last] indices")
+        if interval[1] - interval[0] >= _MAX_OPERATIONS:
+            raise _LimitError("range exceeds 1000 operations")
+        if path.split("/").count("{i}") != 1 or path.count("{i}") != 1:
             raise ValueError("use one {i} path segment and inclusive nonnegative [first,last] indices")
         for index in range(interval[0], interval[1] + 1):
             yield {"op": op, "path": path.replace("{i}", str(index)), "value": args[0]}
@@ -54,8 +80,10 @@ def _changes(row, prefix):
     elif op == "remove" and len(args) <= 1:
         if args:
             parent, _, key = path.rpartition("/")
-            if (not _ARRAY.fullmatch(parent) or not re.fullmatch(r"0|[1-9][0-9]*", key)
-                    or type(args[0]) is not int or not 1 <= args[0] <= _MAX_OPERATIONS):
+            if type(args[0]) is int and args[0] > _MAX_OPERATIONS:
+                raise _LimitError("counted remove exceeds 1000 operations")
+            if (not _ARRAY.fullmatch(parent) or not re.fullmatch(_INDEX, key)
+                    or type(args[0]) is not int or args[0] < 1):
                 raise ValueError("counted remove needs an array index and a positive count up to 1000")
         for _ in range(args[0] if args else 1):
             yield {"op": op, "path": path}
@@ -68,7 +96,7 @@ def _changes(row, prefix):
         raise ValueError("expected add/replace with value, remove [count], copy with absolute source, or append with list")
 
 
-def _batch(group):
+def _batch(group, operation_index):
     if set(group) - {"op", "at", "changes", "reason", "source_refs"}:
         raise ValueError("unexpected batch member")
     prefix = _path(group.get("at", ""))
@@ -76,14 +104,18 @@ def _batch(group):
     if (not isinstance(reason, str) or not reason.strip() or not isinstance(refs, list) or not refs
             or any(not isinstance(ref, str) or not ref.strip() for ref in refs)):
         raise ValueError("batch needs a nonblank reason and nonempty source_refs")
-    if not isinstance(changes, list) or not 1 <= len(changes) <= _MAX_OPERATIONS:
+    if isinstance(changes, list) and len(changes) > _MAX_OPERATIONS:
+        raise _LimitError("batch exceeds 1000 changes")
+    if not isinstance(changes, list) or not changes:
         raise ValueError("batch needs 1 to 1000 changes")
     for index, row in enumerate(changes):
         try:
             for change in _changes(row, prefix):
                 yield {**change, "reason": reason, "source_refs": refs}
+        except _LimitError as error:
+            raise _LimitError(f"changes[{index}]: {error}") from error
         except ValueError as error:
-            raise ValueError(f"changes[{index}]: {error}") from error
+            raise BatchExpansionError(error, operation_index, index) from error
 
 
 def expand_batch_operations(operations):
@@ -99,13 +131,17 @@ def expand_batch_operations(operations):
     size = 2
     for index, item in enumerate(operations):
         try:
-            for operation in (_batch(item) if grouped(item) else (item,)):
+            for operation in (_batch(item, index) if grouped(item) else (item,)):
                 if len(result) >= _MAX_OPERATIONS:
-                    raise ValueError("expanded batch exceeds 1000 operations")
+                    raise _LimitError("expanded batch exceeds 1000 operations")
                 size += _size(operation) + (2 if result else 0)
                 if size > _MAX_OUTPUT_BYTES:
-                    raise ValueError("expanded batch exceeds 4 MiB")
+                    raise _LimitError("expanded batch exceeds 4 MiB")
                 result.append(operation)
-        except ValueError as error:
+        except _LimitError as error:
             raise ValueError(f"operations[{index}]: {error}") from error
+        except BatchExpansionError:
+            raise
+        except ValueError as error:
+            raise BatchExpansionError(error, index) from error
     return result

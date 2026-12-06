@@ -5,7 +5,7 @@ import json
 import pytest
 
 from scripts.tool_scripts import bim_agent_parametric as patch
-from scripts.tool_scripts.bim_agent_batch import expand_batch_operations as expand
+from scripts.tool_scripts.bim_agent_batch import BatchExpansionError, expand_batch_operations as expand
 from tests.test_bim_agent_tools import _ParametricFunctionToolkit, _parametric_function_plan
 
 
@@ -108,3 +108,62 @@ def test_bounded_expansion_and_existing_patch_restrictions():
         patch._apply({}, expand([group(["add", "/other", 1])]))
     with pytest.raises(ValueError, match="copy requires"):
         patch._apply({}, expand([group(["copy", "/instances/0", "/templates/A"])]))
+
+
+@pytest.mark.parametrize("collection", ["window_rows", "opening_rows"])
+def test_compact_spans_match_explicit_window_and_opening_changes(collection):
+    # Same nested variable-length arrays as the Telford facade templates.
+    plan = {"templates": {"typical": {collection: [
+        {"spans": [[1.2, 2.9], [4.1, 5.8], [7, 8.7]]}]}}}
+    path = f"/{collection}/0/spans"
+    compact = [group(["remove", path + "/1", 2], ["append", path, [[4, 6], [7, 9]]],
+                     at="/templates/typical")]
+    full = "/templates/typical" + path
+    explicit = [{"op": "remove", "path": full + "/1", **EVIDENCE} for _ in range(2)]
+    explicit += [{"op": "add", "path": full + "/-", "value": span, **EVIDENCE}
+                 for span in [[4, 6], [7, 9]]]
+    assert expand(compact) == explicit
+    updated = patch._apply(plan, expand(compact))
+    assert updated["templates"]["typical"][collection][0]["spans"] == [[1.2, 2.9], [4, 6], [7, 9]]
+
+
+@pytest.mark.parametrize("target", [
+    "/templates/A~11/spaces/8/holes", "/instances/1/spanning_space_ids",
+    "/repeats/11/exclude_ids", "/repeats/0/spanning_space_ids", "/core_connections/0/instance_ids",
+    "/continuous_spaces/9/repeat_ids", "/enclosure_declaration/boundaries", "/enclosure_declaration/spaces",
+])
+def test_variable_length_arrays_accept_count_and_append(target):
+    assert expand([group(["remove", target + "/3", 1], ["append", target, ["v"]])]) == [
+        {"op": "remove", "path": target + "/3", **EVIDENCE},
+        {"op": "add", "path": target + "/-", "value": "v", **EVIDENCE}]
+
+
+@pytest.mark.parametrize("target", [
+    "/templates/T/window_rows/00/spans", "/templates/T/opening_rows/-/spans",
+    "/templates/T/window_rows/0/z", "/templates/T/spaces/3/rect", "/templates/T/footprint",
+    "/templates/T/window_rows/0/spans/0", "/templates/T/spaces/0/holes/0", "/instances/0/exclude_ids",
+])
+def test_nested_path_rejection_identifies_unexpanded_change(target):
+    operations = [group(["remove", "/instances/0", 21]),
+                  group(["remove", "/connections/0", 10], ["append", target, [1]])]
+    with pytest.raises(BatchExpansionError) as exc:
+        expand(operations)
+    assert (exc.value.operation_index, exc.value.change_index) == (1, 1)
+    assert exc.value.details == {"kind": "parametric_batch_expansion", "operation_index": 1,
+                                 "change_index": 1, "index_base": 0, "applied": False}
+    with pytest.raises(BatchExpansionError) as exc:
+        expand([operations[0], {**operations[1], "reason": ""}])
+    assert (exc.value.operation_index, exc.value.change_index) == (1, None)
+
+
+@pytest.mark.parametrize("operation", [
+    group(["remove", "/instances/0", 1001]), group(["replace", "/instances/{i}/z", 4, [100, 1100]]),
+    group(["remove", "/instances/0", 1000], ["remove", "/instances/0"]),
+    group(*[["remove", "/instances/0"]] * 1001), group(["append", "/instances", ["x"] * 1001]),
+    group(["add", "/assumptions/-", "z" * 1048576]),
+    group(["replace", "/instances/{i}/id", "z" * 4600, [0, 999]]),
+])
+def test_excessive_input_or_expansion_does_not_offer_local_replay(operation):
+    with pytest.raises(ValueError) as exc:
+        expand([operation])
+    assert not isinstance(exc.value, BatchExpansionError)
