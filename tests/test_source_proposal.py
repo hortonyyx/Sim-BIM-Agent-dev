@@ -189,3 +189,21 @@ def test_export_retains_complete_local_edit_audit_and_rehashes_source(tmp_path):
     assert source["source_model_sha256"] == _digest({
         key: value for key, value in source.items() if key != "source_model_sha256"
     })
+
+
+def test_invalid_roles_show_all_locations_without_altering_the_proposal():
+    value = _proposal()
+    cells = value["geometry"]["floors"][0]["cells"]
+    cells[0]["role"] = "roof"
+    cells[1]["role"] = "elevator"
+    value["geometry"]["floors"].append(copy.deepcopy(value["geometry"]["floors"][0]))
+    pristine = copy.deepcopy(value)
+    source, report = compile_source_proposal(value)
+    assert source is None and report["status"] == "error" and not report["source_geometry_ready"]
+    message = report["error"]
+    assert message.count("room role 'roof'") == message.count("room role 'elevator'") == 1
+    assert "get_bim_reference('room_types')" in message
+    for floor in range(2):
+        for cell in range(2):
+            assert f"/geometry/floors/{floor}/cells/{cell}/role" in message
+    assert value == pristine

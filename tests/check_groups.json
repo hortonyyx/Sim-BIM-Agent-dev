@@ -1073,6 +1073,54 @@
     "tests/test_parametric_patch_retry.py": {
       "group": "targeted",
       "reason": "Failed atomic patch batches preserve intent and allow explicit bounded edits with replay and crash protection"
+    },
+    "tests/test_dsh_context_results.py": {
+      "group": "targeted",
+      "reason": "Exact tool history recovery, bounded context and session-scoped cache keys"
+    },
+    "tests/test_dsh_stream_reuse.py": {
+      "group": "targeted",
+      "reason": "Bounded post-completion SSE cleanup and local HTTP connection pooling"
+    },
+    "tests/test_parametric_template_copy.py": {
+      "group": "targeted",
+      "reason": "Isolated template copying, incremental edits and failed draft recovery"
+    },
+    "tests/test_mesh_rejection_receipts.py": {
+      "group": "targeted",
+      "reason": "Compact geometric rejection details, source locations and replay pointers"
+    },
+    "tests/test_building_view.py": {
+      "group": "targeted",
+      "reason": "Interactive model previews and per-run revision selection"
+    },
+    "tests/test_parcel_catalog.py": {
+      "group": "targeted",
+      "reason": "Local parcel visibility and editable lineage selections"
+    },
+    "tests/test_parcel_export.py": {
+      "group": "targeted",
+      "reason": "Offline district maps and static model export"
+    },
+    "tests/test_parcel_geometry.py": {
+      "group": "targeted",
+      "reason": "District model geometry, styles and georeferencing"
+    },
+    "tests/test_parcel_history.py": {
+      "group": "targeted",
+      "reason": "Archived run registration and selective visibility"
+    },
+    "tests/test_parcel_legacy_geometry.py": {
+      "group": "targeted",
+      "reason": "Legacy model placement and archive integrity"
+    },
+    "tests/test_parcel_workbench.py": {
+      "group": "targeted",
+      "reason": "Local-only district routes and workspace isolation"
+    },
+    "tests/test_trace_detail.py": {
+      "group": "targeted",
+      "reason": "Recorded tool receipts, input materials and trace privacy"
     }
   }
 }

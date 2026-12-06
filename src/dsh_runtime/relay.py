@@ -21,7 +21,7 @@ from src.agent_runtime.responses import build_responses_body, ENDPOINT, TOOL_NAM
 from src.agent_runtime.openai_subscription import SubscriptionCredentials
 from src.agent_runtime.providers import is_custom_provider
 from .handoff import attest_response_input
-from .transport import PooledTransport, classify_failure, public_error, response_ids
+from .transport import PooledTransport, classify_failure, finish_stream, public_error, response_ids
 MODEL = 'gpt-6.1-sol'
 PREFIX = 'mcp__sim_bim__'
 IO_TIMEOUT = 1500.0
@@ -642,7 +642,8 @@ class Handler(BaseHTTPRequestHandler):
                         save(WIRE / f'{turn:02}-chat-reply.json', reply)
                         events = chat_events(reply, MODEL, turn, self.server.chat_extensions)
                     else:
-                        events = provider_events(r.iter_lines())
+                        lines = r.iter_lines()
+                        events = provider_events(lines)
                     for name, data in events:
                         remaining(deadline)
                         if data == '[DONE]':
@@ -742,6 +743,9 @@ class Handler(BaseHTTPRequestHandler):
                             # immediately. Do not roll it back into pending because
                             # an already-complete upstream stream closes badly.
                             accepted_terminal = True
+                            if not self.server.chat_output_tokens:
+                                outcome = finish_stream(lines)
+                                audit('completed_stream_tail', turn=turn, outcome=outcome)
                             return
                 if not (WIRE / f'{turn:02}-reply.json').exists():
                     if stream_error is not None:

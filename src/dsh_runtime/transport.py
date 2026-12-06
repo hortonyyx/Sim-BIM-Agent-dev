@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import hashlib
 import re
+import threading
 import time
 import httpx
 
@@ -67,6 +68,38 @@ def public_error(exc):
         causes.append(node)
         exc = exc.__cause__ or exc.__context__
     return causes
+
+def finish_stream(lines, *, timeout=0.3):
+    """Best effort only, after the completed response has been committed.
+
+    httpx needs to see the end of the HTTP body to reuse a connection. Never
+    dispatch trailing SSE frames. A stalled or broken tail must not consume
+    the next turn's timeout or make an accepted tool call replayable.
+    """
+    result = []
+    cancelled = threading.Event()
+
+    def drain():
+        size = 0
+        try:
+            for count, line in enumerate(lines, 1):
+                size += len(line)
+                if cancelled.is_set() or count >= 16 or size > 16384:
+                    result.append('limit')
+                    return
+            result.append('eof')
+        except Exception:
+            result.append('disconnected')
+
+    reader = threading.Thread(target=drain, name='dsh-finish-stream', daemon=True)
+    reader.start()
+    reader.join(timeout)
+    if reader.is_alive():
+        cancelled.set()
+        # The owning transport always closes the unfinished response on exit.
+        return 'timeout'
+    return result[0]
+
 
 class PooledTransport:
     """No retry after request headers/body begin, server HTTP status, or SSE reception."""

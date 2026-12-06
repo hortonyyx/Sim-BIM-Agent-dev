@@ -75,6 +75,19 @@ def test_text_checkpoint_exact_paged_read_and_integrity(tmp_path):
         hist.restore_full(projected)
 
 
+def test_old_errors_keep_classification_and_are_recoverable_while_current_errors_stay_full(tmp_path):
+    hist = ImageHistory(tmp_path, compact_results=True)
+    original = {'input': _items()}
+    for item in original['input']:
+        if item.get('type') == 'function_call_output':
+            item['output'] = 'Error: constraint at ' + item['call_id'] + ' x' * 34000
+    sent, _ = hist.project(original)
+    ref = json.loads(sent['input'][2]['output'])['archived_tool_text']
+    assert ref['error_receipt'] and ref['start'].startswith('Error: constraint at 0')
+    assert sent['input'][-4:] == original['input'][-4:]
+    assert hist.restore_full(sent) == original
+
+
 def test_projected_pending_resume_has_identical_key_tools_and_text(tmp_path, monkeypatch):
     monkeypatch.setattr(relay, 'CONTROL', tmp_path)
     monkeypatch.setattr(relay, 'audit', lambda *a, **k: None)

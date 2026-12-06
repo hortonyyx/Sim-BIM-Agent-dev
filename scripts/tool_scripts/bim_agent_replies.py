@@ -210,6 +210,69 @@ def profile_summary(result):
     return reply
 
 
+def _repair_examples(rows, budget):
+    """Show different failure types before repeated instances of the same problem."""
+    examples = {}
+    for index, row in enumerate(rows):
+        kind = row.get('type') or row.get('code') or 'unknown'
+        field = row.get('pointer', '').rsplit('/', 1)[-1]
+        examples.setdefault((kind, field), (index, row))
+    shown = []
+    ordered = sorted(examples, key=lambda key: key[1] not in ('role', 'kind', 'state'))
+    for key in ordered:
+        index, row = examples[key]
+        if len(shown) >= 6:
+            break
+        if _reply_bytes(row) > 1800:
+            # Keep a large issue locatable even when its object or pointer list spans many floors.
+            excerpt = {'report_index': index, 'partial': True}
+            for key in ('type', 'code', 'pointer', 'space_id', 'floor_id', 'path', 'minimum_width_location',
+                        'width_m', 'tolerance_m', 'endpoints_m', 'message', 'fix', 'allowed_values',
+                        'objects', 'lines', 'related_pointers'):
+                if key in row:
+                    value = row[key][:2] if key in ('objects', 'lines', 'related_pointers') else row[key]
+                    if _reply_bytes({**excerpt, key: value}) <= 1800:
+                        excerpt[key] = value
+            row = excerpt
+        if _reply_bytes([*shown, row]) <= budget:
+            shown.append(row)
+    return shown
+
+
+def _repair_feedback(reply):
+    # Keep the unmodified arrays in the hash-bound report. Model-visible errors
+    # must fit alongside the draft handle, even if the generic report view pages.
+    details = reply.get('error_details') or {}
+    reg = reply.get('regularization') or {}
+    rows = reg.get('rejections') if isinstance(reg, dict) else None
+    if reply.get('error_stage') == 'source_hard_constraints' and rows:
+        examples = _repair_examples(rows, 4200)
+        counts = defaultdict(int)
+        for row in rows:
+            counts[row.get('type', 'unknown')] += 1
+        details['source_constraints'] = {
+            'rejected_count': len(rows), 'counts_by_type': dict(counts),
+            'rejections': examples, 'omitted_count': len(rows) - len(examples),
+            'full_rejections_pointer': '/regularization/rejections'}
+        reply['regularization'] = pick(reg, ('status', 'rule_version', 'rejected_count', 'report_file',
+                                             'report_sha256', 'read'))
+    fields = details.get('field_diagnostics')
+    if fields and _reply_bytes(fields) > 5000:
+        details['field_diagnostics'] = _repair_examples(fields, 5000)
+        details['field_diagnostic_count'] = len(fields)
+        details['full_field_diagnostics_pointer'] = '/error_details/field_diagnostics'
+    if (fields or 'source_constraints' in details) and _reply_bytes(details) > 16000:
+        # A verbose sibling (e.g. an audit history) must not crowd out the actual fields.
+        bounded = {'full_details_pointer': '/error_details'}
+        for key in ('field_diagnostics', 'field_diagnostic_count', 'full_field_diagnostics_pointer',
+                    'alignment_spaces', 'source_constraints', 'host_diagnostics', 'reciprocal_openings', *details):
+            if key in details and _reply_bytes({**bounded, key: details[key]}) <= 16000:
+                bounded[key] = details[key]
+        details = bounded
+    if details:
+        reply['error_details'] = details
+
+
 def summarize_reply(result):
     """Pure presentation: errors, findings, IDs, heights and geometry stay explicit."""
     reply = copy.deepcopy(result)
@@ -229,6 +292,7 @@ def summarize_reply(result):
         if len(shown) < reciprocal['pair_count']:
             reciprocal.update(pairs=shown, omitted_pair_count=reciprocal['pair_count'] - len(shown),
                 full_pairs_pointer='/error_details/reciprocal_openings/pairs')
+    _repair_feedback(reply)
     mesh_feedback = reply.get('mesh_feedback')
     if isinstance(mesh_feedback, dict):
         # Images have already been attached. Keep all selected overlay IDs and
@@ -381,7 +445,7 @@ def compact_reply(run: Path, tool: str, result: dict, *, full_result: dict | Non
         # Domain diagnostics and save facts are already bounded projections. A
         # large inventory must not hide the location/host needed for a repair or
         # the scope of a just-saved change behind another report-reading call.
-        for key in ('revision_inspection', 'error_details', 'edit_route', 'save_facts', 'mesh_feedback'):
+        for key in ('error_details', 'revision_inspection', 'edit_route', 'save_facts', 'mesh_feedback'):
             if key in reply and _reply_bytes({**bounded, key: reply[key]}) <= 18000:
                 bounded[key] = reply[key]
         bounded['report_view'] = bounded_json_view(document,

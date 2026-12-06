@@ -472,7 +472,7 @@ def test_preflight_does_not_reject_legacy_admitted_zero_call_result(tmp_path, lo
         # Reproduce a pre-preflight admission using the ordinary Runtime and
         # its immutable outcome, including the historical zero-call stop.
         with monkeypatch.context() as legacy:
-            legacy.setattr(wrapper, "_new_task_budget_rejection", lambda task: None)
+            legacy.setattr(wrapper, "_new_task_budget_rejection", lambda task, worker=None: None)
             saved = _result(asyncio.run(wrapper.call_tool("delegate_mesh_workers", {"tasks": [task]})))
         assert saved["status"] == "child_token_budget_exhausted" and saved["result"] is None
         assert saved["runtime"]["model_calls"] == 0

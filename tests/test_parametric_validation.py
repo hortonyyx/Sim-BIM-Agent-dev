@@ -134,7 +134,57 @@ def test_role_evidence_uses_formal_normalization_and_does_not_require_absent_evi
     space['role'] = 'invented_floor_use'
     assert parametric_field_diagnostics(value)[0]['pointer'] == '/templates/main/spaces/0/role'
     del space['role_evidence']
+    assert parametric_field_diagnostics(value)[0]['pointer'] == '/templates/main/spaces/0/role'
+    space['role'] = 'Meeting Room'  # existing catalog alias, no evidence required
     assert parametric_field_diagnostics(value) == []
+
+
+def test_rejected_uses_and_passage_default_collect_once_per_used_template_location():
+    value = plan()
+    space = value['templates']['main']['spaces'][0]
+    del space['role_evidence']
+    space['role'] = 'roof'
+    second = copy.deepcopy(value['templates']['main'])
+    value['templates']['a/~'] = second
+    value['instances'].append({'id': 'F2', 'template': 'a/~', 'z': 3, 'height': 3})
+    second['spaces'] = [dict(space, id=f"lift{i}", role="elevator") for i in range(3)]
+    second['doors'] = [{'kind': 'open', 'source_refs': ['passage']}]
+    value['templates']['unused'] = copy.deepcopy(second)
+    pristine = copy.deepcopy(value)
+    rows = parametric_field_diagnostics(value)
+    assert len(rows) == 3
+    roof, lifts, door = rows
+    assert roof['code'] == lifts['code'] == 'invalid_role'
+    assert "'roof'" in roof['message'] and 'get_bim_reference' in roof['message']
+    assert roof['pointer'] == '/templates/main/spaces/0/role'
+    assert "'elevator'" in lifts['message']
+    assert [lifts['pointer'], *lifts['related_pointers']] == [
+        f"/templates/a~1~0/spaces/{i}/role" for i in range(3)]
+    assert door['pointer'] == '/templates/a~1~0/doors/0/state' and door['allowed_values'] == ['open']
+    assert value == pristine
+
+
+@pytest.mark.parametrize("state", ["closed", "unknown"])
+def test_unfilled_passage_state_feedback_respects_each_declaration_default(state):
+    value = plan()
+    section = value["templates"]["main"]
+    section["opening_rows"][0]["kind"] = "open"
+    section["doors"] = [{"kind": "open", "state": None, "source_refs": ["drawn"]}]
+    value["connections"] = [{"kind": "open", "source_refs": ["drawn"]}]
+    assert not parametric_field_diagnostics(value)
+    for row in (section["opening_rows"][0], section["doors"][0], value["connections"][0]):
+        row["state"] = state
+    assert {row["pointer"] for row in parametric_field_diagnostics(value)} == {
+        "/templates/main/opening_rows/0/state", "/templates/main/doors/0/state", "/connections/0/state"}
+
+
+def test_parametric_reference_lists_actual_catalog_examples_and_passage_state():
+    from scripts.tool_scripts.bim_agent_guidance import REFERENCES
+    from src.agent.roles import ROOM_TYPES
+    guide = REFERENCES["parametric"]
+    for code in ("shaft", "stairwell", "electrical/mechanical"):
+        assert f"{code} ({ROOM_TYPES[code]['label_zh']})" in guide
+    assert 'kind="open" and state="open"' in guide
 
 
 def test_invalid_evidence_basis_and_inferred_assumption_reuse_formal_validation():

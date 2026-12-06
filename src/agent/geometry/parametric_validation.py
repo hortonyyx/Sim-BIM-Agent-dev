@@ -120,7 +120,7 @@ def _source_ref_diagnostics(row, path, *, model=None, validate_value=True):
 
 
 def parametric_field_diagnostics(plan) -> list[dict]:
-    """Collect independent opening, source-ref and role-evidence field errors.
+    """Collect independent opening, source-ref, role and role-evidence field errors.
 
     An empty list is not a validity or fidelity verdict. This function can run
     before geometry regularization, including when primitive expansion or ring
@@ -129,11 +129,20 @@ def parametric_field_diagnostics(plan) -> list[dict]:
     if not isinstance(plan, dict) or plan.get('schema_version', '2') not in ('2', 'source_polygon_v1'):
         return []
     diagnostics = []
+    invalid_roles = {}
     opening_model = SourceWallOpening if plan.get('schema_version') == 'source_polygon_v1' else WallOpening
 
     def opening_fields(row, path, *, required_kind=False, model=opening_model):
         if not isinstance(row, dict):
             return
+        # A compact door record defaults an omitted state to "unknown". Opening
+        # rows and explicit global connections instead leave unfilled passages open.
+        state = row.get('state', 'unknown' if path[-2] == 'doors' else 'open')
+        if (row.get('kind') == 'open' and state in ('closed', 'unknown')
+                and not (path[-2] == 'opening_rows' and row.get('spans') == [])):
+            diagnostics.append(dict(code='invalid_field', pointer=_pointer((*path, 'state')),
+                message='An unfilled opening cannot be closed or unknown. Set state to open.',
+                allowed_values=['open']))
         for name in ('kind', 'state'):
             if name not in row:
                 if name == 'kind' and required_kind:
@@ -163,11 +172,28 @@ def parametric_field_diagnostics(plan) -> list[dict]:
         base = ('templates', name)
         for index, space in _rows(template, 'spaces'):
             diagnostics.extend(_source_ref_diagnostics(space, (*base, 'spaces', index)))
-            if not isinstance(space, dict) or 'role_evidence' not in space:
+            if not isinstance(space, dict):
+                continue
+            # Role and its optional evidence are independent declarations. Reuse
+            # the source validator and group repeated uses by the rejected label.
+            role_path = _pointer((*base, 'spaces', index, 'role'))
+            valid_role = 'role' in space
+            if valid_role:
+                try:
+                    require_role(space['role'])
+                except ValueError as error:
+                    valid_role = False
+                    message = str(error)
+                    if message not in invalid_roles:
+                        invalid_roles[message] = dict(code='invalid_role', pointer=role_path, message=message)
+                        diagnostics.append(invalid_roles[message])
+                    else:
+                        invalid_roles[message].setdefault('related_pointers', []).append(role_path)
+            if 'role_evidence' not in space:
                 continue
             path = (*base, 'spaces', index, 'role_evidence')
             try:
-                if 'role' in space and 'id' in space:
+                if valid_role and 'id' in space:
                     validated_role_evidence(space)
                 else:
                     # Parent fields are checked by the compiler; evidence still
@@ -176,15 +202,8 @@ def parametric_field_diagnostics(plan) -> list[dict]:
             except ValidationError as error:
                 diagnostics.extend(_validation_diagnostics(error, path, RoomRoleEvidence))
             except ValueError as error:
-                try:
-                    require_role(space['role'])
-                except ValueError:
-                    diagnostics.append(dict(code='invalid_role',
-                        pointer=_pointer((*base, 'spaces', index, 'role')), message=str(error)))
-                else:
-                    diagnostics.append(dict(code='role_evidence_mismatch',
-                        pointer=_pointer((*path, 'role')), message=str(error),
-                        related_pointers=[_pointer((*base, 'spaces', index, 'role'))]))
+                diagnostics.append(dict(code='role_evidence_mismatch',
+                    pointer=_pointer((*path, 'role')), message=str(error), related_pointers=[role_path]))
         for field in ('opening_rows', 'doors', 'window_rows'):
             # opening_rows is unsupported in schema 2; retain that compiler error.
             if field == 'opening_rows' and opening_model is WallOpening:

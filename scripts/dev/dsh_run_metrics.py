@@ -112,6 +112,11 @@ def relay(events, start, stop):
                "relay_keys_present": sum(r["relay_key_present"] is True for r in turns),
                "relay_keys_reported": sum(r["relay_key_present"] is not None for r in turns),
                "last_completed_input": success[-1]["input"] if success else None}
+    connections = [a.get("new_connection") for a in events if a["event"] == "upstream_http_headers"]
+    summary["connections"] = {"new": connections.count(True), "reused": connections.count(False),
+                              "unknown": connections.count(None)}
+    summary["stream_tails"] = dict(Counter(a.get("outcome", "unknown") for a in events
+                                           if a["event"] == "completed_stream_tail"))
     return turns, summary, spans
 
 
@@ -247,7 +252,12 @@ def analyze(directory, *, wire=False, turns=False, verify=False):
                 drafts[name] = entry["time"] - start
         elif action == "finish_bim":
             finished = entry["time"] - start
+    # A saved draft can represent a rejected attempt. Only count a candidate
+    # with both persisted geometry and the viewer. Never treat this as a quality score.
+    viewable = {key: t for key, t in drafts.items()
+                if (bim / key / "source_model.json").is_file() and (bim / key / "viewer.html").is_file()}
     result = {"status": status or terminal.get("status") or "in_progress_or_incomplete",
+              "viewable_candidates_s": viewable, "first_viewable_s": min(viewable.values(), default=None),
               "started_utc": datetime.fromtimestamp(start, timezone.utc).isoformat(),
               "elapsed_s": stop - start, "coordinator": coordinator, "workers": worker,
               "domain_events": dict(activity), "draft_saved_s": drafts, "finish_bim_s": finished,

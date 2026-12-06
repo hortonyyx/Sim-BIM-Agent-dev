@@ -380,6 +380,33 @@ def _shared_junction_feedback(toolkit, audit):
     return result
 
 
+def _alignment_spaces(plan, refused):
+    """Bind width, step and alignment failures to editable declarations, once per template space."""
+    from src.agent.geometry.parametric_proposal import parametric_space_locations
+    ids = set()
+    for row in refused.get('rejections', []):
+        for obj in (row, *row.get('objects', [])):
+            if isinstance(obj, dict) and isinstance(obj.get('space_id'), str):
+                ids.add(obj['space_id'])
+        for line in row.get('lines', []):
+            ids.update(line.get('source_space_ids', []))
+    if not ids:
+        return None
+    locations = parametric_space_locations(plan, sorted(ids))
+    grouped = {}
+    for item in locations.values():
+        example = grouped.setdefault(item['parametric_space'], {**item, 'affected_instances': 0})
+        example['affected_instances'] += 1
+    shown = []
+    for item in grouped.values():
+        if len(_json([*shown, item]).encode('utf-8')) <= 3000:
+            shown.append(item)
+    result = {'affected_source_space_count': len(ids), 'declaration_count': len(grouped), 'shown': shown}
+    if refused.get('read', {}).get('arguments'):
+        result['read_all_rejections'] = {**refused['read']['arguments'], 'json_pointer': '/rejections'}
+    return result
+
+
 def _build(toolkit, plan_json, *, action, base=None, patch=None, parent=None,
            feedback_parent=None, feedback_parent_error=None):
     if getattr(toolkit, "readonly", False):
@@ -488,20 +515,9 @@ def _build(toolkit, plan_json, *, action, base=None, patch=None, parent=None,
         state["status"] = "build_rejected"
         result["parametric"] = state
         if result.get('error_stage') == 'source_hard_constraints':
-            from src.agent.geometry.parametric_proposal import parametric_space_locations
-            refused = result['regularization']
-            source_ids = {sid for row in refused['rejections'] for line in row.get('lines', [])
-                          for sid in line.get('source_space_ids', [])}
-            if source_ids:
-                locations = parametric_space_locations(plan, sorted(source_ids))
-                shown = []
-                for item in locations.values():
-                    if len(_json([*shown, item]).encode('utf-8')) > 3000:
-                        break
-                    shown.append(item)
-                result.setdefault('error_details', {})['alignment_spaces'] = {
-                    'affected_source_space_count': len(source_ids), 'shown': shown,
-                    'read_all_rejections': {**refused['read']['arguments'], 'json_pointer': '/rejections'}}
+            alignment = _alignment_spaces(plan, result.get('regularization') or {})
+            if alignment:
+                result.setdefault('error_details', {})['alignment_spaces'] = alignment
     if field_feedback and (not candidate or result.get("error")):
         result["error_details"] = {**result.get("error_details", {}), **field_feedback}
     _write(path.with_suffix(".state.json"), state)
@@ -687,6 +703,8 @@ def _patch_error_context(value, operation, index, count):
     if not isinstance(operation, dict):
         return result
     result.update(operation=operation.get("op"), path=operation.get("path"))
+    if operation.get("op") == "copy":
+        result["from"] = operation.get("from")
     try:
         tokens = _tokens(operation.get("path"))
         if not tokens or tokens[0] not in PATCH_ROOTS:
@@ -717,11 +735,14 @@ def _apply_operation(value, operation):
         raise ValueError("each patch must be an object")
     op = operation.get("op")
     required = {"op", "path", "value"} if op in {"add", "replace", "test"} else {"op", "path"}
+    if op == "copy":
+        required.add("from")
     if op != "test":
         required |= {"reason", "source_refs"}
-    if op not in {"add", "replace", "remove", "test"} or set(operation) != required:
-        raise ValueError("patch supports add/replace/remove with reason and source_refs; "
-                         "add/replace/test require value, remove forbids value")
+    if op not in {"add", "replace", "remove", "test", "copy"} or set(operation) != required:
+        raise ValueError("patch supports add/replace/remove/copy with reason and source_refs; "
+                         "add/replace/test require value, remove forbids value, "
+                         "template copy requires from and forbids value")
     if op != "test" and (not isinstance(operation["reason"], str) or not operation["reason"].strip()
             or not isinstance(operation["source_refs"], list) or not operation["source_refs"]
             or any(not isinstance(item, str) or not item.strip() for item in operation["source_refs"])):
@@ -729,6 +750,18 @@ def _apply_operation(value, operation):
     tokens = _tokens(operation["path"])
     if not tokens or tokens[0] not in PATCH_ROOTS:
         raise ValueError("patch path must start at an explicit parametric field; root replacement is forbidden")
+    if op == "copy":
+        origin = _tokens(operation["from"])
+        if any(len(parts) != 2 or parts[0] != "templates" or not parts[1].strip()
+               for parts in (origin, tokens)):
+            raise ValueError("copy requires from and path at /templates/<name> only")
+        templates = _select(value, ["templates"])
+        if not isinstance(templates, dict) or not isinstance(templates.get(origin[1]), dict):
+            raise ValueError("copy source must be an existing template object")
+        if tokens[1] in templates:
+            raise ValueError("copy target must be a new template name")
+        templates[tokens[1]] = copy.deepcopy(templates[origin[1]])
+        return
     parent = _select(value, tokens[:-1])
     key = tokens[-1]
     if op == "test":

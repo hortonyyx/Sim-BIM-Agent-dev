@@ -71,9 +71,16 @@ def _validate_proposal(proposal: dict) -> tuple[dict, list[str], list[str], dict
     # Preserve the original proposal for audit; absent use never means office.
     from src.agent.roles import require_role
     geometry = copy.deepcopy(proposal["geometry"])
-    for floor in geometry.get("floors", []):
-        for cell in floor.get("cells", []):
-            cell["role"] = require_role(cell.get("role"))
+    invalid_roles = {}
+    for fi, floor in enumerate(geometry.get("floors", [])):
+        for ci, cell in enumerate(floor.get("cells", [])):
+            try:
+                cell["role"] = require_role(cell.get("role"))
+            except ValueError as error:
+                invalid_roles.setdefault(str(error), []).append(f"/geometry/floors/{fi}/cells/{ci}/role")
+    if invalid_roles:
+        raise ValueError(" | ".join(f"{error} Locations: {', '.join(paths)}"
+                                    for error, paths in invalid_roles.items()))
     return geometry, list(proposal["assumptions"]), list(proposal["unresolved"]), enclosure
 
 

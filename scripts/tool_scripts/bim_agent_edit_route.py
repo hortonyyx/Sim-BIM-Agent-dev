@@ -17,7 +17,9 @@ def _pointer(*parts):
 
 def patch_contract(plan):
     from scripts.tool_scripts.bim_agent_parametric import PATCH_ROOTS
-    return {"operations": ["test", "add", "replace", "remove"],
+    return {"operations": ["test", "add", "replace", "remove", "copy"],
+            "copy": {"from": "/templates/<existing>", "path": "/templates/<new>", "value_allowed": False,
+                     "meaning": "Independent template. Edit its differences in the same batch."},
             "allowed_roots": sorted(PATCH_ROOTS),
             "present_roots": sorted(plan),
             "required_change_fields": ["op", "path", "reason", "source_refs"],

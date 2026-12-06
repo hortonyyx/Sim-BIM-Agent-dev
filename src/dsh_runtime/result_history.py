@@ -59,6 +59,7 @@ def _identity(text):
 def _reference(name, call, index, text, key):
     return json.dumps({'archived_tool_text': {
         'tool': name, 'call_id': call, 'part': index, 'characters': len(text),
+        'error_receipt': text.lstrip().startswith('Error:'),
         'sha256': key, 'read': {'tool': NAME, 'arguments': {'sha256': key}},
         'notice': 'Partial excerpt only. Reopen for exact facts. Older state may have changed.',
         'start': text[:420], 'end': text[-160:],
@@ -112,7 +113,7 @@ class ResultHistory:
                 continue
             for index, obj, field in _blocks(item):
                 text = obj[field]
-                if len(text) < MIN_LENGTH or text.lstrip().startswith(('Error:', MARKER)):
+                if len(text) < MIN_LENGTH or text.lstrip().startswith(MARKER):
                     continue
                 key = _identity(text)
                 if key not in self._estimates:

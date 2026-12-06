@@ -3013,8 +3013,10 @@ def build_tool_server(run: Path, readonly=False):
                                  inferences_json: str = "") -> CallToolResult:
             """Patch an exact saved compact plan or draft and build a new candidate.
             Supply one candidate OR draft and its current plan hash. Operations use
-            add/replace/remove/test with JSON Pointer paths, reason and source_refs;
-            read get_bim_reference('parametric'). Never silently overwrite source edits.
+            add/replace/remove/test with JSON Pointers. To split a template, use
+            copy from /templates/<existing> to path /templates/<new> (no value),
+            then edit only the differences and affected instance/repeat references.
+            Every change requires reason and source_refs. Read get_bim_reference('parametric').
             A rejected unapplied batch may return failed_batch. Retry operations_json
             as {retry_failed_batch:{id,sha256},edits:[{op,index,operation}]} using its
             original base/hash. Edit op is replace/remove/insert; remove omits operation.
