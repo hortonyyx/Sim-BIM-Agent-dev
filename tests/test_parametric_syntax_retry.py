@@ -143,7 +143,8 @@ def test_syntax_repair_never_captures_malformed_retry_envelope_or_stale_request(
     assert _parametric_file_hashes(kit.run) == before
 
 
-def test_mcp_returns_executable_retry_without_repeating_side_effect_options(tmp_path):
+@pytest.mark.parametrize("compact", [False, True])
+def test_mcp_returns_executable_retry_without_repeating_side_effect_options(tmp_path, compact):
     from tests.test_bim_agent_tools import _run_with_one_image, _server_session, _json_result
     run = _run_with_one_image(tmp_path)
 
@@ -151,13 +152,19 @@ def test_mcp_returns_executable_retry_without_repeating_side_effect_options(tmp_
         async with _server_session(run, readonly=False) as session:
             first = _json_result(await session.call_tool("build_parametric_bim", {
                 "plan_json": json.dumps(_parametric_function_plan())}))
+            raw = (json.dumps([_compact(["append", "/assumptions", "missing array"])]) if compact else
+                   json.dumps([op("add", "/assumptions/-", "local repair")])[:-1])
             failed = await session.call_tool("patch_parametric_bim", {
                 "candidate": first["candidate"], "expected_plan_sha256": first["parametric"]["plan_sha256"],
-                "operations_json": json.dumps([op("add", "/assumptions/-", "local repair")])[:-1],
+                "operations_json": raw,
                 "mesh_observations": ["mesh_001"], "inferences_json": "[]"})
             assert failed.isError
             args = failed.structuredContent["failed_batch"]["retry_arguments"]
             assert set(args) == {"candidate", "expected_plan_sha256", "operations_json"}
+            if compact:
+                request = json.loads(args["operations_json"])
+                request["compact_edit"]["change"] = ["append", "/assumptions", ["local repair"]]
+                args["operations_json"] = json.dumps(request)
             saved = _json_result(await session.call_tool("patch_parametric_bim", args))
             again = _json_result(await session.call_tool("patch_parametric_bim", args))
             assert saved["saved_candidate"] == again["saved_candidate"] == "candidate_02"
@@ -165,3 +172,122 @@ def test_mcp_returns_executable_retry_without_repeating_side_effect_options(tmp_
             assert not again["save_effects"]["created_candidates"]
 
     asyncio.run(scenario())
+
+
+def _compact(*rows):
+    return {"op": "batch", "reason": "observed", "source_refs": ["plan"], "changes": list(rows)}
+
+
+def _compact_failure(kit, args, operations):
+    before = _parametric_file_hashes(kit.run)
+    failure = subject.patch_parametric(kit, json.dumps(operations), **args)
+    assert not failure["save_effects"]["geometry_applied"] and not failure["saved_candidate"]
+    assert failure["error_details"]["kind"] == "parametric_batch_expansion"
+    batch = failure["failed_batch"]
+    audit_name = f"parametric_patch_failures/{batch['id']}.json"
+    assert {k: v for k, v in _parametric_file_hashes(kit.run).items() if k != audit_name} == before
+    assert json.loads((kit.run / audit_name).read_bytes())["operations"] == operations
+    assert len(batch["compact"]["original_excerpt"]) <= 256
+    return json.loads(batch["retry_arguments"]["operations_json"])
+
+
+def test_compact_repair_uses_raw_indices_retains_unaffected_rows_and_reuses_receipt(base):
+    kit, args = base
+    additions = [f"measurement {i}" for i in range(80)]
+    operations = [_compact(["append", "/assumptions", additions]),
+                  _compact(["add", "/assumptions/-", "before"], ["add", "/assumptions/-"],
+                           ["add", "/assumptions/-", "after"]),
+                  op("add", "/assumptions/-", "last")]
+    request = _compact_failure(kit, args, operations)
+    assert request["compact_edit"] == {"operation_index": 1, "change_index": 1, "change": None}
+    request["compact_edit"]["change"] = ["add", "/assumptions/-", "repaired"]
+    raw = json.dumps(request)
+    assert len(raw) < 300
+    saved = subject.patch_parametric(kit, raw, **args)
+    assert saved["saved_candidate"] == "candidate_02" and len(kit.calls) == 2
+    audit = json.loads((kit.run / saved["parametric"]["patch"]["file"]).read_bytes())
+    assert [row["value"] for row in audit["operations"]] == additions + ["before", "repaired", "after", "last"]
+    assert audit["retry"]["compact_edit"] == request["compact_edit"]
+    assert subject.patch_parametric(kit, raw, **args)["retry_receipt"]["status"] == "reused"
+    request["compact_edit"]["change"][-1] = "different"
+    refused = subject.patch_parametric(kit, json.dumps(request), **args)
+    assert "different write attempt" in refused["error"] and len(kit.calls) == 2
+
+
+def test_compact_header_and_missing_rows_repairs_preserve_other_operations(base):
+    kit, args = base
+    invalid = _compact(["add", "/assumptions/-", "retained"])
+    header = {k: v for k, v in invalid.items() if k != "changes"}
+    invalid["reason"] = ""
+    request = _compact_failure(kit, args, [invalid, header])
+    assert request["compact_edit"] == {"operation_index": 0, "header": None}
+    request["compact_edit"]["header"] = _compact(["remove", "/unresolved"])
+    refused = subject.patch_parametric(kit, json.dumps(request), **args)
+    assert "cannot replace" in refused["error"] and "failed_batch" not in refused
+    request["compact_edit"]["header"] = header
+    second = subject.patch_parametric(kit, json.dumps(request), **args)["failed_batch"]
+    next_request = json.loads(second["retry_arguments"]["operations_json"])
+    assert next_request["compact_edit"] == {"operation_index": 1, "group": None}
+    next_request["compact_edit"]["group"] = _compact(["add", "/assumptions/-", "restored"])
+    saved = subject.patch_parametric(kit, json.dumps(next_request), **args)
+    audit = json.loads((kit.run / saved["parametric"]["patch"]["file"]).read_bytes())
+    assert [row["value"] for row in audit["operations"]] == ["retained", "restored"]
+
+
+def test_compact_repair_can_then_reject_invalid_expanded_target(base):
+    kit, args = base
+    request = _compact_failure(kit, args, [_compact(["append", "/assumptions", ["a", "b"]], [])])
+    request["compact_edit"]["change"] = ["replace", "/instances/98/template", "office"]
+    rejected = subject.patch_parametric(kit, json.dumps(request), **args)
+    assert len(kit.calls) == 1 and rejected["error_details"]["operation_index"] == 2
+    assert "compact" not in rejected["failed_batch"] and rejected["failed_batch"]["operation_count"] == 3
+    assert "edits" in json.loads(rejected["failed_batch"]["retry_arguments"]["operations_json"])
+
+
+@pytest.mark.parametrize("change", [
+    "wrong_group", "wrong_row", "bool", "extra", "edits", "noop", "stale", "oversize_retry", "hash",
+])
+def test_compact_repair_rejects_unbound_or_oversize_changes_without_writes(base, change):
+    kit, args = base
+    request = _compact_failure(kit, args, [_compact([], ["add", "/assumptions/-", "keep"])])
+    edit = request["compact_edit"]
+    edit["change"] = ["add", "/assumptions/-", "corrected"]
+    if change == "wrong_group":
+        edit["operation_index"] = -1
+    elif change == "wrong_row":
+        edit["change_index"] = 1
+    elif change == "bool":
+        edit["change_index"] = False
+    elif change == "extra":
+        edit["header"] = {}
+    elif change == "edits":
+        del request["compact_edit"]
+        request["edits"] = [{"op": "remove", "index": 0}]
+    elif change == "noop":
+        edit["change"] = []
+    elif change == "stale":
+        args["candidate"] = subject.build_parametric(kit, json.dumps(_parametric_function_plan()))["candidate"]
+    elif change == "oversize_retry":
+        edit["change"] = ["append", "/assumptions", ["a"] * 1000]
+    elif change == "hash":
+        request["retry_failed_batch"]["sha256"] = "0" * 64
+    before = _parametric_file_hashes(kit.run)
+    refused = subject.patch_parametric(kit, json.dumps(request), **args)
+    assert refused["error"] and "failed_batch" not in refused
+    assert _parametric_file_hashes(kit.run) == before
+
+
+def test_over_limit_compact_inputs_receive_no_retry_or_audit(base):
+    kit, args = base
+    before = _parametric_file_hashes(kit.run)
+    malformed = json.dumps([_compact(["add", "/assumptions/-", "图" * 350000])], ensure_ascii=False)[:-1]
+    assert "failed_batch" not in subject.patch_parametric(kit, malformed, **args)
+    for group in [_compact(["append", "/assumptions", ["a"] * 1001]),
+                  _compact(["add", "/assumptions/-", "x" * 1048576]),
+                  _compact(["replace", "/instances/{i}/height", 4, [0, 1000]]),
+                  _compact(["remove", "/assumptions/0", 1001]),
+                  _compact(*([["remove", "/assumptions/0"]] * 1001)),
+                  _compact(["replace", "/instances/{i}/height", "x" * 5000, [0, 999]])]:
+        refused = subject.patch_parametric(kit, json.dumps([group]), **args)
+        assert refused["error"] and "failed_batch" not in refused
+    assert _parametric_file_hashes(kit.run) == before

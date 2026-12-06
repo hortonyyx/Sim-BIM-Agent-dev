@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import re
 
-from scripts.tool_scripts.bim_agent_batch import expand_batch_operations
+from scripts.tool_scripts.bim_agent_batch import BatchExpansionError, expand_batch_operations
 from scripts.tool_scripts.bim_agent_saved_result import saved_result
 from src.agent.geometry.parametric_proposal import expand_parametric_proposal
 
@@ -828,7 +828,7 @@ def _load_operations(raw, retry=None):
     try:
         return _load(raw)
     except json.JSONDecodeError as error:
-        if isinstance(raw, str) and raw.lstrip().startswith("["):
+        if isinstance(raw, str) and raw.lstrip().startswith("[") and len(raw.encode()) <= 1024 * 1024:
             raise _PatchSyntaxError(raw, error, retry) from error
         raise
 
@@ -836,8 +836,6 @@ def _load_operations(raw, retry=None):
 def _delimiter_suggestion(raw, offset):
     # A premature closing brace can surface only at the next key's colon.
     # Bound the search and offer only one unambiguous, parseable result.
-    if len(raw) > 1024 * 1024:
-        return None
     options = [(i, raw[i], "") for i in range(max(0, offset - 24), min(len(raw), offset + 1))
                if raw[i] in "}],"]
     options.extend((offset, "", char) for char in ",:]}")
@@ -854,6 +852,24 @@ def _delimiter_suggestion(raw, offset):
             return None
         found = candidate, {"offset": index, "old": old, "new": new}
     return found[1] if found else None
+
+
+def _compact_target(operations, details):
+    """Pin the repair to the rejected raw row or its header, never an expanded index."""
+    i, j = details["operation_index"], details["change_index"]
+    if type(i) is not int or not 0 <= i < len(operations):
+        raise ValueError("invalid failed compact operation index")
+    item = operations[i]
+    if not isinstance(item, dict) or item.get("op") != "batch":
+        raise ValueError("expected original compact batch")
+    rows = item.get("changes")
+    if j is not None:
+        if type(j) is not int or not isinstance(rows, list) or not 0 <= j < len(rows):
+            raise ValueError("invalid failed compact change index")
+        return {"operation_index": i, "change_index": j}, "change", rows[j]
+    if isinstance(rows, list) and rows:
+        return {"operation_index": i}, "header", {k: v for k, v in item.items() if k != "changes"}
+    return {"operation_index": i}, "group", item
 
 
 def _save_failed_batch(toolkit, base, operations, error, retry=None):
@@ -877,10 +893,22 @@ def _save_failed_batch(toolkit, base, operations, error, retry=None):
         record.update(operations=operations, operations_sha256=_digest(operations),
                       error_details=error.details, retry_of=retry)
         summary = {"operation_count": len(operations), "operations_sha256": record["operations_sha256"]}
-        changes = {"edits": []}
-        contract = ("Fill edits with replace/remove/insert at unique original zero-based indices; "
-                    "replace/insert require one complete operation. insert precedes index (length appends). "
-                    "All unchanged operations are retained, then the full batch is revalidated atomically.")
+        if isinstance(error, BatchExpansionError):
+            target, field, prior = _compact_target(operations, error.details)
+            record["compact"] = True
+            summary["compact"] = {**target, "original_excerpt": _json(prior)[:256]}
+            changes = {"compact_edit": {**target, field: None}}
+            what = {"change": "one corrected [op,path,...] row",
+                    "header": "the corrected batch object including op, reason, source_refs and optional at, "
+                              "omitting changes (original rows retained)",
+                    "group": "the corrected batch object including changes"}[field]
+            contract = (f"Fill compact_edit.{field} with {what}. Keep the returned original indices and hash. "
+                        "Omit overlays/inferences. The complete batch is expanded and checked again.")
+        else:
+            changes = {"edits": []}
+            contract = ("Fill edits with replace/remove/insert at unique original zero-based indices; "
+                        "replace/insert require one complete operation. insert precedes index (length appends). "
+                        "All unchanged operations are retained, then the full batch is revalidated atomically.")
     while True:
         path = _new_path(toolkit, "parametric_patch_failures", "failed_patch")
         record["id"] = path.stem
@@ -918,9 +946,38 @@ def _retry_syntax(record, edit, reference, base):
     return corrected, retry
 
 
+def _retry_compact(record, edit, reference, base):
+    operations = record["operations"]
+    target, field, original = _compact_target(operations, record["error_details"])
+    if (not isinstance(edit, dict) or set(edit) != set(target) | {field}
+            or any(type(edit[k]) is not int or edit[k] != v for k, v in target.items())):
+        raise ValueError(f"compact_edit requires {field} and the exact original index or indices")
+    value = edit[field]
+    if _json(value) == _json(original):
+        raise ValueError("compact_edit must change the rejected input")
+    # The record was just read from its immutable file. Only edit the local copy.
+    i = target["operation_index"]
+    if field == "change":
+        if not isinstance(value, list):
+            raise ValueError("compact_edit.change requires one corrected row")
+        operations[i]["changes"][target["change_index"]] = value
+    else:
+        if not isinstance(value, dict) or value.get("op") != "batch":
+            raise ValueError("compact_edit must retain op=batch")
+        if field == "header":
+            if "changes" in value:
+                raise ValueError("compact_edit.header cannot replace the original rows")
+            value = {**value, "changes": operations[i]["changes"]}
+        operations[i] = value
+    retry = {"failed_batch": reference, "compact_edit": edit,
+             "request_sha256": _digest({"batch": reference, "base": base, "compact_edit": edit})}
+    return operations, retry
+
+
 def _retry_batch(toolkit, submitted, base):
-    if set(submitted) not in ({"retry_failed_batch", "edits"}, {"retry_failed_batch", "syntax_edit"}):
-        raise ValueError("retry object requires retry_failed_batch and either edits or syntax_edit")
+    if set(submitted) not in ({"retry_failed_batch", "edits"}, {"retry_failed_batch", "syntax_edit"},
+                              {"retry_failed_batch", "compact_edit"}):
+        raise ValueError("retry object requires retry_failed_batch and one of edits, syntax_edit or compact_edit")
     reference = submitted["retry_failed_batch"]
     if (not isinstance(reference, dict) or set(reference) != {"id", "sha256"}
             or not isinstance(reference["id"], str)
@@ -939,12 +996,15 @@ def _retry_batch(toolkit, submitted, base):
     if "raw_operations_json" in record:
         corrected, retry = _retry_syntax(record, submitted.get("syntax_edit"), reference, base)
         return corrected, retry, path.with_suffix(".claim.json")
-    if "edits" not in submitted:
-        raise ValueError("failed operation batch needs edits, not syntax_edit")
     operations = record["operations"]
     if (not isinstance(operations, list) or not 1 <= len(operations) <= 1000
             or record.get("operations_sha256") != _digest(operations)):
         raise ValueError("failed patch operations changed after rejection")
+    if record.get("compact") is True:
+        corrected, retry = _retry_compact(record, submitted.get("compact_edit"), reference, base)
+        return corrected, retry, path.with_suffix(".claim.json")
+    if "edits" not in submitted:
+        raise ValueError("failed operation batch needs edits")
     edits = submitted["edits"]
     if not isinstance(edits, list) or not 1 <= len(edits) <= 1000:
         raise ValueError("retry edits must be a nonempty array of at most 1000 explicit changes")
@@ -1063,7 +1123,7 @@ def patch_parametric(toolkit, operations_json: str, *, candidate: str = "", draf
             from scripts.tool_scripts.bim_agent_edit_route import candidate_edit_route, draft_edit_route
             route = candidate_edit_route(toolkit, candidate) if candidate else draft_edit_route(toolkit, draft)
         failed_batch = None
-        if isinstance(error, (_PatchError, _PatchSyntaxError)):
+        if isinstance(error, (_PatchError, _PatchSyntaxError, BatchExpansionError)):
             failed_batch = _save_failed_batch(toolkit, base, operations, error, retry)
         return _failure(toolkit, action, error, edit_route=route, failed_batch=failed_batch)
     record = {"schema_version": 1, "base": base, "operations": operations,
