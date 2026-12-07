@@ -36,6 +36,11 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _body_identity(body):
+    data = encoded(body)
+    return sha(data), len(data)
+
+
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(path.suffix + '.tmp')
@@ -65,6 +70,7 @@ class ImageHistory:
         self.max_images = policy.max_images
         self.max_image_bytes = policy.max_image_bytes
         self.prefix_window = prefix_window
+        self._verified_images = {}
         self.results = result_history.ResultHistory(self.directory / 'results') if compact_results else None
 
     def _prefix_budget(self, body):
@@ -119,11 +125,22 @@ class ImageHistory:
         }).decode()}
 
     def _register(self, records, known, block, call, block_index):
-        data, mime = decode_image_url(block['image_url'])
-        image_sha, block_sha = sha(data), sha(encoded(block))
         view_id = 'dsh-image-' + sha(encoded([call['call_id'], block_index]))[:24]
+        block_data = encoded(block)
+        block_sha = sha(block_data)
+        # Never trust the index alone. Only a block previously decoded in this
+        # process with the same exact bytes can skip another base64 decode.
+        verified = self._verified_images.get(block_sha) if view_id in known else None
+        if verified is None:
+            data, mime = decode_image_url(block['image_url'])
+            image_sha, size = sha(data), len(data)
+            if len(self._verified_images) >= 256:
+                self._verified_images.clear()
+            self._verified_images[block_sha] = image_sha, size, mime
+        else:
+            image_sha, size, mime = verified
         record = {
-            'view_id': view_id, 'sha256': image_sha, 'bytes': len(data), 'mime_type': mime,
+            'view_id': view_id, 'sha256': image_sha, 'bytes': size, 'mime_type': mime,
             'block_sha256': block_sha, 'call_id': call['call_id'], 'block_index': block_index,
             'source_tool': call['name'], 'source_arguments': call['arguments'],
         }
@@ -134,7 +151,7 @@ class ImageHistory:
             return prior
         record['index'] = len(records)
         for subdir, key, content in (
-            ('media', image_sha, data), ('blocks', block_sha, encoded(block)),
+            ('media', image_sha, data), ('blocks', block_sha, block_data),
         ):
             path = self.directory / subdir / key
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -277,11 +294,14 @@ class ImageHistory:
         if self.results and not stable:
             evictions = groups[self.batches::max(1, self.batches - 1)]
             text_audit = self.results.project(projected['input'], image_evictions=evictions)
+        full_identity = _body_identity(body)
+        projected_identity = (_body_identity(projected) if removed or text_audit is not None
+                              else full_identity)
         evidence = {
             'revision': PROJECTION_REVISION, 'archive_revision': REVISION, 'image_history_batches': self.batches,
-            'full_body_sha256': sha(encoded(body)), 'full_body_bytes': len(encoded(body)),
-            'projected_body_sha256': sha(encoded(projected)),
-            'projected_body_bytes': len(encoded(projected)),
+            'full_body_sha256': full_identity[0], 'full_body_bytes': full_identity[1],
+            'projected_body_sha256': projected_identity[0],
+            'projected_body_bytes': projected_identity[1],
             'tool_images_before': len(images), 'tool_images_after': len(images) - len(removed),
             'retained_image_batches': sorted({g for g, _, _, r in images if r['view_id'] in kept}),
             'comparison_sha256': sorted({r['sha256'] for r in reads if r['view_id'] in kept}),

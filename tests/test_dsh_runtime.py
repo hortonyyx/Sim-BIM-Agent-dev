@@ -725,3 +725,111 @@ def test_stream_interruptions_never_forward_an_executable_terminal(
         server.shutdown()
         server.server_close()
         server.transport.client.close()
+
+
+def test_request_archive_reuses_only_exact_sanitized_prefixes(monkeypatch):
+    import gzip
+    import zlib
+
+    calls = []
+    original = zlib.compressobj
+
+    def start(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    # Use a small limit to exercise several checkpoint advances and the cap.
+    packer = relay.RequestArchive()
+    monkeypatch.setattr(packer, '_LIMIT', 2 * packer._BLOCK)
+    monkeypatch.setattr(relay.zlib, 'compressobj', start)
+    large = 'A' * (packer._BLOCK + 90000)
+    for stream, payload, count in (
+            ('full', large, 1), ('full', large + 'tail', 1),
+            ('in', large, 2), ('full', large * 2, 2),
+            ('full', large * 3, 2), ('full', 'B' + large[1:] * 3, 3),
+            ('full', large, 4)):
+        value = {'api_key': 'never-store', 'text': payload, 'reasoning_content': 'private'}
+        buf = packer.pack(stream, value)
+        assert len(calls) == count
+        decoder = zlib.decompressobj(31)
+        unpacked = decoder.decompress(buf)
+        assert decoder.eof and not decoder.unused_data
+        assert unpacked == relay.encoded(relay.clean(value))
+        assert b'never-store' not in unpacked and b'private' not in unpacked
+        assert packer._prefixes[stream][0] <= packer._LIMIT
+    assert gzip.decompress(packer.pack('in', {})) == b'{}'
+    assert 'in' not in packer._prefixes
+
+
+@pytest.mark.parametrize('mode', ['no_history', 'retained', 'projected'])
+def test_request_archive_preserves_independent_redacted_views(tmp_path, monkeypatch, mode):
+    import gzip
+    from types import SimpleNamespace
+    from src.dsh_runtime.image_history import ImageHistory
+
+    body = image_body()
+    raw = {'cookie': 'never-store', 'input': body['input']}
+    monkeypatch.setattr(relay, 'WIRE', tmp_path / 'wire')
+    monkeypatch.setattr(relay, 'CONTROL', tmp_path)
+    history = None if mode == 'no_history' else ImageHistory(
+        tmp_path / 'images', compact_results=True,
+        prefix_window=1050000 if mode == 'retained' else 1024)
+    state = SimpleNamespace(image_history=history, request_archive=relay.RequestArchive())
+    original = copy.deepcopy(body)
+    output, sha, size = relay.archive_request(state, raw, body, 4)
+    assert body == original
+    assert (output != body) == (mode == 'projected')
+    assert sha == relay.digest(relay.encoded(output)) and size == len(relay.encoded(output))
+    views = {'in': raw, 'out': output}
+    full_path = relay.WIRE / '04-full.json.gz'
+    if history:
+        views['full'] = original
+        proof = json.loads((relay.WIRE / '04-projection.json').read_bytes())
+        assert proof['full_body_sha256'] == relay.digest(relay.encoded(original))
+        assert proof['projected_body_sha256'] == sha
+        assert proof['full_body_bytes'] == len(relay.encoded(original))
+        assert proof['projected_body_bytes'] == size
+        assert history.restore_full(output) == original
+        assert not full_path.samefile(relay.WIRE / '04-out.json.gz')
+    else:
+        assert not full_path.exists()
+    for name, obj in views.items():
+        data = gzip.decompress((relay.WIRE / f'04-{name}.json.gz').read_bytes())
+        assert data == relay.encoded(relay.clean(obj))
+        assert b'private fixture' not in data and b'never-store' not in data
+    assert not list(relay.WIRE.glob('*.tmp'))
+
+
+def test_image_digest_memo_never_bypasses_identity_or_provenance(tmp_path, monkeypatch):
+    from src.dsh_runtime import image_history
+
+    history = image_history.ImageHistory(tmp_path)
+    original = image_body()
+    result = history.project(original)
+    seen = []
+    decode = image_history.decode_image_url
+
+    def capture(url):
+        seen.append(url)
+        return decode(url)
+
+    monkeypatch.setattr(image_history, 'decode_image_url', capture)
+    assert history.project(copy.deepcopy(original)) == result
+    assert seen == []
+    changed = copy.deepcopy(original)
+    changed['input'][2]['arguments'] = '{"changed":true}'
+    with pytest.raises(ValueError, match='identity changed'):
+        history.project(changed)
+    changed = copy.deepcopy(original)
+    changed['input'][3]['output'][1]['detail'] = 'low'
+    with pytest.raises(ValueError, match='identity changed'):
+        history.project(changed)
+    assert len(seen) == 1
+    # A new process must derive the values from the original, not trust disk.
+    assert image_history.ImageHistory(tmp_path).project(original) == result
+    assert len(seen) > 1
+    records = history.records()
+    records[0]['sha256'] = '0' * 64
+    image_history.write_json(tmp_path / 'index.json', records)
+    with pytest.raises(ValueError, match='identity changed'):
+        history.project(original)

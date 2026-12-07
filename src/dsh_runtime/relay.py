@@ -16,6 +16,7 @@ import re
 import sys
 import threading
 import time
+import zlib
 import httpx
 from src.agent_runtime.responses import build_responses_body, ENDPOINT, TOOL_NAMESPACE, subscription_session_headers
 from src.agent_runtime.openai_subscription import SubscriptionCredentials
@@ -78,12 +79,75 @@ def clean(value):
         return result
     return value
 
-def save(path, value, *, compressed=False):
-    buf = encoded(clean(value))
+def _write(path, buf):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.tmp')
-    temp.write_bytes(gzip.compress(buf, compresslevel=1) if compressed else buf)
+    temp.write_bytes(buf)
     temp.replace(path)
+
+
+def save(path, value, *, compressed=False):
+    buf = encoded(clean(value))
+    _write(path, gzip.compress(buf, compresslevel=1) if compressed else buf)
+
+
+class RequestArchive:
+    """One previous compression checkpoint per transcript, scoped to one relay session.
+
+    Only already-redacted bytes enter the compressor. A digest of the current
+    prefix must match before continuing from a copy of its deflate state.
+    Each output is an independent, single-member gzip file, including on retry.
+    """
+    _BLOCK = 1024 * 1024
+    _LIMIT = 32 * _BLOCK
+
+    def __init__(self):
+        self._prefixes = {}
+
+    def pack(self, stream, value):
+        data = memoryview(encoded(clean(value)))
+        # Leave the changing final tools/settings and the last partial block out.
+        end = min(self._LIMIT, (len(data) - 65536) // self._BLOCK * self._BLOCK)
+        if end <= 0:
+            self._prefixes.pop(stream, None)
+            return gzip.compress(data, compresslevel=1)
+        prior = self._prefixes.get(stream)
+        if prior and prior[0] <= end and digest(data[:prior[0]]) == prior[1]:
+            offset, _, prefix, checkpoint = prior
+            encoder = checkpoint.copy()
+        else:
+            offset, prefix = 0, b''
+            encoder = zlib.compressobj(1, wbits=31)
+        if end != offset:
+            prefix += encoder.compress(data[offset:end])
+            self._prefixes[stream] = end, digest(data[:end]), prefix, encoder.copy()
+        return prefix + encoder.compress(data[end:]) + encoder.flush()
+
+
+def archive_request(state, raw, full_body, turn):
+    """Persist the three historical views before submission, sharing exact work only."""
+    base = f'{turn:02}-'
+    pack = state.request_archive.pack
+    _write(WIRE / (base + 'in.json.gz'), pack('in', raw))
+    if state.image_history is None:
+        body = full_body
+        data = encoded(body)
+        body_sha, size = digest(data), len(data)
+        del data
+        output = pack('full', body)
+    else:
+        body, projection = state.image_history.project(full_body)
+        body_sha, size = projection['projected_body_sha256'], projection['projected_body_bytes']
+        full = pack('full', full_body)
+        _write(WIRE / (base + 'full.json.gz'), full)
+        save(WIRE / (base + 'projection.json'), projection)
+        audit('image_history_projection', turn=turn, **projection)
+        if body_sha == projection['full_body_sha256']:
+            output = full
+        else:
+            output = gzip.compress(encoded(clean(body)), compresslevel=1)
+    _write(WIRE / (base + 'out.json.gz'), output)
+    return body, body_sha, size
 
 def cfg():
     shared = CASE / 'shared'
@@ -193,6 +257,7 @@ class Session:
         self.limits = limits
         self.subscription = provider == 'chatgpt-subscription'
         self.image_history = image_history
+        self.request_archive = RequestArchive()
         if image_history is not None:
             from .image_history import chat_tool
             if any(t['function']['name'] == chat_tool()['function']['name'] for t in tools):
@@ -569,19 +634,16 @@ class Handler(BaseHTTPRequestHandler):
             from .credentials import acquire_token
             token = asyncio.run(acquire_token(self.server.credential, available))
             turn = state.requests + 1
-            save(WIRE / f'{turn:02}-in.json.gz', raw, compressed=True)
-            if state.image_history is not None:
-                body, projection = state.image_history.project(full_body)
-                save(WIRE / f'{turn:02}-full.json.gz', full_body, compressed=True)
-                save(WIRE / f'{turn:02}-projection.json', projection)
-                audit('image_history_projection', turn=turn, **projection)
-            save(WIRE / f'{turn:02}-out.json.gz', body, compressed=True)
-            wire_body = body
+            body, body_sha, wire_size = archive_request(state, raw, full_body, turn)
+            wire_body, wire_sha = body, body_sha
             if self.server.chat_output_tokens:
                 from .chat_protocol import chat_request
                 wire_body = chat_request(body, self.server.chat_output_tokens, self.server.chat_extensions,
                                          self.server.chat_output_parameter)
                 save(WIRE / f'{turn:02}-chat-out.json.gz', wire_body, compressed=True)
+                chat_data = encoded(wire_body)
+                wire_sha, wire_size = digest(chat_data), len(chat_data)
+                del chat_data
             left = remaining(deadline)
             state.requests = turn
             self.server.transport.turn = turn
@@ -590,23 +652,23 @@ class Handler(BaseHTTPRequestHandler):
             state.request_snapshot = work_snapshot(RUN)
             save(CONTROL / 'checkpoints' / f'{turn:03}.json', {
                 'turn': turn, 'work_snapshot': state.request_snapshot,
-                'body_sha256': digest(encoded(body)),
+                'body_sha256': body_sha,
             })
             audit(
                 'request',
                 turn=turn,
                 model=MODEL,
-                body_sha256=digest(encoded(body)),
-                bytes=len(encoded(wire_body)),
+                body_sha256=body_sha,
+                bytes=wire_size,
                 prompt_cache_key_present=bool(wire_body.get('prompt_cache_key')),
-                **({'wire_sha256': digest(encoded(wire_body)), 'provider': self.server.provider}
+                **({'wire_sha256': wire_sha, 'provider': self.server.provider}
                    if self.server.chat_output_tokens else {}),
                 upstream=self.server.endpoint,
             )
             started = time.time()
             with upstream(
                 self.server.transport, self.server.responses_socket,
-                body=wire_body, force_http=recovering,
+                body=wire_body, recovering=recovering, body_sha256=wire_sha,
                 timeout=httpx.Timeout(left, connect=min(20, left)),
                 headers={
                     **self.server.subscription_headers,
@@ -633,7 +695,7 @@ class Handler(BaseHTTPRequestHandler):
                     rejection = None
                     if r.status_code == 400 and self.server.provider == 'chatgpt-subscription':
                         from .rejection import rejected_request
-                        rejection = rejected_request(raw_error, CONTROL / 'relay.jsonl', digest(encoded(body)))
+                        rejection = rejected_request(raw_error, CONTROL / 'relay.jsonl', body_sha)
                     state.failure = provider_failure(r.status_code, problem, r.headers, rejection=rejection)
                     audit('provider_error', turn=turn, status=r.status_code, error=public['error'],
                           failure=state.failure, request_ids=response_ids(r))
@@ -719,7 +781,7 @@ class Handler(BaseHTTPRequestHandler):
                                 ) > state.limits['tool_calls']:
                                     raise Gate('tool call budget exceeded')
                                 state.observed(full_body, rep)
-                                if self.server.responses_socket is not None and not recovering:
+                                if self.server.responses_socket is not None:
                                     self.server.responses_socket.accept(body, rep)
                                 if not state.last_calls:
                                     from .completion import delivery_checkpoint
