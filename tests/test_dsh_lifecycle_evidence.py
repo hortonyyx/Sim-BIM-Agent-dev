@@ -1,6 +1,8 @@
 """Offline lifecycle checks use real saved mesh handoffs and native receipts."""
 import hashlib
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -48,6 +50,58 @@ def test_snapshot_covers_all_durable_files_and_ignores_runtime_caches(tmp_path):
                         for name in ("inputs.json", "reports/result.json")}
     (run / ".harness_tmp/budget.json").write_bytes(b"new budget")
     assert work_snapshot(run) == snapshot
+
+
+def test_snapshot_keeps_traversal_order_and_rehashes_same_size_same_mtime(tmp_path):
+    run = tmp_path / "bim"
+    entries = {"a/large.bin": b"x" * 700_000, "a/small": b"", "b": b"b",
+               "c/d/file": b"d", "e": b"e", "f": b"f"}
+    for name, data in reversed(entries.items()):
+        path = run / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    before = work_snapshot(run)
+    assert list(before.items()) == [(name, hashlib.sha256(data).hexdigest())
+                                   for name, data in entries.items()]
+    large = run / "a/large.bin"
+    info = large.stat()
+    with large.open("r+b") as stream:
+        stream.seek(400_000)
+        stream.write(b"y")
+    os.utime(large, ns=(info.st_atime_ns, info.st_mtime_ns))
+    after = work_snapshot(run)
+    assert after["a/large.bin"] != before["a/large.bin"]
+    assert after == {**before, "a/large.bin": hashlib.sha256(large.read_bytes()).hexdigest()}
+
+
+def test_snapshot_propagates_read_failure_in_sibling(tmp_path, monkeypatch):
+    for n in range(8):
+        (tmp_path / str(n)).write_bytes(b"fixture")
+    original = Path.open
+
+    def fail_one(path, *args, **kwargs):
+        if path == tmp_path / "4":
+            raise PermissionError("unreadable evidence")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_one)
+    with pytest.raises(PermissionError, match="unreadable evidence"):
+        work_snapshot(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["nested", ".harness_tmp"])
+def test_snapshot_rejects_directory_links_before_exclusion(tmp_path, name):
+    run = tmp_path / "bim"
+    run.mkdir()
+    target = tmp_path / "outside"
+    target.mkdir()
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(run / name))
+    else:
+        (run / name).symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="linked_evidence_path"):
+        work_snapshot(run)
 
 
 def test_snapshot_refuses_a_link_even_to_a_file_inside_the_run(tmp_path):

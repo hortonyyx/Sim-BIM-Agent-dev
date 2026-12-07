@@ -6,6 +6,7 @@ still on disk. Neither a process exit code nor a remembered proof is sufficient.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -51,21 +52,33 @@ def work_snapshot(run):
     root = _root(run)
     result = {}
 
-    def visit(directory):
-        for path in sorted(directory.iterdir()):
-            _unlinked(path)
-            if not path.resolve(strict=True).is_relative_to(root):
-                raise ValueError("evidence_path_escaped_run")
-            mode = path.stat().st_mode
-            if stat.S_ISDIR(mode):
-                if path.name not in _EXCLUDED:
-                    visit(path)
-            elif stat.S_ISREG(mode):
-                result[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-            else:
-                raise ValueError("unsupported_evidence_file")
+    def inspect(path):
+        _unlinked(path)
+        if not path.resolve(strict=True).is_relative_to(root):
+            raise ValueError("evidence_path_escaped_run")
+        mode = path.stat().st_mode
+        if stat.S_ISDIR(mode):
+            return path, None
+        if not stat.S_ISREG(mode):
+            raise ValueError("unsupported_evidence_file")
+        with path.open("rb") as stream:
+            return path, hashlib.file_digest(stream, "sha256").hexdigest()
 
-    visit(root)
+    def visit(directory):
+        # Recheck before descent since earlier siblings may have taken time.
+        _unlinked(directory)
+        if not directory.resolve(strict=True).is_relative_to(root):
+            raise ValueError("evidence_path_escaped_run")
+        for path, digest in pool.map(inspect, sorted(directory.iterdir())):
+            if digest is not None:
+                result[path.relative_to(root).as_posix()] = digest
+            elif path.name not in _EXCLUDED:
+                visit(path)
+
+    # Only the caller recurses. Ordered map preserves the original traversal
+    # while bounding concurrent reads and hashing every byte on every call.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        visit(root)
     return result
 
 
