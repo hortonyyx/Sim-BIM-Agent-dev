@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+from functools import partial
 import hashlib
 import json
 import time
@@ -131,13 +132,17 @@ def admitted_thickness_candidates(manifest, requested):
     return admitted
 
 
-def publish_tool_budget(engine):
+def publish_tool_budget(engine, *, continuation_clock=None):
     """Bridge the runtime ledger to the existing, shared tool-tail formatter."""
     run = engine.tools.run_directory.resolve()
     directory = run / ".harness_tmp"
     directory.mkdir(exist_ok=True)
     value = {**engine.remaining_budget_status(), "run_directory": str(run),
              "started_epoch": engine.started_epoch}
+    if continuation_clock is not None:
+        if engine.started_epoch != continuation_clock["started_epoch"]:
+            raise ValueError("continuation clock differs from the runtime checkpoint")
+        value["continuation_clock"] = continuation_clock
     pending = directory / "budget_status.tmp"
     pending.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
     pending.replace(directory / "budget_status.json")
@@ -300,6 +305,15 @@ async def execute(args) -> dict:
     if args.resume:
         admitted_thickness_candidates(manifest, getattr(args, "thickness_candidates_mm", None))
     started_epoch = manifest.get("started_epoch")
+    budget_update = publish_tool_budget
+    if imported_source is not None:
+        record = continuation.record if continuation else saved_import
+        clock = record["input_manifest_timing_rebase"]
+        if (clock["destination_sha256"] != hashlib.sha256((run / "inputs.json").read_bytes()).hexdigest()
+                or clock["time_budget_seconds"] != limits.seconds):
+            raise ValueError("continuation input or time allowance changed")
+        started_epoch = clock["started_epoch"]
+        budget_update = partial(publish_tool_budget, continuation_clock=clock)
     role = (local_observer_role if args.role == "local_observer" else coordinator_role)(limits.ledger_limit())
     adapter = None
     try:
@@ -440,7 +454,7 @@ async def execute(args) -> dict:
                     start_epoch=started_epoch,
                     finalize_run=finalize_runtime_building,
                     domain_completion=completed_building_handoff if not role.read_only else None,
-                    tool_budget_update=publish_tool_budget,
+                    tool_budget_update=budget_update,
                     root_tool_calls=limits.tool_calls if mesh_workers else None,
                     reconnect_consumed_before_seconds=inherited_reconnect,
                     strict_model_profile=strict_model_profile)

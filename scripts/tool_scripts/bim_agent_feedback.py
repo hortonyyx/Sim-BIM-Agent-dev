@@ -331,7 +331,7 @@ class FeedbackMCP(FastMCP):
         notes = []
         try:
             from scripts.tool_scripts.bim_agent_budget import time_status
-            before = time_status(self.toolkit)
+            before = time_status(self.toolkit, detail="deadline")
             if before.get("remaining_seconds") is not None and before["remaining_seconds"] <= 0:
                 raise ValueError("Run deadline reached; no further tool actions. Saved output will be handed off.")
             normalized, notes = normalize_images(self.toolkit, name, arguments)
@@ -348,7 +348,7 @@ class FeedbackMCP(FastMCP):
                 'error': message, 'repair_hint': hint}, force=True)
             result = CallToolResult(isError=True, content=[TextContent(type="text",
                 text=json.dumps(failure, ensure_ascii=False))], structuredContent=failure)
-        notes.append(time_status(self.toolkit)["line"])
+        notes.append(time_status(self.toolkit, detail="line")["line"])
         notice = _observer_notice(self.toolkit, self.observer_status)
         if notice:
             notes.append(notice)

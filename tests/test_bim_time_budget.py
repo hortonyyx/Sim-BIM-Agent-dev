@@ -99,3 +99,54 @@ def test_no_complete_candidate_still_delivers_latest_viewable_severe_draft(tmp_p
     assert delivery["viewer_exists"]
     assert delivery["floor_completeness"]["complete_building"] is False
     assert delivery["floor_completeness"]["candidate_source_geometry_ready"] is False
+
+def test_continuation_budget_uses_new_deadline_without_mutating_bound_inputs(tmp_path, monkeypatch):
+    import hashlib
+    import pytest
+    run = _clocked_run(tmp_path)
+    toolkit = runner.Toolkit(run)
+    original = (run / "inputs.json").read_bytes()
+    clock = {"started_epoch": 9000, "time_budget_seconds": 150,
+             "destination_sha256": hashlib.sha256(original).hexdigest()}
+    status = {"schema_version": 1, "run_directory": str(run.resolve()), "started_epoch": 9000,
+              "dimensions": {"seconds": {"remaining": 120, "remaining_fraction": .8}},
+              "continuation_clock": clock}
+    folder = run / ".harness_tmp"
+    folder.mkdir(exist_ok=True)
+    runner.dump(folder / "budget_status.json", status)
+    monkeypatch.setattr("scripts.tool_scripts.bim_agent_budget.time.time", lambda: 9050)
+    assert toolkit.remaining_seconds() == 100
+    current = time_status(toolkit)
+    assert current["elapsed_seconds"] == 50 and current["remaining_seconds"] == 100
+    assert time_status(toolkit, now=9170)["remaining_seconds"] == 0
+    assert (run / "inputs.json").read_bytes() == original
+    runner.dump(folder / "budget_status.json", dict(status, started_epoch=8999))
+    with pytest.raises(ValueError, match="does not belong"):
+        time_status(toolkit)
+    runner.dump(folder / "budget_status.json", status)
+    (run / "inputs.json").write_bytes(original + b" ")
+    with pytest.raises(ValueError, match="input manifest"):
+        toolkit.remaining_seconds()
+
+
+def test_tool_budget_only_reads_floor_coverage_for_a_possible_reminder(tmp_path, monkeypatch):
+    from scripts.tool_scripts import bim_agent_budget as budget
+    toolkit = runner.Toolkit(_clocked_run(tmp_path))
+    calls = []
+
+    def count(toolkit):
+        calls.append(1)
+        return saved_floor_status(toolkit)
+
+    monkeypatch.setattr(budget, "saved_floor_status", count)
+    for now in (1001, 4000, 6970, 7110):
+        full = time_status(toolkit, now=now)
+        calls.clear()
+        assert time_status(toolkit, now=now, detail="deadline")["remaining_seconds"] == full["remaining_seconds"]
+        assert not calls
+        assert time_status(toolkit, now=now, detail="line")["line"] == full["line"]
+        assert len(calls) == int(now >= 4000)
+    toolkit.manifest["floor_plan_images"] = []
+    calls.clear()
+    assert time_status(toolkit, now=6970, detail="line")["line"] == time_status(toolkit, now=6970)["line"]
+    assert len(calls) == 1  # The full diagnostic still provides all floor details.

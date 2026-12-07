@@ -1,6 +1,7 @@
 """Run limits and saved floor coverage derived from explicit inputs and immutable saves."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -90,21 +91,37 @@ def saved_floor_status(toolkit, candidate=None):
         note="Floor coverage only; rooms, openings and drawing fidelity are not certified. Unspecified floor scope remains unknown.")
 
 
-def time_status(toolkit, *, now=None):
-    manifest = toolkit.manifest
-    start, deadline = manifest.get("started_epoch"), manifest.get("deadline_epoch")
+def execution_budget(toolkit):
+    """Use the runtime clock for a verified continuation without editing frozen inputs."""
+    start = toolkit.manifest.get("started_epoch")
+    deadline = toolkit.manifest.get("deadline_epoch")
+    status_path = toolkit.run / ".harness_tmp" / "budget_status.json"
+    if not status_path.is_file():
+        return start, deadline, {}
+    status = _read(status_path)
+    clock = status.get("continuation_clock")
+    if clock is not None:
+        if clock["destination_sha256"] != hashlib.sha256((toolkit.run / "inputs.json").read_bytes()).hexdigest():
+            raise ValueError("continuation budget does not match the input manifest")
+        start = clock["started_epoch"]
+        seconds = clock["time_budget_seconds"]
+        deadline = None if seconds is None else start + seconds
+    if (status.get("schema_version") != 1
+            or status.get("run_directory") != str(toolkit.run.resolve())
+            or status.get("started_epoch") != start):
+        raise ValueError("runtime budget status does not belong to this run")
+    return start, deadline, status["dimensions"]
+
+
+def time_status(toolkit, *, now=None, detail="full"):
+    """The tool gate needs only the deadline. The tail needs only its visible reminders."""
+    if detail not in ("full", "deadline", "line"):
+        raise ValueError("invalid time status detail")
+    start, deadline, ledger = execution_budget(toolkit)
     now = time.time() if now is None else now
     elapsed = max(0, now - start) if start is not None else None
     remaining = None
-    dimensions = {}
-    status_path = toolkit.run / ".harness_tmp" / "budget_status.json"
-    if status_path.is_file():
-        status = _read(status_path)
-        if (status.get("schema_version") != 1
-                or status.get("run_directory") != str(toolkit.run.resolve())
-                or status.get("started_epoch") != start):
-            raise ValueError("runtime budget status does not belong to this run")
-        dimensions = {name: dict(row) for name, row in status["dimensions"].items()}
+    dimensions = {name: dict(row) for name, row in ledger.items()}
     if start is not None and deadline is not None:
         total = deadline - start
         elapsed, remaining = max(0, now - start), max(0, deadline - now)
@@ -120,11 +137,14 @@ def time_status(toolkit, *, now=None):
             line=(timing_line + "。" if timing_line else "已用／剩余分钟：未启用计时。"), reminders=[])
     if "seconds" in dimensions:
         remaining = float(dimensions["seconds"]["remaining"])
+    if detail == "deadline":
+        return {"remaining_seconds": remaining}
     tightest = min(dimensions, key=lambda name: dimensions[name]["remaining_fraction"])
     fraction = dimensions[tightest]["remaining_fraction"]
-    floor_status = saved_floor_status(toolkit)
+    needs_reminder = fraction <= .5 and not toolkit.readonly and toolkit.manifest.get("floor_plan_images")
+    floor_status = saved_floor_status(toolkit) if detail == "full" or needs_reminder else None
     reminders = []
-    if fraction <= .5 and floor_status["missing_draft_images"] and not toolkit.readonly:
+    if needs_reminder and floor_status["missing_draft_images"]:
         reminders.append("最紧额度已过半，尚无草稿的楼层图：" + ", ".join(floor_status["missing_draft_images"]) +
                          "，先按已读信息保存全楼草稿、再细化")
     if fraction < .15:

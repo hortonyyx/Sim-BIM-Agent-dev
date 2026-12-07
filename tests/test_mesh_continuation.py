@@ -137,6 +137,7 @@ def test_native_mesh_saved_candidate_continues_to_handoff_and_resume(tmp_path, m
     from scripts.dev.agent_versions import register_versions
     from tests.test_mesh_input_admission import _case
     from tests.test_mesh_worker_entry import _response
+    from tests.sim_inspection_fixtures import synthetic_inspection
     from tests.test_source_proposal import _proposal
     from src.agent.runtime_mesh_continuation import inspect_mesh_continuation
 
@@ -211,7 +212,8 @@ def test_native_mesh_saved_candidate_continues_to_handoff_and_resume(tmp_path, m
     continued = tmp_path / "continued"
     script.write_text(json.dumps([
         *([_response("new1", "read_mesh_worker", {"task_id": "unfinished"})] if worker_count else []),
-        _response("new2", "finish_bim", {"candidate": "candidate_01", "reviews_json": json.dumps({
+        _response("new2", "finish_bim", {"candidate": "candidate_01",
+            "inspection_json": json.dumps(synthetic_inspection()), "reviews_json": json.dumps({
             "mesh_review": {"coverage": "whole_building", "summary": "synthetic continuation only",
                 "overlay_ids": ["overlay_001"]}})})]), encoding="utf-8")
     args = runtime_entry.parser().parse_args(["--out", str(continued), *common,
@@ -237,6 +239,13 @@ def test_native_mesh_saved_candidate_continues_to_handoff_and_resume(tmp_path, m
     assert imported["effective_limits"]["model_calls"] == requested.model_calls - source_model_calls
     assert imported["effective_limits"]["tool_calls"] == requested.tool_calls - len(source_tool_names)
     assert imported["effective_limits"]["seconds"] is None
+    clock = imported["input_manifest_timing_rebase"]
+    assert clock["source_sha256"] == clock["destination_sha256"]
+    assert (continued / "bim/inputs.json").read_bytes() == (original / "bim/inputs.json").read_bytes()
+    status = json.loads((continued / "bim/.harness_tmp/budget_status.json").read_bytes())
+    assert status["continuation_clock"] == clock
+    assert status["started_epoch"] == clock["started_epoch"] > json.loads(
+        (original / "bim/inputs.json").read_bytes())["started_epoch"]
     args.continue_from = args.source_events_sha256 = None
     args.resume = True
     resumed = asyncio.run(runtime_entry.execute(args))

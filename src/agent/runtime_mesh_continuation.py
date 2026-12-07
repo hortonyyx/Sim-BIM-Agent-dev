@@ -222,14 +222,9 @@ class MeshContinuation:
             copied[relative] = digest
         for name, value in (("guide.txt", self.guide), ("task.txt", self.task)):
             (self.destination / name).write_text(value, encoding="utf-8")
-        # Only execution timing is rebased. Geometry, assumptions, observations
-        # and model conversation remain byte-for-byte prior accepted work.
+        # The original input bytes bind both saved candidates and reviews.
+        # Rebase the execution clock in the runtime ledger only.
         manifest_path = self.destination / "bim" / "inputs.json"
-        manifest = json.loads(manifest_path.read_bytes())
-        manifest["started_epoch"] = started_epoch
-        manifest["time_budget_seconds"] = self.limits.seconds
-        manifest["deadline_epoch"] = started_epoch + self.limits.seconds if self.limits.seconds is not None else None
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         self.record.update(copied_files=copied, excluded_failed_packaging=excluded,
             input_manifest_timing_rebase={"source_sha256": copied["bim/inputs.json"],
                 "destination_sha256": file_hash(manifest_path), "started_epoch": started_epoch,

@@ -492,7 +492,8 @@ class Toolkit:
         return self.run / candidate
 
     def remaining_seconds(self):
-        deadline = self.manifest.get("deadline_epoch")
+        from scripts.tool_scripts.bim_agent_budget import execution_budget
+        _, deadline, _ = execution_budget(self)
         return max(0, round(deadline - time.time())) if deadline else None
 
     def located_heights(self, candidate, current_state=None, *, compact=True):

@@ -121,8 +121,15 @@ def test_domain_provider_tracks_live_role_guidance_without_changing_single_model
     from src.agent.version_fingerprints import domain_fingerprints
     from src.agent.runtime_roles.guidance import ROLE_GUIDANCE
     before = asyncio.run(domain_fingerprints())
-    assert len(before["mode_fingerprints"]) == 9
-    assert {"mesh_workers/coordinator", "mesh_workers/observer"} <= set(before["mode_fingerprints"])
+    assert set(before["mode_fingerprints"]) == {
+        "single_model/coordinator", "single_model/coordinator_mesh",
+        "single_model/readonly", "single_model/readonly_mesh",
+        "mesh_workers/coordinator", "mesh_workers/observer",
+        "role_division/coordinator", "role_division/plan_reader", "role_division/elevation_reader",
+        "orchestrator/native/coordinator", "orchestrator/native/coordinator_mesh",
+        "orchestrator/dsh/coordinator", "orchestrator/dsh/coordinator_mesh",
+        "orchestrator/readonly", "orchestrator/readonly_mesh",
+    }
     monkeypatch.setitem(ROLE_GUIDANCE, "plan_reader", ROLE_GUIDANCE["plan_reader"] + "\nChanged instruction.")
     after = asyncio.run(domain_fingerprints())
     assert [name for name in before["mode_fingerprints"]
