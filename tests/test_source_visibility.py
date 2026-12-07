@@ -131,3 +131,75 @@ def test_interior_door_visible_from_either_room_and_reciprocal_host(tmp_path, x,
         assert door['scoped_host_boundary_ids'] == [host]
         assert len(door['host_boundary_ids']) == 2
         assert door['visibility']['visible_edge_samples'] > 0
+
+
+def test_overlay_reuses_only_full_exterior_for_exact_saved_candidate(tmp_path, monkeypatch):
+    import hashlib
+    import os
+    from types import SimpleNamespace
+
+    from scripts.tool_scripts.bim_agent_mesh import save_mesh_overlay
+    from src.agent.geometry import mesh_bim_frame
+
+    mesh = tmp_path/'assets'/'input.glb'
+    mesh.parent.mkdir()
+    mesh.write_bytes(b'frozen mesh')
+    digest = hashlib.sha256(mesh.read_bytes()).hexdigest()
+    saved = source(tmp_path)
+    saved['mesh_frame']['mesh_sha256'] = digest
+    saved['source_model_sha256'] = _digest({k: v for k,v in saved.items() if k != 'source_model_sha256'})
+    path = tmp_path/'candidate'/'source_model.json'
+    path.write_text(json.dumps(saved), encoding='utf-8')
+    second = tmp_path/'candidate_02'/'source_model.json'
+    second.parent.mkdir()
+    second.write_bytes(path.read_bytes())
+    kit = SimpleNamespace(run=tmp_path, candidate_path=lambda name: tmp_path/name,
+                          manifest={'mesh_input': {'sha256': digest}}, log=lambda *args: None)
+    folder = tmp_path/'mesh_observations'
+    folder.mkdir()
+    original = Image.new('RGB', (200,200), 'white')
+    meta = observation()
+    meta['mesh_sha256'] = digest
+    for name, yaw in [('mesh_001', 0), ('mesh_002', 90)]:
+        meta['source_coordinate_transform']['yaw_degrees_counterclockwise_about_positive_z'] = yaw
+        (folder/f'{name}.json').write_text(json.dumps(meta), encoding='utf-8')
+        original.save(folder/f'{name}.png')
+    expected_image, expected = render_mesh_bim_overlay(original, meta, saved, visibility='visible')
+    calls = []
+    clip = mesh_bim_frame._wall_parts
+
+    def counted(*args):
+        calls.append(args[-1])
+        return clip(*args)
+
+    monkeypatch.setattr(mesh_bim_frame, '_wall_parts', counted)
+    save_mesh_overlay(kit, 'candidate', 'mesh_001')
+    save_mesh_overlay(kit, 'candidate', 'mesh_002')
+    assert calls == [True]
+    record = json.loads((tmp_path/'mesh_overlays'/'overlay_002.json').read_bytes())
+    assert all(record[key] == value for key,value in expected.items())
+    assert record['observation'] == 'mesh_002'
+    assert record['source_file_sha256'] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert record['observation_image_sha256'] == hashlib.sha256((folder/'mesh_002.png').read_bytes()).hexdigest()
+    assert record['observation_metadata_sha256'] == hashlib.sha256((folder/'mesh_002.json').read_bytes()).hexdigest()
+    with Image.open(tmp_path/record['image_file']) as image:
+        assert image.tobytes() == expected_image.tobytes()
+    save_mesh_overlay(kit, 'candidate', 'mesh_001', floor_id='F1')
+    save_mesh_overlay(kit, 'candidate', 'mesh_001', boundary_ids=[saved['opening_hosts']['rear'][0]])
+    save_mesh_overlay(kit, 'candidate', 'mesh_001', exterior_only=False)
+    save_mesh_overlay(kit, 'candidate', 'mesh_001', visibility='xray')
+    assert calls == [True, True, True, False]
+    save_mesh_overlay(kit, 'candidate_02', 'mesh_001')
+    assert calls == [True, True, True, False, True]
+    stamp = second.stat()
+    before = second.read_bytes()
+    modified = before.replace(b'test frame', b'bad- frame')
+    assert before != modified and len(before) == len(modified)
+    second.write_bytes(modified)
+    os.utime(second, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    with pytest.raises(ValueError, match='source BIM digest mismatch'):
+        save_mesh_overlay(kit, 'candidate_02', 'mesh_001')
+    assert len(list((tmp_path/'mesh_overlays').glob('*.json'))) == 7
+    mesh.write_bytes(b'changed mesh')
+    with pytest.raises(ValueError, match='input mesh changed'):
+        save_mesh_overlay(kit, 'candidate', 'mesh_001')

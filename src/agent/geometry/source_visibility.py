@@ -44,6 +44,12 @@ def source_depth_buffer(boundaries, transform, camera, span, size, *, open_apert
     width, height = size
     eye, right, up, forward = camera_vectors(camera)
     depth = np.full((height, width), np.inf)
+    # An orthographic pixel's horizontal and vertical offsets are independent.
+    # Compute each axis once, then broadcast only the clipped surface's extent.
+    # Keep (target + horizontal) + vertical in the original arithmetic order.
+    columns = (np.asarray(camera['target']) +
+               ((np.arange(width)+.5)/width-.5)[:, None]*span['width']*right)
+    rows = (.5-(np.arange(height)+.5)/height)[:, None]*span['height']*up
     for boundary in boundaries:
         world = transform(boundary['vertices'])
         normal = polygon_normal(world)
@@ -68,10 +74,7 @@ def source_depth_buffer(boundaries, transform, camera, span, size, *, open_apert
         for vertices in (open_apertures or {}).get(boundary.get('id'), []):
             hole = project_points(transform(vertices), camera, span, size)
             draw.polygon([tuple(p) for p in hole-lo], fill=0)
-        rows, cols = np.mgrid[lo[1]:hi[1]+1, lo[0]:hi[0]+1]
-        plane = (np.asarray(camera['target']) +
-                 ((cols+.5)/width-.5)[..., None]*span['width']*right +
-                 (.5-(rows+.5)/height)[..., None]*span['height']*up)
+        plane = columns[None, lo[0]:hi[0]+1] + rows[lo[1]:hi[1]+1, None]
         distances = (world[0]-plane) @ normal / denominator
         z = (plane-eye) @ forward + distances
         valid = np.asarray(mask_image, dtype=bool) & (z > 0)

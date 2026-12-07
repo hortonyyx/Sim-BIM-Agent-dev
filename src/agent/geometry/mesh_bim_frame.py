@@ -6,6 +6,8 @@ the candidate to the mesh or establishes surveyed placement.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 import math
 import re
 from types import SimpleNamespace
@@ -38,10 +40,14 @@ def validate_mesh_frame(value):
     return copy.deepcopy(value)
 
 
-def rotate_points(points, yaw):
+def _rotation(yaw):
     angle = math.radians(yaw)
     c, s = math.cos(angle), math.sin(angle)
-    return np.asarray(points, dtype=float) @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])
+    return np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])
+
+
+def rotate_points(points, yaw):
+    return np.asarray(points, dtype=float) @ _rotation(yaw)
 
 
 def source_to_observation(points, frame, observation_yaw):
@@ -56,13 +62,65 @@ def observation_to_source(points, frame, observation_yaw):
     return rotate_points(points, frame['yaw_degrees'] - observation_yaw) + frame['translation_m']
 
 
-def render_mesh_bim_overlay(picture, observation, source, *, floor_id=None, exterior_only=True,
-                            visibility='xray', boundary_ids=None):
-    """Project saved source edges with explicit X-ray or source visibility semantics."""
+class SavedOverlaySource:
+    """One toolkit-local, content-bound source snapshot, never a rendered view."""
+
+    def __init__(self, path, raw, digest):
+        self.path = path
+        self.file_sha256 = digest
+        self.model = json.loads(raw)
+        self.exterior = None
+
+    @classmethod
+    def read(cls, path, previous=None):
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if previous is not None and previous.path == path and previous.file_sha256 == digest:
+            return previous
+        return cls(path, raw, digest)
+
+
+def _wall_parts(source, bounds, exterior_only):
     from shapely.ops import unary_union
 
     from src.agent.geometry.surfaces import wall_frame, lift_from_wall, project_to_wall
     from src.agent.geometry.source_bim import _parts, _wall_polygon
+    boundary_parts = []
+    relations = {}
+    if exterior_only:
+        for relation in source.get('boundary_relations', []):
+            for identity in dict.fromkeys(relation.get('boundary_ids', [])):
+                relations.setdefault(identity, []).append(relation)
+    for boundary in bounds:
+        if not exterior_only:
+            boundary_parts.append({**boundary, 'holes': boundary.get('holes', [])})
+            continue
+        origin = boundary['vertices'][0][:2]
+        direction, _ = wall_frame(origin, boundary['vertices'][1][:2])
+        parent = _wall_polygon(SimpleNamespace(vertices=boundary['vertices'], holes=boundary.get('holes', [])))
+        contacts = []
+        for relation in relations.get(boundary['id'], ()):
+            for region in relation.get('regions', []):
+                patch = project_to_wall(region['vertices'], origin, direction)
+                if region.get('holes'):
+                    patch = patch.difference(unary_union(
+                        [project_to_wall(hole, origin, direction) for hole in region['holes']]))
+                contacts.append(patch)
+        contact = unary_union(contacts)
+        exterior = parent.difference(contact) if contacts else parent
+        for part in _parts(exterior):
+            boundary_parts.append({
+                **boundary,
+                'vertices': lift_from_wall(list(part.exterior.coords)[:-1], origin, direction),
+                'holes': [lift_from_wall(list(ring.coords)[:-1], origin, direction)
+                          for ring in part.interiors],
+            })
+    return boundary_parts
+
+
+def render_mesh_bim_overlay(picture, observation, source, *, floor_id=None, exterior_only=True,
+                            visibility='xray', boundary_ids=None):
+    """Project saved source edges with explicit X-ray or source visibility semantics."""
     from src.agent.geometry.source_model import _digest
     from src.agent.geometry.source_visibility import (
         camera_vectors, polygon_normal, source_depth_buffer, visible_edge_segments,
@@ -70,6 +128,9 @@ def render_mesh_bim_overlay(picture, observation, source, *, floor_id=None, exte
 
     if visibility not in {'xray', 'visible'}:
         raise ValueError('visibility must be visible or xray')
+    saved = source if isinstance(source, SavedOverlaySource) else None
+    if saved is not None:
+        source = saved.model
     all_boundaries = {b['id']: b for b in source['boundaries']}
     if boundary_ids is not None:
         if (not isinstance(boundary_ids, list) or not boundary_ids or
@@ -100,34 +161,23 @@ def render_mesh_bim_overlay(picture, observation, source, *, floor_id=None, exte
                 and (not exterior_only or o['exterior'])
                 and (boundary_ids is None or boundary_ids.intersection(
                     source.get('opening_hosts', {}).get(o['id'], [o['host_boundary_id']])))]
-    boundary_parts = []
-    for boundary in bounds:
-        if not exterior_only:
-            boundary_parts.append({**boundary, 'holes': boundary.get('holes', [])})
-            continue
-        origin = boundary['vertices'][0][:2]
-        direction, _ = wall_frame(origin, boundary['vertices'][1][:2])
-        parent = _wall_polygon(SimpleNamespace(vertices=boundary['vertices'], holes=boundary.get('holes', [])))
-        contacts = []
-        for relation in source.get('boundary_relations', []):
-            if boundary['id'] not in relation.get('boundary_ids', []):
-                continue
-            for region in relation.get('regions', []):
-                patch = project_to_wall(region['vertices'], origin, direction)
-                if region.get('holes'):
-                    patch = patch.difference(unary_union(
-                        [project_to_wall(hole, origin, direction) for hole in region['holes']]))
-                contacts.append(patch)
-        contact = unary_union(contacts)
-        exterior = parent.difference(contact) if contacts else parent
-        for part in _parts(exterior):
-            boundary_parts.append({
-                **boundary,
-                'vertices': lift_from_wall(list(part.exterior.coords)[:-1], origin, direction),
-                'holes': [lift_from_wall(list(ring.coords)[:-1], origin, direction)
-                          for ring in part.interiors],
-            })
+    # Only the full exterior selection is shared across views. Clipping is
+    # independent of the camera, unlike depth, visibility, labels and pixels.
+    reuse = saved is not None and exterior_only and floor_id is None and boundary_ids is None
+    if reuse and saved.exterior is not None:
+        boundary_parts = saved.exterior
+    else:
+        boundary_parts = _wall_parts(source, bounds, exterior_only)
+        if reuse:
+            saved.exterior = boundary_parts
     yaw = observation['source_coordinate_transform']['yaw_degrees_counterclockwise_about_positive_z']
+    # The registration was validated above and is fixed for this entire view.
+    translation = np.asarray(frame['translation_m'])
+    rotation = _rotation(yaw - frame['yaw_degrees'])
+
+    def transform(vertices):
+        return (np.asarray(vertices, dtype=float) - translation) @ rotation
+
     camera = observation['camera']
     target = np.asarray(camera['target'])
     right, up = np.asarray(camera['screen_right']), np.asarray(camera['screen_up'])
@@ -144,13 +194,12 @@ def render_mesh_bim_overlay(picture, observation, source, *, floor_id=None, exte
                 continue
             for host in source.get('opening_hosts', {}).get(aperture['id'], [aperture['host_boundary_id']]):
                 open_apertures.setdefault(host, []).append(aperture['vertices'])
-        depth = source_depth_buffer(source['boundaries'],
-            lambda vertices: source_to_observation(vertices, frame, yaw),
-            camera, span, (width, height), open_apertures=open_apertures)
+        depth = source_depth_buffer(source['boundaries'], transform, camera, span,
+                                    (width, height), open_apertures=open_apertures)
     rows = []
     for obj in boundary_parts + openings:
         source_rings = [obj['vertices'], *obj.get('holes', [])]
-        world_rings = [source_to_observation(ring, frame, yaw) for ring in source_rings]
+        world_rings = [transform(ring) for ring in source_rings]
         screen_rings = []
         for world in world_rings:
             delta = world - target
@@ -166,7 +215,7 @@ def render_mesh_bim_overlay(picture, observation, source, *, floor_id=None, exte
         visibility_record = {'mode': visibility}
         if visibility == 'visible':
             facing_hosts = [identity for identity in scoped_hosts if polygon_normal(
-                source_to_observation(all_boundaries[identity]['vertices'], frame, yaw)) @ forward < -1e-8]
+                transform(all_boundaries[identity]['vertices'])) @ forward < -1e-8]
             # Interior observations see the inside of outward-oriented source
             # walls. Depth, not the arbitrary opening owner, decides visibility.
             facing = bool(facing_hosts) or not exterior_only
@@ -195,7 +244,7 @@ def render_mesh_bim_overlay(picture, observation, source, *, floor_id=None, exte
                 draw.line(points + points[:1], fill=color, width=2)
         rows.append({'id': obj['id'], 'kind': kind,
                      'host_boundary_id': host_id, 'space_id': host['space_id'],
-                     'host_boundary_ids': hosts, 'scoped_host_boundary_ids': scoped_hosts,
+                     'host_boundary_ids': list(hosts), 'scoped_host_boundary_ids': scoped_hosts,
                      'visibility': visibility_record,
                      'observation_xyz': world_rings[0].tolist(),
                      'projected_pixels': screen_rings[0].tolist(),

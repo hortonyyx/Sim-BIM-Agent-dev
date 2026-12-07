@@ -36,7 +36,7 @@ def save_mesh_overlay(toolkit, candidate, observation, *, floor_id=None,
     Shared by the observation tool and save feedback; never reuses an old BIM
     overlay as evidence for a new source.
     """
-    from src.agent.geometry.mesh_bim_frame import render_mesh_bim_overlay
+    from src.agent.geometry.mesh_bim_frame import SavedOverlaySource, render_mesh_bim_overlay
     record = toolkit.manifest.get('mesh_input') or {}
     asset_path = toolkit.run / 'assets' / 'input.glb'
     if not record or hashlib.sha256(asset_path.read_bytes()).hexdigest() != record['sha256']:
@@ -45,13 +45,16 @@ def save_mesh_overlay(toolkit, candidate, observation, *, floor_id=None,
     if observation not in {p.stem for p in folder.glob('mesh_*.json')}:
         raise ValueError('unknown mesh observation; first call view_mesh')
     prefix = folder / observation
-    metadata = json.loads(prefix.with_suffix('.json').read_bytes())
+    metadata_bytes = prefix.with_suffix('.json').read_bytes()
+    metadata = json.loads(metadata_bytes)
     source_path = toolkit.candidate_path(candidate) / 'source_model.json'
-    source = json.loads(source_path.read_bytes())
-    with PILImage.open(prefix.with_suffix('.png')) as original:
+    source = SavedOverlaySource.read(source_path, getattr(toolkit, '_mesh_overlay_source', None))
+    image_bytes = prefix.with_suffix('.png').read_bytes()
+    with PILImage.open(io.BytesIO(image_bytes)) as original:
         picture, overlay = render_mesh_bim_overlay(original, metadata, source,
             floor_id=floor_id, exterior_only=exterior_only,
             visibility=visibility, boundary_ids=boundary_ids)
+    toolkit._mesh_overlay_source = source
     folder = toolkit.run / 'mesh_overlays'
     folder.mkdir(exist_ok=True)
     indices = [int(p.stem[len('overlay_'):]) for p in folder.glob('overlay_*.json')
@@ -62,9 +65,9 @@ def save_mesh_overlay(toolkit, candidate, observation, *, floor_id=None,
     overlay.update(candidate=candidate, observation=observation, overlay_id=overlay_id,
         image_file=image_path.relative_to(toolkit.run).as_posix(),
         image_sha256=hashlib.sha256(image_path.read_bytes()).hexdigest(),
-        observation_metadata_sha256=hashlib.sha256(prefix.with_suffix('.json').read_bytes()).hexdigest(),
-        observation_image_sha256=hashlib.sha256(prefix.with_suffix('.png').read_bytes()).hexdigest(),
-        source_file_sha256=hashlib.sha256(source_path.read_bytes()).hexdigest())
+        observation_metadata_sha256=hashlib.sha256(metadata_bytes).hexdigest(),
+        observation_image_sha256=hashlib.sha256(image_bytes).hexdigest(),
+        source_file_sha256=source.file_sha256)
     (folder / f'{overlay_id}.json').write_text(json.dumps(overlay, indent=2) + '\n')
     from scripts.tool_scripts.bim_agent_replies import compact_reply
     summary = compact_reply(toolkit.run, 'overlay_mesh_candidate',
