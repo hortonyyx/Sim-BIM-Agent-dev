@@ -380,3 +380,145 @@ def test_ws_upstream_falls_back_only_for_definitive_pre_output_rejections(ws, fa
             assert not sent_http and sock.closed
         assert transport.safe_to_repeat is False and transport.last_failure is None
         assert 'fixture-only-token' not in json.dumps(log)
+
+
+@pytest.mark.parametrize('mode', ['same', 'auth', 'session', 'input', 'turn', 'restart',
+                                  'malformed', 'handshake', 'second_disconnect', 'no_digest'])
+def test_only_verified_same_session_delta_disconnect_can_seed_one_fresh_socket(ws, mode):
+    from src.dsh_runtime.relay import encoded, digest
+    from src.dsh_runtime.ws_responses import upstream
+
+    socket, old, _, log = ws
+    body = _first_turn(ws)
+    fresh, http = _Socket(), []
+    headers = dict(_HEADERS)
+
+    def connect(*args, **kwargs):
+        assert old.closed
+        if mode == 'handshake':
+            raise OSError('offline')
+        return fresh
+
+    def fallback(request):
+        http.append(json.loads(request.content))
+        return httpx.Response(200, content=b'data: {"type":"response.completed"}\n\n')
+
+    def exchange(turn, *, recovering=False):
+        transport.turn = turn
+        sha = None if mode == 'no_digest' else digest(encoded(body))
+        with upstream(transport, socket, body=body, headers=headers, timeout=httpx.Timeout(20),
+                      recovering=recovering, body_sha256=sha) as response:
+            return [json.loads(data) for _, data in provider_events(response.iter_lines())]
+
+    with httpx.Client(transport=httpx.MockTransport(fallback)) as client:
+        transport = PooledTransport('https://api.openai.com/v1/responses', socket.audit, client=client)
+        old.inbox.extend([{'type': 'response.created'},
+                          {'missing_type': 1} if mode == 'malformed' else ConnectionResetError()])
+        with pytest.raises(httpx.RemoteProtocolError):
+            exchange(2)
+        assert old.closed and len(old.sent) == 2 and not http
+        assert socket.parent is None and not transport.safe_to_repeat
+        socket.connect = connect
+        if mode == 'auth':
+            headers['Authorization'] = 'Bearer other'
+        elif mode == 'session':
+            headers['session_id'] = 'other'
+        elif mode == 'input':
+            body['input'][-1]['output'] = 'changed'
+        elif mode == 'restart':
+            socket.close()
+        if mode == 'second_disconnect':
+            fresh.inbox.extend([{'type': 'response.created'}, ConnectionResetError()])
+            with pytest.raises(httpx.RemoteProtocolError):
+                exchange(3, recovering=True)
+            assert fresh.closed and len(fresh.sent) == 1 and not http
+            assert 'previous_response_id' not in fresh.sent[0]
+            exchange(4, recovering=True)
+            assert http == [body] and socket.parent is None
+        elif mode != 'same':
+            exchange(4 if mode == 'turn' else 3, recovering=True)
+            assert not fresh.sent and http == [body] and socket.parent is None
+        else:
+            fresh.inbox.append(_completed(3))
+            assert exchange(3, recovering=True) == [_completed(3)]
+            assert fresh.sent == [{'type': 'response.create', **{k: v for k, v in body.items() if k != 'stream'}}]
+            assert socket.parent is None
+            socket.accept(body, _reply(3))
+            body['input'] += _reply(3)['output'] + [_receipt(3)]
+            fresh.inbox.append(_completed(4))
+            assert exchange(4) == [_completed(4)]
+            assert not http and fresh.sent[-1]['previous_response_id'] == 'resp_3'
+            assert fresh.sent[-1]['input'] == [_receipt(3)]
+        assert socket.interrupted_delta is None
+        assert 'fixture-only-token' not in json.dumps(log)
+
+
+def test_relay_recovers_delta_once_through_native_checkpoint_then_appends(tmp_path, monkeypatch):
+    from src.dsh_runtime import lifecycle, relay
+
+    class Credential:
+        async def get_access_token(self):
+            return 'fixture-only-token'
+
+    monkeypatch.setattr(relay, 'IO_TIMEOUT', 15)
+    shared, control = tmp_path / 'shared', tmp_path / 'control'
+    session = tmp_path / 'private/dsh/session'
+    run = tmp_path / 'private/dsh/work/bim'
+    run.mkdir(parents=True)
+    shared.mkdir()
+    (run / 'inputs.json').write_text('{}')
+    (tmp_path / 'private/start.json').write_text(json.dumps({'epoch': time.time()}))
+    for name, value in {'initial-messages': [{'role': 'user', 'content': 'fixture'}],
+                        'tools': [], 'limits': {'model_calls': 5, 'tool_calls': 5, 'wall_seconds': None}}.items():
+        (shared / (name + '.json')).write_text(json.dumps(value))
+    server = relay.create_server(tmp_path, control, 'gpt-6.1-sol', Credential(), incremental=True)
+    server.auth = 'Bearer local-fixture'
+    old, fresh = _Socket(), _Socket()
+    old.inbox.extend([_completed(1), {'type': 'response.created'}, ConnectionResetError()])
+    # Stop the fixture explicitly after observing the next incremental request.
+    fresh.inbox.extend([_completed(3), {'type': 'error', 'status': 403, 'error': {'code': 'fixture_end'}}])
+    sockets = iter([old, fresh])
+    server.responses_socket.connect = lambda *args, **kwargs: next(sockets)
+    server.transport.client.close()
+    server.transport.client = httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail('unexpected HTTP')))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def host(case, directory, config, url, nonce, attempt, mode):
+        assert attempt in (1, 2) and bool(mode) == (attempt == 2)
+        with httpx.Client(trust_env=False) as client:
+            def post(items):
+                raw = {'model': relay.MODEL, 'stream': True, 'reasoning': {'effort': 'high'},
+                       'input': items, 'tools': []}
+                return client.post(url, headers={'Authorization': server.auth}, json=raw)
+
+            if attempt == 1:
+                assert 'response.completed' in post([]).text
+                assert 'response.created' in post([_receipt(1)]).text
+            else:
+                marker = {'role': 'user', 'content': [{'type': 'input_text', 'text': relay.RESUME_MARKER}]}
+                assert 'response.completed' in post([_receipt(1), marker]).text
+                assert post([_receipt(3)]).status_code == 403
+        out = lifecycle.attempt_directory(directory, attempt)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / 'events.jsonl').write_text('{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"error"}}\n')
+        return 1
+
+    try:
+        url = f'http://127.0.0.1:{server.server_port}/dsh/v1/responses'
+        result = lifecycle.drive(tmp_path, session, {}, server, url, '', 1, False, host, wait=lambda _: None)
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.responses_socket.close()
+        server.transport.client.close()
+    assert result['model_requests'] == 4 and result['automatic_recoveries'] == 1
+    assert result['tool_calls_reserved'] == 2 and result['failure']['code'] == 'fixture_end'
+    assert len(old.sent) == len(fresh.sent) == 2 and old.closed
+    assert old.sent[1]['previous_response_id'] == 'resp_1'
+    assert 'previous_response_id' not in fresh.sent[0]
+    assert fresh.sent[0]['input'] == old.sent[0]['input'] + _reply(1)['output'] + [_receipt(1)]
+    assert fresh.sent[1]['previous_response_id'] == 'resp_3' and fresh.sent[1]['input'] == [_receipt(3)]
+    audit = [json.loads(line) for line in (control / 'relay.jsonl').read_bytes().splitlines()]
+    requests = [row for row in audit if row['event'] == 'request']
+    assert requests[1]['body_sha256'] == requests[2]['body_sha256']
+    assert [row['turn'] for row in audit if row['event'] == 'websocket_recovery_reconnect'] == [3]

@@ -28,6 +28,10 @@ def _settings(body):
     return {k: v for k, v in body.items() if k != 'input'}
 
 
+def _auth(headers):
+    return {k: headers[k] for k in ('Authorization', 'session_id')}
+
+
 def _remaining(deadline):
     left = deadline - time.monotonic()
     if left <= 0:
@@ -42,8 +46,10 @@ class _Events:
     status_code = 200
     headers = {}
 
-    def __init__(self, owner, first, deadline):
+    def __init__(self, owner, first, deadline, *, incremental=False):
         self.owner, self.first, self.deadline = owner, first, deadline
+        self.incremental = incremental
+        self.interrupted_delta = False
 
     def iter_lines(self):
         item = self.first
@@ -56,7 +62,13 @@ class _Events:
             yield ''
             if kind in _TERMINAL:
                 return
-            item = self.owner.receive(self.deadline)
+            try:
+                item = self.owner.receive(self.deadline)
+            except httpx.RemoteProtocolError as exc:
+                # Only an actual disconnect while reading a live delta. A bad
+                # frame, a provider rejection or a caller error is ineligible.
+                self.interrupted_delta = self.incremental and isinstance(exc.__cause__, _CLOSED)
+                raise
 
 
 class ResponsesSocket:
@@ -66,12 +78,14 @@ class ResponsesSocket:
         self.audit = audit
         self.connect = connect
         self.sock = self.parent = self.completed = self.scope = None
+        self.interrupted_delta = None
         self.created = 0
         self.disabled = False
 
     def close(self):
         sock, self.sock = self.sock, None
         self.parent = self.completed = self.scope = None
+        self.interrupted_delta = None
         if sock is not None:
             try:
                 sock.close()
@@ -104,7 +118,7 @@ class ResponsesSocket:
         if 'previous_response_id' in body or not isinstance(body.get('input'), list):
             raise ValueError('Expected complete, stateless Responses input')
         deadline = time.monotonic() + (timeout.read or 1500)
-        auth = {k: headers[k] for k in ('Authorization', 'session_id')}
+        auth = _auth(headers)
         scope = _hash(auth)
         if self.sock is not None and (scope != self.scope or time.monotonic() - self.created >= 3300
                 or getattr(getattr(self.sock, 'state', None), 'name', 'OPEN') != 'OPEN'):
@@ -145,7 +159,7 @@ class ResponsesSocket:
                        items=len(frame['input']))
             first = self.receive(deadline)
             if first['type'] != 'error':
-                return _Events(self, first, deadline)
+                return _Events(self, first, deadline, incremental=delta)
             error = first.get('error') if isinstance(first.get('error'), dict) else first
             code = error.get('code')
             # Only a definitive refusal before any output can be resubmitted.
@@ -164,14 +178,24 @@ class ResponsesSocket:
 
 
 @contextmanager
-def upstream(transport, socket, *, body, headers, timeout, force_http=False):
+def upstream(transport, socket, *, body, headers, timeout, force_http=False,
+             recovering=False, body_sha256=None):
     """Never switch transports on a possibly submitted request."""
     transport.last_failure = None
     transport.safe_to_repeat = False
     if socket is not None:
-        if force_http:
+        # A transport hint only. The native host must already have verified
+        # and admitted a separate recovery request. Never reuse a dead parent.
+        hint, socket.interrupted_delta = socket.interrupted_delta, None
+        if recovering or force_http:
             socket.close()
-        else:
+        if recovering and not force_http:
+            force_http = not (hint and hint == (transport.turn - 1, body_sha256, _hash(_auth(headers))))
+            if not force_http:
+                transport.audit('websocket_recovery_reconnect', turn=transport.turn,
+                                prior_turn=transport.turn - 1)
+        if not force_http:
+            result = None
             try:
                 result = socket.open(body, headers, timeout, transport.turn)
                 if result is not None:
@@ -179,6 +203,8 @@ def upstream(transport, socket, *, body, headers, timeout, force_http=False):
                     return
             except Exception:
                 socket.close()
+                if isinstance(result, _Events) and result.interrupted_delta and body_sha256:
+                    socket.interrupted_delta = (transport.turn, body_sha256, _hash(_auth(headers)))
                 raise
     data = _text(body).encode()
     transport.audit('upstream_payload', turn=transport.turn, protocol='http', incremental=False,
