@@ -81,6 +81,7 @@ class ResponsesSocket:
         self.interrupted_delta = None
         self.created = 0
         self.disabled = False
+        self.write_failures = 0
 
     def close(self):
         sock, self.sock = self.sock, None
@@ -152,7 +153,15 @@ class ResponsesSocket:
                 self.sock.send(payload)
             except _CLOSED as exc:
                 self.close()
+                # The failed frame may have reached the provider. Leave its
+                # recovery to the host, but avoid cycling back from HTTP to a
+                # broken socket route on every subsequent turn of this case.
+                self.write_failures += 1
+                if self.write_failures >= 2:
+                    self.disabled = True
+                    self.audit('websocket_unavailable', turn=turn, reason='repeated_write_failure')
                 raise httpx.WriteError('Responses WebSocket write interrupted') from exc
+            self.write_failures = 0
             self.audit('upstream_payload', turn=turn, protocol='websocket', incremental=delta,
                        new_connection=fresh and attempt == 1, attempt=attempt,
                        bytes=len(payload.encode()), send_s=time.monotonic()-start,

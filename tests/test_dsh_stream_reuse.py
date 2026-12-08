@@ -222,6 +222,66 @@ def test_ws_failed_handshake_returns_control_before_any_request_is_sent():
         transport.close()
 
 
+def test_repeated_ws_write_failure_keeps_later_turns_on_http_without_inline_retry(ws):
+    from src.dsh_runtime.ws_responses import upstream
+
+    socket, first, _, log = ws
+    body = _first_turn(ws)
+    second, http = _Socket(), []
+
+    def interrupted(text):
+        raise ConnectionResetError('fixture-only-token')
+
+    def fallback(request):
+        http.append(json.loads(request.content))
+        return httpx.Response(200, content=b'data: {"type":"response.completed"}\n\n')
+
+    def exchange(turn, *, recovering=False):
+        transport.turn = turn
+        with upstream(transport, socket, body=body, headers=_HEADERS, timeout=httpx.Timeout(20),
+                      recovering=recovering) as response:
+            list(provider_events(response.iter_lines()))
+
+    first.send = second.send = interrupted
+    socket.connect = lambda *a, **kw: second
+    with httpx.Client(transport=httpx.MockTransport(fallback)) as client:
+        transport = PooledTransport('https://api.openai.com/v1/responses', socket.audit, client=client)
+        with pytest.raises(httpx.WriteError):
+            exchange(2)
+        assert first.closed and not socket.disabled and not http
+        exchange(3, recovering=True)
+        with pytest.raises(httpx.WriteError):
+            exchange(4)
+        assert second.closed and socket.disabled and http == [body]
+        assert socket.parent is None and not transport.safe_to_repeat
+        socket.connect = lambda *a, **kw: pytest.fail('unexpected reconnect')
+        exchange(5, recovering=True)
+        exchange(6)
+        assert http == [body] * 3
+        assert [f for e, f in log if e == 'websocket_unavailable'] == [
+            {'turn': 4, 'reason': 'repeated_write_failure'}]
+        assert 'fixture-only-token' not in json.dumps(log)
+
+
+def test_successful_ws_send_breaks_the_write_failure_streak(ws):
+    socket, first, _, _ = ws
+    second = _Socket()
+
+    def interrupted(text):
+        raise BrokenPipeError()
+
+    first.send = interrupted
+    with pytest.raises(httpx.WriteError):
+        _events(socket, _body(), 1)
+    socket.connect = lambda *a, **kw: second
+    second.inbox.append(_completed(2))
+    assert _events(socket, _body(), 2) == [_completed(2)]
+    second.send = interrupted
+    with pytest.raises(httpx.WriteError):
+        _events(socket, _body(), 3)
+    assert not socket.disabled
+
+
 def test_ws_missing_parent_replays_once_before_exposing_any_events(ws):
     transport, sock, _, _ = ws
     body = _first_turn(ws)
