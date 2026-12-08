@@ -203,6 +203,59 @@ def _region_record(entry: dict) -> dict:
     }
 
 
+def verified_unknown_enclosure_warning(source: dict) -> bool:
+    """Recognize only the warning emitted for documented unknown enclosure regions."""
+    try:
+        validation = source["validation"]
+        enclosure = source["source_enclosure"]
+        findings = validation["findings"]
+        if (source["schema_version"] != _OUTPUT_SCHEMA or validation["status"] != "warning"
+                or enclosure["schema_version"] != "source_enclosure_applied_v1"
+                or not isinstance(findings, list) or len(findings) != 1
+                or findings[0]["severity"] != "warning" or findings[0]["code"] != "source.enclosure_unknown"):
+            return False
+        declaration = enclosure["declaration"]
+        if (declaration["schema_version"] != _INPUT_SCHEMA
+                or enclosure["declaration_sha256"] != _digest(declaration)):
+            return False
+        observations = [(row["boundary_id"], row["scope"], _evidence(row, target=row["boundary_id"]),
+                         row.get("vertices") if row["scope"] == "partial" else None)
+                        for row in declaration["boundaries"] if row["condition"] == "unknown"]
+        declared = defaultdict(list)
+        for entry in enclosure["applications"]:
+            if entry["target_type"] == "boundary" and entry["condition"] == "unknown":
+                observations.remove((entry["target_id"], entry["scope"], _evidence(entry, target=entry["target_id"]),
+                                     entry["vertices"] if entry["scope"] == "partial" else None))
+                declared[entry["target_id"]].append((entry["scope"], _region_record(entry)))
+        if observations or not declared or findings[0]["boundary_ids"] != sorted(declared):
+            return False
+        for boundary in source["boundaries"]:
+            bid = boundary["id"]
+            regions = [r for r in boundary["enclosure_regions"] if r["condition"] == "unknown"]
+            if not regions:
+                if boundary["enclosure"] == "unknown":
+                    return False
+                continue
+            if bid not in declared:
+                return False
+            if boundary["enclosure"] == "unknown" and boundary["kind"] == "unknown":
+                if len(boundary["enclosure_regions"]) != 1 or regions[0]["vertices"] != boundary["vertices"]:
+                    return False
+                scope = "whole"
+            elif boundary["enclosure"] == "mixed" and boundary["kind"] == "physical":
+                scope = "partial"
+            else:
+                return False
+            for region in regions:
+                _evidence(region, target=bid)
+                declared[bid].remove((scope, region))
+            if declared.pop(bid):
+                return False
+        return not declared
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def _declared_open_shapes(entries: list[dict]):
     return unary_union([entry["shape"] for entry in entries if entry["condition"] == "open"])
 

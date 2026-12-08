@@ -1284,8 +1284,10 @@ interpretation and remaining uncertainty","overlay_ids":["overlay_001"]}}.
 Use coverage="partial" for unfinished scope. Choose relevant current overlays;
 there is no fixed camera count or required sequence. Code binds the declaration
 to the actual source, original inputs and reviewed image bytes. This is your scope
-judgment, not an independent accuracy verdict. A current whole_building declaration
-plus source validation status='pass' and a saved viewer permits completion. Missing, partial or stale
+judgment, not an independent accuracy verdict. Completion requires a current whole_building
+declaration, a saved viewer and passing source validation. The sole accepted warning is
+source.enclosure_unknown for documented unknown boundary regions. Retain the uncertainty
+and its evidence without guessing whether the region is solid or open. Missing, partial or stale
 declarations remain useful saved handoffs but do not finish the runtime. Drawing
 floor completeness stays a separate field and may be unknown for a mesh input.
 

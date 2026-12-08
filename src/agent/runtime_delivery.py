@@ -51,6 +51,16 @@ def attest_finished_handoff(run: Path, result: dict, candidate: str) -> dict | N
         return None
 
 
+def _delivery_validation_ok(source: dict, delivery: dict) -> bool:
+    from src.agent.geometry.source_enclosure import verified_unknown_enclosure_warning
+    validation = delivery.get("source_validation")
+    if not isinstance(validation, dict) or validation != source.get("validation"):
+        return False
+    if validation.get("status") == "pass":
+        return not validation.get("findings")
+    return verified_unknown_enclosure_warning(source)
+
+
 def _attest_finished_handoff(run, result, candidate):
     from scripts.tool_scripts.bim_agent_saved_result import full_result_metadata
     from scripts.tool_scripts.bim_agent_inspection import POLICY, SCHEMA, KINDS
@@ -93,7 +103,7 @@ def _attest_finished_handoff(run, result, candidate):
                 or any(row.get("source_model_sha256") != source_hash for row in (source, selection, delivery, result))
                 or any(row.get("candidate") != candidate for row in (selection, delivery))
                 or delivery.get("selection_origin") != "agent_selected"
-                or delivery.get("source_validation", {}).get("status") != "pass"
+                or not _delivery_validation_ok(source, delivery)
                 or delivery.get("viewer") != f"{candidate}/viewer.html"
                 or delivery.get("source_model") != f"{candidate}/source_model.json"
                 or not delivery.get("viewer_exists")):
