@@ -1211,9 +1211,11 @@ def patch_parametric(toolkit, operations_json: str, *, candidate: str = "", draf
     try:
         plan, state, parent = _base(toolkit, candidate, draft)
         if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
-            raise ValueError("expected_sha must be the exact inspected plan_sha256")
+            raise ValueError("expected_plan_sha256 must be 64 lowercase hex characters. Copy plan_sha256 "
+                             "from inspect_parametric_plan for the intended candidate or draft.")
         if expected_sha != state["plan_sha256"]:
-            raise ValueError("stale expected_sha; inspect the intended base before patching")
+            raise ValueError("stale expected_plan_sha256. Use inspect_parametric_plan to verify the intended "
+                             "candidate or draft and its plan_sha256 before resubmitting changes.")
         admitted = True
         base = _patch_base(candidate, state, expected_sha)
         operations = _load_operations(operations_json)

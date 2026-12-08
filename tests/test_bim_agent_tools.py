@@ -1410,6 +1410,20 @@ def _parametric_file_hashes(path):
             for p in path.rglob('*') if p.is_file()}
 
 
+@pytest.mark.parametrize("sha, message", [("a" * 63, "64 lowercase hex"), ("b" * 65, "64 lowercase hex"),
+                                          ("0" * 64, "stale")])
+def test_patch_rejects_wrong_base_with_public_parameter_and_recovery_tool(tmp_path, sha, message):
+    from scripts.tool_scripts.bim_agent_parametric import build_parametric, patch_parametric
+    toolkit = _ParametricFunctionToolkit(tmp_path / "run")
+    first = build_parametric(toolkit, json.dumps(_parametric_function_plan()))
+    before = _parametric_file_hashes(toolkit.run)
+    result = patch_parametric(toolkit, "[]", candidate=first["candidate"], expected_sha=sha)
+    assert result["status"] == "error"
+    assert message in result["error"] and "expected_plan_sha256" in result["error"]
+    assert "inspect_parametric_plan" in result["error"]
+    assert _parametric_file_hashes(toolkit.run) == before
+
+
 def test_parametric_function_build_inspect_and_patch_preserve_exact_base(tmp_path):
     from scripts.tool_scripts.bim_agent_parametric import build_parametric, inspect_parametric, patch_parametric
     toolkit = _ParametricFunctionToolkit(tmp_path / 'run')

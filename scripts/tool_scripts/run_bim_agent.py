@@ -307,7 +307,7 @@ class Toolkit:
         self.manifest = json.loads((self.run / "inputs.json").read_bytes())
         self.readonly = readonly
         self.revision_mesh_cache = None
-        if not readonly and self.manifest.get("model_revision") and self.manifest.get("mesh_input"):
+        if not readonly and self.manifest.get("mesh_input"):
             from scripts.tool_scripts.render_geometry_viewer import RevisionMeshCache
             self.revision_mesh_cache = RevisionMeshCache()
 

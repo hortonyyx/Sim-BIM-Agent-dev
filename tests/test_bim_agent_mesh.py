@@ -196,6 +196,34 @@ def test_precision_audit_preserves_admitted_mesh_and_viewer(tmp_path, monkeypatc
     assert (path/'source_model.json').read_bytes() == source_bytes
 
 
+def test_first_build_reuses_only_the_mesh_across_different_candidates(tmp_path, monkeypatch):
+    from src.agent.geometry.mesh_observation import MeshObservation
+    from test_bim_agent_tools import _two_room_proposal
+
+    _, run, _ = _prepare(tmp_path, monkeypatch, images=True)
+    assert runner.Toolkit(run, readonly=True).revision_mesh_cache is None
+    toolkit = runner.Toolkit(run)
+    proposal = json.loads(_two_room_proposal())
+    proposal["mesh_frame"] = {
+        "mesh_sha256": toolkit.manifest["mesh_input"]["sha256"], "yaw_degrees": 0,
+        "translation_m": [0, 0, 0], "reason": "test", "source_refs": ["fixture"],
+    }
+    original = MeshObservation.viewer_payload
+    bakes = []
+
+    def observed(self, frame):
+        bakes.append(self.path)
+        return original(self, frame)
+
+    monkeypatch.setattr(MeshObservation, "viewer_payload", observed)
+    first = run / toolkit.build(proposal)["candidate"]
+    proposal["geometry"]["floors"][0]["ceiling_height"] = 3.5
+    second = run / toolkit.build(proposal)["candidate"]
+    assert bakes == [run / "assets/input.glb"]
+    assert (first / "viewer.html").read_bytes() != (second / "viewer.html").read_bytes()
+    assert (first / "source_model.json").read_bytes() != (second / "source_model.json").read_bytes()
+
+
 def test_revision_export_and_finish_share_only_the_unchanged_textured_mesh(tmp_path, monkeypatch):
     from scripts.tool_scripts.bim_agent_inspection import finish_inspection
     from scripts.tool_scripts.render_geometry_viewer import build_viewer_html
@@ -221,7 +249,12 @@ def test_revision_export_and_finish_share_only_the_unchanged_textured_mesh(tmp_p
     grade = {"grade": 1, "reason": {"en": "Unconfirmed.", "zh": "待确认。"}, "source_refs": []}
     rule = {"kind": "space", "all": True, "spatial": grade}
     assert finish_inspection(parent, candidate, json.dumps({"rules": [rule]}))
-    assert bakes == [run / "assets/input.glb"] * 2
+    assert bakes == [run / "assets/input.glb"]
+    first_dir = run / candidate
+    display = source_view_geometry(json.loads((first_dir / "source_model.json").read_bytes()))
+    display["sim_inspection"] = json.loads((first_dir / "sim_inspection.json").read_bytes())
+    assert (first_dir / "viewer.html").read_bytes() == build_viewer_html(
+        display, mesh_path=run / "assets/input.glb").encode()
 
     snapshot = tmp_path / "snapshot"
     base_hash = digest(run / candidate / "source_model.json")

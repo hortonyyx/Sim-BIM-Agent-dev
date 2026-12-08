@@ -1667,7 +1667,7 @@ def _selection_names(data: dict, geo: dict, has_source_digest: bool) -> None:
 
 
 class RevisionMeshCache:
-    """Keep the last textured payload in memory for one revision's tool session."""
+    """Keep the last textured payload within one build or edit session."""
 
     def __init__(self):
         self._entry = None
