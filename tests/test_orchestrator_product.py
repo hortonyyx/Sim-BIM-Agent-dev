@@ -215,6 +215,14 @@ def test_dsh_resume_checks_source_bytes_even_when_original_names_match(tmp_path)
         verify_resume_inputs(manifest, materials)
 
 
+def test_dsh_domain_mcp_allows_long_finish_within_workbench_wall_time():
+    from src.dsh_runtime.launcher import OVERLAY
+
+    domain = OVERLAY.read_text(encoding="utf-8").split("serverName: sim_bim\n", 1)[1]
+    config = domain.split("- insert:", 1)[0]
+    assert "toolCallTimeoutMs: 5400000" in config.split("command:", 1)[0]
+
+
 def test_dsh_worker_call_can_use_assigned_case_wall_time():
     from src.dsh_runtime.profile import make_patch
     patch = make_patch("http://127.0.0.1", "gpt-6.1-sol", worker_args=["--model", "gpt-6.1-terra"],

@@ -5,6 +5,9 @@
       config:
         serverName: sim_bim
         transport: stdio
+        # A large finish can outlast DSH's default 60 s. The launcher still enforces
+        # the remaining case deadline, including the time spent in this tool.
+        toolCallTimeoutMs: 5400000
         command: !!js process.env.SIM_BIM_REPO + '/.venv/Scripts/python.exe'
         cwd: !!js process.env.SIM_BIM_REPO
         args: !!js >-
