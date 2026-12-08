@@ -121,12 +121,16 @@ class PooledTransport:
         self.turn = None
         self.last_failure = None
 
-    def record_failure(self, exc, *, phase, attempt, trace, response=None):
+    def record_failure(self, exc, *, phase, attempt, trace, response=None, phase_seconds=None):
         """Public metadata for the coordinator; this does not authorize replay."""
         self.last_failure = {
             **classify_failure(exc), 'phase': phase, 'attempt': attempt,
             'new_connection': any(ev.endswith('connect_tcp.started') for ev in trace),
             'trace': list(trace[-32:]), 'causes': public_error(exc),
+            # An upload failure can precede a second failure while reading headers.
+            # Neither event proves the request was never submitted.
+            'first_failed_phase': next((ev.split('.')[1] for ev in trace if ev.endswith('.failed')), None),
+            'phase_seconds': dict(phase_seconds or {}),
             'response_headers_seen': response is not None,
             'request_ids': response_ids(response) if response is not None else {},
         }
@@ -143,10 +147,21 @@ class PooledTransport:
         for attempt in range(1, len(delays) + 2):
             self.safe_to_repeat = False
             trace = []
+            phase_start, phase_seconds = {}, {}
 
             def observe(event, info):
                 if re.fullmatch(r'(connection|http11|http2)\.[a-z_]+\.(started|failed)', event):
                     trace.append(event)
+                # Only time known phases. Trace info may contain raw headers and bodies.
+                match = re.fullmatch(
+                    r'(?:connection|http11|http2)\.(connect_tcp|start_tls|send_request_headers|'
+                    r'send_request_body|receive_response_headers)\.(started|complete|failed)', event)
+                if match:
+                    phase, state = match.groups()
+                    if state == 'started':
+                        phase_start[phase] = time.monotonic()
+                    elif phase in phase_start:
+                        phase_seconds[phase] = time.monotonic() - phase_start.pop(phase)
             req = self.client.build_request(
                 method,
                 url,
@@ -163,7 +178,8 @@ class PooledTransport:
                 verified = establishing and (not started)
                 self.safe_to_repeat = verified
                 causes = public_error(exc)
-                diagnostic = self.record_failure(exc, phase='connection', attempt=attempt, trace=trace)
+                diagnostic = self.record_failure(exc, phase='connection', attempt=attempt, trace=trace,
+                                                 phase_seconds=phase_seconds)
                 cert_error = any((node['type'] == 'SSLCertVerificationError' for node in causes))
                 repeat = verified and (not cert_error) and (attempt <= len(delays))
                 wait = delays[attempt - 1] if repeat else None
@@ -182,7 +198,8 @@ class PooledTransport:
                     raise
                 self.wait(wait)
             except httpx.HTTPError as exc:
-                diagnostic = self.record_failure(exc, phase='request_or_headers', attempt=attempt, trace=trace)
+                diagnostic = self.record_failure(exc, phase='request_or_headers', attempt=attempt, trace=trace,
+                                                 phase_seconds=phase_seconds)
                 self.audit(
                     'transport_nonretryable_error',
                     turn=self.turn,
@@ -201,6 +218,7 @@ class PooledTransport:
                     turn=self.turn,
                     attempt=attempt,
                     status=response.status_code,
+                    phase_seconds=dict(phase_seconds),
                     new_connection=any((ev.endswith('connect_tcp.started') for ev in trace)),
                     request_ids=response_ids(response),
                 )
@@ -211,7 +229,7 @@ class PooledTransport:
             body_finished = True
         except httpx.HTTPError as exc:
             diagnostic = self.record_failure(exc, phase='response_body', attempt=attempt,
-                                             trace=trace, response=response)
+                                             trace=trace, response=response, phase_seconds=phase_seconds)
             self.audit(
                 'transport_stream_interrupted',
                 turn=self.turn,

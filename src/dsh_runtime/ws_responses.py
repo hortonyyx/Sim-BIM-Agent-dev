@@ -7,7 +7,7 @@ import json
 import time
 
 import httpx
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect as ws_connect
 
 from src.agent_runtime.responses import ENDPOINT
@@ -46,10 +46,9 @@ class _Events:
     status_code = 200
     headers = {}
 
-    def __init__(self, owner, first, deadline, *, incremental=False):
+    def __init__(self, owner, first, deadline, *, recovery_hint=None):
         self.owner, self.first, self.deadline = owner, first, deadline
-        self.incremental = incremental
-        self.interrupted_delta = False
+        self.recovery_hint = recovery_hint
 
     def iter_lines(self):
         item = self.first
@@ -62,13 +61,7 @@ class _Events:
             yield ''
             if kind in _TERMINAL:
                 return
-            try:
-                item = self.owner.receive(self.deadline)
-            except httpx.RemoteProtocolError as exc:
-                # Only an actual disconnect while reading a live delta. A bad
-                # frame, a provider rejection or a caller error is ineligible.
-                self.interrupted_delta = self.incremental and isinstance(exc.__cause__, _CLOSED)
-                raise
+            item = self.owner.receive(self.deadline, recovery_hint=self.recovery_hint)
 
 
 class ResponsesSocket:
@@ -103,7 +96,7 @@ class ResponsesSocket:
         self.parent = (rid, _hash(_settings(body)), len(history), _hash(history))
         self.completed = None
 
-    def receive(self, deadline):
+    def receive(self, deadline, *, recovery_hint=None):
         try:
             item = json.loads(self.sock.recv(timeout=_remaining(deadline)))
             if not isinstance(item, dict) or not isinstance(item.get('type'), str):
@@ -111,9 +104,13 @@ class ResponsesSocket:
             return item
         except (ValueError, *_CLOSED) as exc:
             self.close()
+            # The first read and all later reads share this gate. A timeout or
+            # malformed event alone does not prove the connection was lost.
+            if isinstance(exc, (ConnectionClosed, ConnectionError, EOFError)):
+                self.interrupted_delta = recovery_hint
             raise httpx.RemoteProtocolError('Interrupted Responses WebSocket') from exc
 
-    def open(self, body, headers, timeout, turn):
+    def open(self, body, headers, timeout, turn, *, body_sha256=None):
         if self.disabled or body.get('store') is not False or body.get('stream') is not True:
             return None
         if 'previous_response_id' in body or not isinstance(body.get('input'), list):
@@ -152,7 +149,11 @@ class ResponsesSocket:
             try:
                 self.sock.send(payload)
             except _CLOSED as exc:
+                elapsed = time.monotonic() - start
                 self.close()
+                self.audit('websocket_write_failed', turn=turn, attempt=attempt,
+                           incremental=delta, new_connection=fresh and attempt == 1,
+                           attempted_frame_bytes=len(payload.encode()), send_s=elapsed)
                 # The failed frame may have reached the provider. Leave its
                 # recovery to the host, but avoid cycling back from HTTP to a
                 # broken socket route on every subsequent turn of this case.
@@ -166,9 +167,12 @@ class ResponsesSocket:
                        new_connection=fresh and attempt == 1, attempt=attempt,
                        bytes=len(payload.encode()), send_s=time.monotonic()-start,
                        items=len(frame['input']))
-            first = self.receive(deadline)
+            # Only a successfully submitted delta can seed a future verified
+            # recovery. A full retry after a missing parent gets no hint.
+            hint = (turn, body_sha256, scope) if delta and body_sha256 else None
+            first = self.receive(deadline, recovery_hint=hint)
             if first['type'] != 'error':
-                return _Events(self, first, deadline, incremental=delta)
+                return _Events(self, first, deadline, recovery_hint=hint)
             error = first.get('error') if isinstance(first.get('error'), dict) else first
             code = error.get('code')
             # Only a definitive refusal before any output can be resubmitted.
@@ -204,16 +208,16 @@ def upstream(transport, socket, *, body, headers, timeout, force_http=False,
                 transport.audit('websocket_recovery_reconnect', turn=transport.turn,
                                 prior_turn=transport.turn - 1)
         if not force_http:
-            result = None
             try:
-                result = socket.open(body, headers, timeout, transport.turn)
+                result = socket.open(body, headers, timeout, transport.turn, body_sha256=body_sha256)
                 if result is not None:
                     yield result
                     return
             except Exception:
-                socket.close()
-                if isinstance(result, _Events) and result.interrupted_delta and body_sha256:
-                    socket.interrupted_delta = (transport.turn, body_sha256, _hash(_auth(headers)))
+                # receive() already closed a disconnected socket and may have
+                # retained its single-use hint for the next admitted request.
+                if socket.sock is not None:
+                    socket.close()
                 raise
     data = _text(body).encode()
     transport.audit('upstream_payload', turn=transport.turn, protocol='http', incremental=False,

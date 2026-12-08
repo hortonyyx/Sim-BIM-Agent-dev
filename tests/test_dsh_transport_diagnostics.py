@@ -8,6 +8,69 @@ import pytest
 from src.dsh_runtime.transport import PooledTransport, classify_failure, public_error
 
 
+@pytest.mark.parametrize("phase", ["connect_tcp", "start_tls"])
+def test_http_connection_timing_is_isolated_per_attempt(phase):
+    records = []
+
+    def handle(request):
+        if not records:
+            trace = request.extensions["trace"]
+            trace(f"connection.{phase}.started", {})
+            trace(f"connection.{phase}.failed", {})
+            raise httpx.ConnectTimeout("timed out")
+        return httpx.Response(200, content=b"ok")
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        transport = PooledTransport("https://api.openai.com/v1/responses",
+            lambda event, **kw: records.append(kw), client=client, wait=lambda delay: None)
+        with transport.stream("POST", transport.endpoint, content=b"{}", headers={}, timeout=1) as response:
+            assert response.read() == b"ok"
+    assert len(records) == 2 and records[0]["proven_pre_write"] and records[0]["retry"]
+    assert records[0]["diagnostic"]["first_failed_phase"] == phase
+    assert records[0]["diagnostic"]["phase_seconds"][phase] >= 0
+    assert records[1]["phase_seconds"] == {}
+
+
+@pytest.mark.parametrize('fail_upload', [False, True])
+def test_http_times_upload_and_headers_without_replaying_or_logging_payloads(fail_upload):
+    records, calls = [], []
+
+    def handle(request):
+        calls.append(request)
+        trace = request.extensions['trace']
+        info = {'return_value': 'sensitive-fixture'}
+        trace('http11.send_request_body.started', info)
+        trace('http11.send_request_body.failed' if fail_upload else 'http11.send_request_body.complete', info)
+        trace('http11.receive_response_headers.started', info)
+        if fail_upload:
+            trace('http11.receive_response_headers.failed', info)
+            raise httpx.RemoteProtocolError('Server disconnected without sending a response')
+        trace('http11.receive_response_headers.complete', info)
+        return httpx.Response(200, content=b'ok')
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        transport = PooledTransport('https://api.openai.com/v1/responses',
+            lambda event, **kw: records.append({'event': event, **kw}), client=client)
+        request = transport.stream('POST', transport.endpoint, content=b'sensitive-fixture', headers={}, timeout=1)
+        if fail_upload:
+            with pytest.raises(httpx.RemoteProtocolError), request:
+                pytest.fail('unexpected response')
+            assert not transport.safe_to_repeat
+            assert records[0]['maybe_submitted'] and not records[0]['retry']
+            evidence = transport.last_failure
+            assert evidence['phase'] == 'request_or_headers'
+            assert evidence['first_failed_phase'] == 'send_request_body'
+        else:
+            with request as response:
+                assert response.read() == b'ok'
+            evidence = records[0]
+            assert evidence['event'] == 'upstream_http_headers'
+        assert len(calls) == 1
+        assert set(evidence['phase_seconds']) == {'send_request_body', 'receive_response_headers'}
+        assert all(duration >= 0 for duration in evidence['phase_seconds'].values())
+        assert 'sensitive-fixture' not in json.dumps(records)
+
+
 @pytest.mark.parametrize('new_connection', [False, True])
 def test_partial_upstream_stream_keeps_diagnosis_without_replaying_or_leaking(new_connection):
     records = []
@@ -30,6 +93,9 @@ def test_partial_upstream_stream_keeps_diagnosis_without_replaying_or_leaking(ne
                 trace('connection.connect_tcp.started', {})
             trace('http11.send_request_headers.started', {})
             trace('http11.send_request_body.started', {})
+            trace('http11.send_request_body.complete', {})
+            trace('http11.receive_response_headers.started', {})
+            trace('http11.receive_response_headers.complete', {})
             return httpx.Response(200, headers={
                 'x-request-id': 'req_test-123', 'request-id': 'public:correlation.1',
                 'set-cookie': secret, 'authorization': secret, 'x-private': private_body,
@@ -49,6 +115,9 @@ def test_partial_upstream_stream_keeps_diagnosis_without_replaying_or_leaking(ne
     assert failure['category'] == 'upstream_transport'
     assert failure['origin'] == 'unresolved'
     assert failure['phase'] == 'response_body'
+    assert failure['phase_seconds'] == records[0]['phase_seconds']
+    assert set(failure['phase_seconds']) == {'send_request_body', 'receive_response_headers'}
+    assert failure['first_failed_phase'] is None  # No transport trace event for the synthetic body failure.
     assert failure['new_connection'] is new_connection
     assert failure['request_ids'] == {'x-request-id': 'req_test-123', 'request-id': 'public:correlation.1'}
     assert failure['causes'][0]['message_code'] == 'peer_closed_incomplete_body'

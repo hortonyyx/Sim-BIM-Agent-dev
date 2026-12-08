@@ -223,13 +223,15 @@ def test_ws_failed_handshake_returns_control_before_any_request_is_sent():
 
 
 def test_repeated_ws_write_failure_keeps_later_turns_on_http_without_inline_retry(ws):
+    from src.dsh_runtime.relay import digest, encoded
     from src.dsh_runtime.ws_responses import upstream
 
     socket, first, _, log = ws
     body = _first_turn(ws)
-    second, http = _Socket(), []
+    second, http, attempted = _Socket(), [], []
 
     def interrupted(text):
+        attempted.append(len(text.encode()))
         raise ConnectionResetError('fixture-only-token')
 
     def fallback(request):
@@ -239,7 +241,7 @@ def test_repeated_ws_write_failure_keeps_later_turns_on_http_without_inline_retr
     def exchange(turn, *, recovering=False):
         transport.turn = turn
         with upstream(transport, socket, body=body, headers=_HEADERS, timeout=httpx.Timeout(20),
-                      recovering=recovering) as response:
+                      recovering=recovering, body_sha256=digest(encoded(body))) as response:
             list(provider_events(response.iter_lines()))
 
     first.send = second.send = interrupted
@@ -249,6 +251,7 @@ def test_repeated_ws_write_failure_keeps_later_turns_on_http_without_inline_retr
         with pytest.raises(httpx.WriteError):
             exchange(2)
         assert first.closed and not socket.disabled and not http
+        assert socket.interrupted_delta is None
         exchange(3, recovering=True)
         with pytest.raises(httpx.WriteError):
             exchange(4)
@@ -260,7 +263,16 @@ def test_repeated_ws_write_failure_keeps_later_turns_on_http_without_inline_retr
         assert http == [body] * 3
         assert [f for e, f in log if e == 'websocket_unavailable'] == [
             {'turn': 4, 'reason': 'repeated_write_failure'}]
-        assert 'fixture-only-token' not in json.dumps(log)
+        failures = [f for e, f in log if e == 'websocket_write_failed']
+        assert len(failures) == len(attempted) == 2 and attempted[0] < attempted[1]
+        for failure, turn, size in zip(failures, (2, 4), attempted):
+            assert failure['send_s'] >= 0
+            assert failure == dict(turn=turn, attempt=1, incremental=turn == 2,
+                                   new_connection=turn == 4, attempted_frame_bytes=size,
+                                   send_s=failure['send_s'])
+        assert [f['turn'] for e, f in log if e == 'upstream_payload'] == [1, 3, 5, 6]
+        for secret in ('fixture-only-token', 'fixture-local-session', 'opaque-fixture', '测量完成'):
+            assert secret not in json.dumps(log, ensure_ascii=False)
 
 
 def test_successful_ws_send_breaks_the_write_failure_streak(ws):
@@ -339,6 +351,25 @@ def test_ws_parent_error_after_output_is_never_replayed(ws):
     sock.inbox.extend([emitted, error])
     assert _events(transport, body, 2) == [emitted, error]
     assert len(sock.sent) == 2
+
+
+@pytest.mark.parametrize('missing_parent', [False, True])
+def test_ws_rejected_delta_and_disconnected_full_replacement_leave_no_hint(ws, missing_parent):
+    from src.dsh_runtime.relay import digest, encoded
+
+    socket, sock, _, _ = ws
+    body = _first_turn(ws)
+    code = 'previous_response_not_found' if missing_parent else 'invalid_api_key'
+    sock.inbox.append({'type': 'error', 'status': 400, 'error': {'code': code}})
+    if missing_parent:
+        sock.inbox.append(ConnectionResetError())
+        with pytest.raises(httpx.RemoteProtocolError):
+            socket.open(body, _HEADERS, httpx.Timeout(20), 2, body_sha256=digest(encoded(body)))
+        assert len(sock.sent) == 3 and 'previous_response_id' not in sock.sent[-1]
+    else:
+        response = socket.open(body, _HEADERS, httpx.Timeout(20), 2, body_sha256=digest(encoded(body)))
+        assert response.status_code == 400 and len(sock.sent) == 2
+    assert socket.interrupted_delta is None
 
 
 def test_ws_delta_uses_relay_assembled_parallel_calls_and_preserves_output_order(ws):
@@ -442,9 +473,10 @@ def test_ws_upstream_falls_back_only_for_definitive_pre_output_rejections(ws, fa
         assert 'fixture-only-token' not in json.dumps(log)
 
 
+@pytest.mark.parametrize('before_first', [True, False])
 @pytest.mark.parametrize('mode', ['same', 'auth', 'session', 'input', 'turn', 'restart',
-                                  'malformed', 'handshake', 'second_disconnect', 'no_digest'])
-def test_only_verified_same_session_delta_disconnect_can_seed_one_fresh_socket(ws, mode):
+                                  'malformed', 'timeout', 'handshake', 'second_disconnect', 'no_digest'])
+def test_only_verified_same_session_delta_disconnect_can_seed_one_fresh_socket(ws, mode, before_first):
     from src.dsh_runtime.relay import encoded, digest
     from src.dsh_runtime.ws_responses import upstream
 
@@ -472,8 +504,10 @@ def test_only_verified_same_session_delta_disconnect_can_seed_one_fresh_socket(w
 
     with httpx.Client(transport=httpx.MockTransport(fallback)) as client:
         transport = PooledTransport('https://api.openai.com/v1/responses', socket.audit, client=client)
-        old.inbox.extend([{'type': 'response.created'},
-                          {'missing_type': 1} if mode == 'malformed' else ConnectionResetError()])
+        if not before_first:
+            old.inbox.append({'type': 'response.created'})
+        failures = {'malformed': {'missing_type': 1}, 'timeout': TimeoutError()}
+        old.inbox.append(failures.get(mode, ConnectionResetError()))
         with pytest.raises(httpx.RemoteProtocolError):
             exchange(2)
         assert old.closed and len(old.sent) == 2 and not http
@@ -488,7 +522,9 @@ def test_only_verified_same_session_delta_disconnect_can_seed_one_fresh_socket(w
         elif mode == 'restart':
             socket.close()
         if mode == 'second_disconnect':
-            fresh.inbox.extend([{'type': 'response.created'}, ConnectionResetError()])
+            if not before_first:
+                fresh.inbox.append({'type': 'response.created'})
+            fresh.inbox.append(ConnectionResetError())
             with pytest.raises(httpx.RemoteProtocolError):
                 exchange(3, recovering=True)
             assert fresh.closed and len(fresh.sent) == 1 and not http
@@ -513,8 +549,10 @@ def test_only_verified_same_session_delta_disconnect_can_seed_one_fresh_socket(w
         assert 'fixture-only-token' not in json.dumps(log)
 
 
-def test_relay_recovers_delta_once_through_native_checkpoint_then_appends(tmp_path, monkeypatch):
+@pytest.mark.parametrize('before_first', [True, False])
+def test_relay_recovers_delta_once_through_native_checkpoint_then_appends(tmp_path, monkeypatch, before_first):
     from src.dsh_runtime import lifecycle, relay
+    from websockets.exceptions import ConnectionClosedError
 
     class Credential:
         async def get_access_token(self):
@@ -534,7 +572,10 @@ def test_relay_recovers_delta_once_through_native_checkpoint_then_appends(tmp_pa
     server = relay.create_server(tmp_path, control, 'gpt-6.1-sol', Credential(), incremental=True)
     server.auth = 'Bearer local-fixture'
     old, fresh = _Socket(), _Socket()
-    old.inbox.extend([_completed(1), {'type': 'response.created'}, ConnectionResetError()])
+    old.inbox.append(_completed(1))
+    if not before_first:
+        old.inbox.append({'type': 'response.created'})
+    old.inbox.append(ConnectionClosedError(None, None))
     # Stop the fixture explicitly after observing the next incremental request.
     fresh.inbox.extend([_completed(3), {'type': 'error', 'status': 403, 'error': {'code': 'fixture_end'}}])
     sockets = iter([old, fresh])
@@ -553,7 +594,11 @@ def test_relay_recovers_delta_once_through_native_checkpoint_then_appends(tmp_pa
 
             if attempt == 1:
                 assert 'response.completed' in post([]).text
-                assert 'response.created' in post([_receipt(1)]).text
+                interrupted = post([_receipt(1)])
+                if before_first:
+                    assert interrupted.status_code == 502
+                else:
+                    assert 'response.created' in interrupted.text
             else:
                 marker = {'role': 'user', 'content': [{'type': 'input_text', 'text': relay.RESUME_MARKER}]}
                 assert 'response.completed' in post([_receipt(1), marker]).text
