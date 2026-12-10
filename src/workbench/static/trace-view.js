@@ -14,10 +14,10 @@ const tokens=value=>value?.total_tokens ?? value?.totalTokens ?? value?.raw_usag
 const compact=text=>String(text || '').replace(/\s+/g,' ').slice(0,220);
 const tid=r=>[r.attempt,r.turn,r.step].join(':');
 
-export function traceView(id,t,statusLabel) {
+export function traceView(id,t,statusLabel,archive=null) {
   let locale='en',meta={},run,rows=[],selected='materials',tab='overview',controller,displayed,preview;
   const folded=new Set(), tr=(zh,en)=>locale==='en'?en:zh;
-  const endpoint=(name,opts={})=>caseURL('/api/run/trace/'+name+'?'+new URLSearchParams({id,...opts}));
+  const endpoint=(name,opts={})=>caseURL((archive?archive+'trace/':'/api/run/trace/')+name+'?'+new URLSearchParams({id,...opts}));
   const dt=sec=>Number.isFinite(sec)?new Date(sec*1000).toLocaleTimeString(locale==='en'?'en-GB':'zh-CN',{hour12:false}):'';
   const phases=()=>({
     session:t('traceSessionStart'),turn_start:tr('初始上下文','Initial context'),turn_end:t('traceTurnEnd'),
@@ -117,6 +117,16 @@ export function traceView(id,t,statusLabel) {
       const last=stream.pop();
       const at=stream.findIndex(item=>item.time>r.time);
       if (at<0) stream.push(last); else stream.splice(at,0,last);
+    }
+    // Older standalone records have no Harness journal or wire identifiers.
+    const legacy=all.filter(r=>!['harness','runtime','worker'].includes(r.source) && r.kind!=='wire');
+    const steps=new Map(legacy.filter(r=>r.kind==='step').map(r=>[tid(r),r.id]));
+    for (const r of legacy) {
+      const parent=['tool','message'].includes(r.kind)?steps.get(tid(r)):null;
+      append(r,parent,null);
+      const row=stream.at(-1);
+      if (r.kind==='step') row.title=t('traceStep')+' '+r.step;
+      if (r.title) row.title=r.title;
     }
     return stream;
   }
@@ -243,6 +253,15 @@ export function traceView(id,t,statusLabel) {
   }
   function showData(body,row,payload) {
     const {data,images=[]}=payload;
+    if (payload.snapshot) {
+      body.append(el('p','trace-notice',tr('仅显示归档记录，原工作区不可用。','Showing saved records only. Original workspace unavailable.')));
+      if (tab==='raw') body.append(el('pre','trace-raw',pretty(data)));
+      else if (row.id==='materials') {
+        for (const asset of data.inputs || []) body.append(block(asset.name || asset.kind,asset,false));
+        if (!data.inputs?.length) body.append(el('p','hint',tr('未记录素材','No files recorded')));
+      } else body.append(block(row.title,data));
+      return;
+    }
     if (tab==='raw') {
       body.append(el('p','hint',tr('已隐藏凭据和私有推理，图片见预览。','Credentials and private reasoning omitted. See Preview for images.')),
                   el('pre','trace-raw',pretty(data)));return;
@@ -306,7 +325,7 @@ export function traceView(id,t,statusLabel) {
   function display(row,payload) {
     const body=$('inspect-body'), tabs=$('inspect-tabs');
     const names=[['overview',tr('概述','Overview')],['preview',tr('预览','Preview')],['raw',tr('原始内容','Raw')]];
-    tabs.replaceChildren(...names.filter(([key])=>key!=='preview'||!['materials','settings'].includes(row.id)).map(([key,name])=>{
+    tabs.replaceChildren(...names.filter(([key])=>key!=='preview'||(!payload.snapshot&&!['materials','settings'].includes(row.id))).map(([key,name])=>{
       const link=button(name,()=>{tab=key;display(row,payload);},{style:'inspect-tab'});
       link.setAttribute('role','tab');link.setAttribute('aria-selected',String(tab===key));return link;
     }));
@@ -323,6 +342,8 @@ export function traceView(id,t,statusLabel) {
     $('inspect-tabs').replaceChildren();
     $('inspect-body').replaceChildren(el('p','hint',t('load')));
     const setup=['settings','materials'].includes(row.id);
+    const saved=()=>display(row,{snapshot:true,data:setup?run.config:row});
+    if (archive && !run.hasSource) {saved();return;}
     const url=setup?endpoint('setup'):endpoint('detail',{refs:(row.refs||[]).join(','),turn:row.wire || 0,part:row.part||'event'});
     try {
       const response=await fetch(url,{signal,cache:'no-store'});
@@ -332,6 +353,7 @@ export function traceView(id,t,statusLabel) {
     } catch {
       if (signal.aborted) return;
       displayed=null;
+      if (archive) {saved();return;}
       $('inspect-body').replaceChildren(el('p','trace-notice',tr('暂时无法读取记录。','Record unavailable.')),
         button(tr('重试','Retry'),()=>inspect(row)));
     }

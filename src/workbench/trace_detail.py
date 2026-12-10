@@ -220,19 +220,24 @@ def trace_routes(context):
     def current(request):
         return run_dir(context(request).root(), request.query_params.get("id"))
 
+    return record_routes("/api/run/trace", current)
+
+
+def record_routes(prefix, current):
+    """Share the same sanitized, read-only inspector with registered runs."""
     async def setup(request):
-        return JSONResponse(await run_in_threadpool(run_setup, current(request)), headers=_HEADERS)
+        return JSONResponse(await run_in_threadpool(lambda: run_setup(current(request))), headers=_HEADERS)
 
     async def detail(request):
         query = request.query_params
-        data = await run_in_threadpool(event_detail, current(request), query.get("refs", ""),
-                                       query.get("turn", "0"), query.get("part", "event"))
+        data = await run_in_threadpool(lambda: event_detail(current(request), query.get("refs", ""),
+                                                           query.get("turn", "0"), query.get("part", "event")))
         return JSONResponse(data, headers=_HEADERS)
 
     async def material(request):
-        path, mime, name = await run_in_threadpool(_asset, current(request), request.query_params.get("asset", ""))
+        path, mime, name = await run_in_threadpool(lambda: _asset(current(request), request.query_params.get("asset", "")))
         return FileResponse(path, media_type=mime, headers=_HEADERS,
                             filename=name if request.query_params.get("download") == "1" else None)
 
-    return [Route("/api/run/trace/setup", setup), Route("/api/run/trace/detail", detail),
-            Route("/api/run/trace/material", material)]
+    return [Route(prefix + "/setup", setup), Route(prefix + "/detail", detail),
+            Route(prefix + "/material", material)]

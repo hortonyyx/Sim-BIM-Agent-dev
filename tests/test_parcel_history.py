@@ -83,6 +83,22 @@ def test_historical_catalog_ranking_and_identity(registered):
         cat.case(UNIT)
 
 
+def test_registered_trace_restores_both_tool_offsets_without_rewriting_result(registered, monkeypatch):
+    from src.workbench.parcel_site import _restore_refs
+    events = [{"id": "call", "ref": "1.125", "time": 12, "result": "archived"}]
+    pages = {
+        None: {"events": [{"id": "call", "ref": "1.0", "time": 10}], "more": True, "cursor": "next"},
+        "next": {"events": [{"id": "call", "ref": "1.125", "result": "other"}], "more": False},
+    }
+    monkeypatch.setattr("src.workbench.parcel_site.trace_page", lambda _, cursor: pages[cursor])
+    assert _restore_refs(events, registered.root)
+    assert events[0]["refs"] == ["1.0", "1.125"]
+    assert events[0]["started"] == 10 and events[0]["result"] == "archived"
+    mismatched = [{"id": "call", "ref": "1.999"}]
+    assert not _restore_refs(mismatched, registered.root)
+    assert "refs" not in mismatched[0]
+
+
 def test_hide_registered_records_without_removing_or_replacing_them(registered):
     cat = registered
     original = cat.history(UNIT)
@@ -111,9 +127,19 @@ def test_historical_http_snapshot_and_immutability(registered, monkeypatch):
     assert selected["id"] == SECOND and not selected["editable"] and "editUrl" not in selected
     model = client.get(selected["modelUrl"])
     assert model.status_code == 200 and '"view":"model"' in model.text
-    trace = client.get(selected["traceUrl"]+"?lang=zh-CN")
-    assert trace.status_code == 200 and '"locale":"zh-CN"' in trace.text and "measured" in trace.text
     prefix = f"/api/parcel/history/{UNIT}/{SECOND}/"
+    assert selected["traceUrl"] == f"/static/run.html?unit={UNIT}&id={SECOND}"
+    trace = client.get(prefix + "trace.html?lang=zh-CN")
+    assert trace.status_code == 200 and 'id="trace-find"' in trace.text
+    assert str(trace.url) == base + selected["traceUrl"] + "&lang=zh-CN"
+    saved = client.get(prefix + "trace.json").json()
+    assert saved["events"] == [{"id": "e1", "title": "measured"}]
+    assert saved["run"]["historical"] and not saved["run"]["hasSource"]
+    assert not saved["run"]["editable"] and not saved["more"]
+    assert client.get(prefix.replace(UNIT, OTHER)+"trace.json").status_code == 404
+    for endpoint in ("setup", "detail", "material"):
+        assert client.get(prefix + "trace/" + endpoint).status_code == 404
+        assert client.post(prefix + "trace/" + endpoint, json={}).status_code == 405
     original = client.get(prefix + VIEWER_FILENAME).content
     assert original == cat.history(UNIT).artifact(SECOND, VIEWER_FILENAME).read_bytes()
     assert client.get(prefix+"registry.json").status_code == 404

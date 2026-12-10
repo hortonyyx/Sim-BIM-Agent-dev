@@ -8,10 +8,12 @@ from urllib.parse import urlencode
 
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from starlette.routing import Route
 
 from src.agent.viewer_publication import VIEWER_FILENAME
+from .trace import trace_page
+from .trace_detail import record_routes
 from .parcel_catalog import ParcelCatalog
 from .parcel_geometry import geometry_for_run
 from .parcel_history import HISTORY_ID
@@ -37,6 +39,36 @@ def _scene(path, stamp):
         raise InputError("未找到地块预览。", "The parcel preview data is missing.")
     data = json.loads(match[1])
     return {"units": [{k: u[k] for k in ("id", "bounds", "glb")} for u in data["units"]], "ring": data["ring"]}
+
+
+def _restore_refs(events, source):
+    # Snapshots merge lifecycle updates and keep only the last offset. Restore
+    # call/result pairs without replacing the recorded outcome of recovered runs.
+    refs, started = {}, {}
+    cursor = None
+    try:
+        while True:
+            page = trace_page(source, cursor)
+            for event in page["events"]:
+                if event.get("ref"):
+                    refs.setdefault(event["id"], []).append(event["ref"])
+                    if event.get("time") is not None:
+                        started.setdefault(event["id"], event["time"])
+            if not page["more"]:
+                break
+            if page["cursor"] == cursor:
+                return False
+            cursor = page["cursor"]
+    except (InputError, OSError, ValueError, KeyError, TypeError):
+        return False
+    if not refs or any(row.get("ref") and row["ref"] not in refs.get(row["id"], ()) for row in events):
+        return False
+    for row in events:
+        if row.get("ref"):
+            row["refs"] = refs[row["id"]]
+            if row["id"] in started:
+                row.setdefault("started", started[row["id"]])
+    return True
 
 
 class ParcelSite:
@@ -68,13 +100,12 @@ class ParcelSite:
         for root in info["roots"]:
             for node in root["nodes"]:
                 rid = node["id"]
+                node["traceUrl"] = "/static/run.html?" + urlencode({"unit": unit, "id": rid})
                 if node.get("historical"):
                     base = f"/api/parcel/history/{unit}/{rid}/"
-                    node["traceUrl"] = base + "trace.html"
                     if node["modelReady"]:
                         node["modelUrl"] = base + "model.html"
                     continue
-                node["traceUrl"] = "/static/run.html?" + urlencode({"unit": unit, "id": rid})
                 if node["modelReady"]:
                     node["modelUrl"] = f"/static/viewer.html?unit={unit}#/results/{tag}/{rid}/{VIEWER_FILENAME}"
                     node["previewUrl"] = f"/results/{tag}/{rid}/{VIEWER_FILENAME}?parcel=1#preview"
@@ -105,21 +136,33 @@ class ParcelSite:
     def history_page(self, unit, rid, asset, locale):
         from .parcel_export import render_run_page
         history = self.catalog().history(unit)
-        if rid not in history.records or asset not in ("trace.html", "model.html", VIEWER_FILENAME):
+        if rid not in history.records or asset not in ("trace.html", "trace.json", "model.html", VIEWER_FILENAME):
             raise InputError("未找到历史成果。", "Historical result not found.", 404)
+        if asset == "trace.html":
+            return RedirectResponse("/static/run.html?" + urlencode({"unit": unit, "id": rid, "lang": locale}))
         if asset == VIEWER_FILENAME:
             return FileResponse(history.artifact(rid, asset), media_type="text/html")
         node = next(n for n in history.nodes(True) if n["id"] == rid)
         node.pop("_finishedNs")
-        if asset == "model.html" and not node["modelReady"]:
+        if asset == "trace.json":
+            trace = history.trajectory(rid)
+            source = history.trace_source(rid)
+            node["hasSource"] = source is not None and _restore_refs(trace["events"], source)
+            return JSONResponse({**trace, "run": node, "more": False}, headers={"Cache-Control": "no-store"})
+        if not node["modelReady"]:
             raise InputError("未找到历史模型。", "Historical model not found.", 404)
         payload = {"node": node, "unit": unit, "rootId": rid, "parentTrace": False, "locale": locale,
-                   "parcelUrl": "/parcel", "view": "model" if asset == "model.html" else "trace"}
-        if asset == "trace.html":
-            payload.update(history.trajectory(rid))
+                   "parcelUrl": "/parcel", "view": "model"}
         return HTMLResponse(render_run_page(payload), headers={"Cache-Control": "no-store"})
 
     def routes(self):
+        def history_source(request):
+            p = request.path_params
+            directory = self.catalog().history(p["unit"]).trace_source(p["rid"])
+            if directory is None:
+                raise InputError("未找到原始运行。", "Original run not available.", 404)
+            return directory
+
         async def page(_):
             return FileResponse(STATIC / "parcel.html", headers={"Cache-Control": "no-store"})
 
@@ -173,5 +216,6 @@ class ParcelSite:
                 Route("/api/parcel/scene", scene), Route("/api/parcel/overview", overview),
                 Route("/api/parcel/case/{unit}", case, methods=["GET", "POST"]),
                 Route("/api/parcel/geometry/{unit}/{rid}", geometry),
+                *record_routes("/api/parcel/history/{unit}/{rid}/trace", history_source),
                 Route("/api/parcel/history/{unit}/{rid}/{asset}", history),
                 Route("/api/parcel/prepare/{unit}", prepare, methods=["POST"]), Route("/api/parcel/export", export)]

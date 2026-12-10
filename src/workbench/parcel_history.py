@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from functools import lru_cache
 import hashlib
+import json
 import math
 from pathlib import Path
 import re
 
 from src.agent.viewer_publication import VIEWER_FILENAME
 from src.run_trace.privacy import public_value
+from .runs import RUN_ID
 from .storage import InputError, inside, read_json, resolved_path
 
 
@@ -33,6 +35,37 @@ def _valid_digest(value):
 def _checksum(path, size, modified, changed):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _trace_directory(parcel, relative, workspace):
+    """Only the user's allowlist can grant access outside the open parcel."""
+    local = parcel / relative
+    if workspace is None or Path(workspace) == local:
+        return local
+    # Compare the untrusted string lexically. Never resolve or probe a supplied
+    # path (in particular a network share) before matching a configured root.
+    config = read_json(Path.home() / ".sim-bim" / "parcel-trace-roots.json")
+    for owner, roots in config.items():
+        if Path(owner) != parcel or not isinstance(roots, list):
+            continue
+        for value in roots:
+            base = Path(value)
+            if base.is_absolute() and base / relative == Path(workspace):
+                return base / relative
+    return None
+
+
+def _verified_bytes(path, expected):
+    if not _valid_digest(expected) or resolved_path(path) != path:
+        raise _invalid()
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise _invalid()
+    return raw
+
+
+def _input_identity(items):
+    return [(a["id"], a["name"], a["kind"], a["sha256"]) for a in items]
 
 
 class RegisteredHistory:
@@ -118,6 +151,49 @@ class RegisteredHistory:
         if not isinstance(trace.get("events"), list) or not isinstance(trace.get("meta"), dict):
             raise _invalid()
         return public_value({k: trace[k] for k in ("events", "meta")})
+
+    def trace_source(self, run_id: str) -> Path | None:
+        """Resolve a verified original for read-only inspection, or use the saved trace."""
+        try:
+            row = self.records[run_id]
+            source = row["sourceRunId"]
+            if not RUN_ID.fullmatch(source) or row["status"] != "completed":
+                return None
+            audit_path = self.directory / run_id / "verification.json"
+            if resolved_path(audit_path) != audit_path:
+                return None
+            audit = read_json(audit_path)
+            if audit["originalRun"] != source:
+                return None
+            relative = Path("工作区", self.directory.name, "runs", source)
+            directory = _trace_directory(self.directory.parents[1], relative, audit.get("workspace"))
+            if directory is None or resolved_path(directory) != directory:
+                return None
+
+            # Offline recovery preserves the failed run and its original hashes.
+            recovered = audit.get("originalStatus") == "failed"
+            status_hash = audit["originalStatusSha256" if recovered else "statusSha256"]
+            terminal_hash = audit["originalTerminalSha256" if recovered else "terminalSha256"]
+            status = json.loads(_verified_bytes(directory / "status.json", status_hash))
+            if status["id"] != source or status["status"] != ("failed" if recovered else "completed"):
+                return None
+            _verified_bytes(directory / "production/control/terminal.json", terminal_hash)
+            frozen = directory / "input.json"
+            if recovered and "inputSha256" not in audit:
+                if resolved_path(frozen) != frozen:
+                    return None
+                draft = read_json(frozen)
+            else:
+                draft = json.loads(_verified_bytes(frozen, audit["inputSha256"]))
+            assets = [a for block in draft["blocks"] for a in block["assets"]]
+            if ([a["sha256"] for a in assets if a["kind"] == "mesh"] != [self.mesh_digest]
+                    or _input_identity(assets) != _input_identity(row["config"]["inputs"])):
+                return None
+            return directory
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
+            # Old registrations, unavailable drives, and broken links must not
+            # interfere with viewing the already verified historical artifacts.
+            return None
 
     def geometry(self, run_id):
         if self.records.get(run_id, {}).get("status") != "completed":

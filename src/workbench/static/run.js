@@ -4,6 +4,8 @@ import { caseURL, caseNavigation, caseUnit } from './case-context.js';
 import { traceView } from './trace-view.js';
 
 const url=new URL(location.href), id=url.searchParams.get('id');
+const archive=caseUnit && /^history-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)
+  ? '/api/parcel/history/'+caseUnit+'/'+id+'/' : null;
 const runId=/^run-\d{8}-\d{6}-[a-f0-9]{8}$/;
 let locale=url.searchParams.get('lang'), cursor='', run=null, meta={}, runs=[], error='', timer;
 let active=true, follow=location.hash==='#live', polling=false;
@@ -16,7 +18,7 @@ function dateLabel(seconds) {
   if (!Number.isFinite(seconds)) return '';
   return new Intl.DateTimeFormat(locale==='en'?'en-GB':'zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(seconds*1000);
 }
-const activity=traceView(id,t,statusLabel);
+const activity=traceView(id,t,statusLabel,archive);
 function elapsed() {
   if (!Number.isFinite(meta.started_at)) return '';
   const end=meta.ended_at || (run?.status==='running' ? Date.now()/1000 : null);
@@ -25,6 +27,12 @@ function elapsed() {
   return Math.floor(seconds/60)+'m '+String(seconds%60).padStart(2,'0')+'s';
 }
 function deliveryUrl() {
+  if (archive) {
+    if (!run?.modelReady) return null;
+    const model=new URL(archive+'model.html',location.origin);
+    model.searchParams.set('lang',locale);
+    return model;
+  }
   if (run?.status!=='completed' || !run.viewer) return null;
   const path=new URL(run.viewer,location.origin);
   if (path.origin!==location.origin || !/^\/results\/[a-f0-9]{16}\//.test(path.pathname) ||
@@ -37,6 +45,8 @@ function renderHeader() {
   document.title=$('run-title').textContent+' · Sim-BIM';
   const line=$('run-status-line');
   line.textContent=run ? t(run.status) : t('traceConnecting');
+  if (archive && run) line.textContent+=' · '+(locale==='en'?'Read-only history':'只读历史')+
+    (run.messageTranslations?.[locale] || run.message ? ' · '+(run.messageTranslations?.[locale] || run.message) : '');
   line.dataset.status=run?.status || 'waiting';
   const items=[[t('traceModel'),meta.model],[t('traceStart'),dateLabel(meta.started_at)],[t('traceElapsed'),elapsed()]];
   const fragment=document.createDocumentFragment();
@@ -52,8 +62,8 @@ function renderHeader() {
   const target=deliveryUrl(), link=$('delivery-link');
   link.hidden=!target;if (target) link.href=target.href;
   const download=$('download-link');download.hidden=!target;
-  if (target) download.href=target.hash.slice(1)+'?download=1';
-  const warning=error ? t(error) : (run?.status==='failed'?run.message:'');
+  if (target) download.href=archive ? archive+'Sim-BIM.html' : target.hash.slice(1)+'?download=1';
+  const warning=error ? t(error) : (!archive && run?.status==='failed'?run.message:'');
   $('run-error').textContent=warning || '';$('run-error').hidden=!warning;
   $('events-placeholder').hidden=!!events.size;
   $('events-placeholder').textContent=t(run && run.status!=='running' ? 'traceEmpty':'traceWaiting');
@@ -83,7 +93,7 @@ async function poll() {
   let again=true, delay=1100;
   try {
     const query=new URLSearchParams({id});if (cursor) query.set('cursor',cursor);
-    const response=await fetch(caseURL('/api/run/trace?'+query),{cache:'no-store'});
+    const response=await fetch(caseURL(archive ? archive+'trace.json' : '/api/run/trace?'+query),{cache:'no-store'});
     if (!response.ok) {
       if(response.status===404 || response.status===400){again=false;error='traceMissing';return;}
       throw Error('activity');
@@ -95,7 +105,7 @@ async function poll() {
     const reading=!!document.activeElement?.closest('#trace-list');
     for (const row of page.events) {
       const prior=events.get(row.id);
-      const refs=prior?.refs || [];
+      const refs=prior?.refs || row.refs || [];
       if (row.ref && !refs.includes(row.ref)) refs.push(row.ref);
       events.set(row.id,{...prior,...row,refs,started:prior?.started ?? row.started ?? row.time});
     }
@@ -137,7 +147,7 @@ $('run-history').onchange=e=>{
 window.addEventListener('pagehide',()=>{active=false;clearTimeout(timer);});
 window.addEventListener('pageshow',e=>{if (e.persisted){active=true;if(!caseUnit) loadHistory();poll();}});
 renderLanguage();
-if (runId.test(id)) {
+if (runId.test(id) || archive) {
   if(!caseUnit) loadHistory();
   else fetch(caseURL('/api/parcel/case/'+caseUnit),{cache:'no-store'})
     .then(r=>r.ok?r.json():null).then(info=>{buildingNames=info?.names;renderHeader();}).catch(()=>{});
