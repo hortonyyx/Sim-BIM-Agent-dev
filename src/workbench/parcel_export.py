@@ -49,11 +49,11 @@ def render_run_page(payload, template=None):
     return template.replace("/*__RUN_PAYLOAD__*/null", _inline_json(payload))
 
 
-def _trajectory(directory):
+def _trajectory(directory, *, observe_only=False):
     events = {}
     cursor = None
     while True:
-        page = trace_page(directory, cursor)
+        page = trace_page(directory, cursor, observe_only=observe_only)
         for event in page["events"]:
             events.setdefault(event["id"], {}).update(event)
         if not page["more"]:
@@ -97,7 +97,7 @@ def build_snapshot(catalog, scene, locale="en") -> Path:
                         if node["modelReady"]:
                             page = render_run_page({**base, "view": "model"}, template)
                             archive.writestr(prefix + "model.html", page)
-                        trace = history.trajectory(run_id) if registered else _trajectory(directory)
+                        trace = history.trajectory(run_id) if registered else _trajectory(directory, observe_only=catalog.official)
                         payload = {**base, "view": "trace", **trace}
                         archive.writestr(prefix + "trace.html", render_run_page(payload, template))
                         if run_id == case["nodeId"]:

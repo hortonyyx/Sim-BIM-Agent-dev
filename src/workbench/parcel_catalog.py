@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import csv
 import hashlib
 from pathlib import Path
 import re
@@ -17,6 +18,20 @@ from .storage import InputError, inside, locked, read_json, resolved_path, save_
 
 def _fields(record, names):
     return {k: record[k] for k in names if k in record}
+
+
+def _building_names(root, units):
+    table = inside(root, "样本资料/单元总表.csv")
+    if not table.is_file():
+        return {}
+    names = {}
+    with table.open(newline="", encoding="utf-8-sig") as stream:
+        for row in csv.DictReader(stream):
+            identity = row.get("编号")
+            if identity in units:
+                names[identity] = {lang: row[column].strip() for lang, column in
+                                   (("zh-CN", "中文名称"), ("en", "英文名称")) if row.get(column)}
+    return names
 
 
 def _configuration(draft, case):
@@ -74,13 +89,13 @@ def _failure_reason(directory):
     return dict(zip(("zh-CN", "en"), pair))
 
 
-def _read_run(directory, details):
+def _read_run(directory, details, *, observe_only=False):
     frozen = inside(directory, "input.json")
     status_file = inside(directory, "status.json")
     if not frozen.is_file() or not status_file.is_file():
         return None
     draft = read_json(frozen)
-    result = runs.status_at(directory)
+    result = read_json(status_file) if observe_only else runs.status_at(directory)
     status = result["status"]
     viewer = inside(directory, VIEWER_FILENAME)
     parent = draft.get("parentRunId")
@@ -145,8 +160,9 @@ def _trees(nodes, state):
 
 
 class ParcelCatalog:
-    def __init__(self, root):
+    def __init__(self, root, *, official=False):
         self.root = resolved_path(Path(root))
+        self.official = official
         metadata = inside(self.root, "样本资料/高清建筑清单.json")
         manifest = read_json(metadata)
         selection = read_json(inside(self.root, "筛选清单.json"))
@@ -158,6 +174,7 @@ class ParcelCatalog:
                 set(retained) != self._units.keys() or set(retained).intersection(selection["excluded"]) or
                 not all(re.fullmatch(r"KB-[0-9]{3}", i) for i in self._units)):
             raise InputError("地块范围与高清建筑清单不一致。", "Parcel selection and model manifest disagree.")
+        self._names = _building_names(self.root, self._units)
 
     def units(self):
         return list(self._units.values())
@@ -173,12 +190,33 @@ class ParcelCatalog:
 
     def history(self, identity):
         self.workspace(identity)
+        if self.official:
+            raise InputError("正式地块使用本机成品跑测登记。", "This project uses registered product runs.", 404)
         return RegisteredHistory(self.root, self._units[identity])
+
+    def _release_record(self, identity, directory):
+        """Only the local product handoff writes receipts, outside imported workspaces."""
+        receipt = inside(self.root, f"正式跑测登记/{identity}/{directory.name}.json")
+        if not receipt.is_file():
+            return None
+        frozen = inside(directory, "input.json")
+        try:
+            row = read_json(receipt)
+            if (row.get("unitId") == identity and row.get("runId") == directory.name
+                    and isinstance(row.get("tag"), str) and row["tag"].strip()
+                    and re.fullmatch("[a-f0-9]{40}", row.get("productCommit", ""))
+                    and re.fullmatch("[a-f0-9]{64}", row.get("manifestSha256", ""))
+                    and hashlib.sha256(frozen.read_bytes()).hexdigest() == row.get("inputSha256")):
+                return row
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        return None
 
     def run(self, identity, run_id):
         workspace = self.workspace(identity)
         path = runs.run_dir(workspace, run_id)
-        if path != workspace / "runs" / run_id or not inside(path, "input.json").is_file():
+        if (path != workspace / "runs" / run_id or not inside(path, "input.json").is_file()
+                or self.official and not self._release_record(identity, path)):
             raise InputError("未找到该单元的运行。", "Run not found in this unit.", 404)
         return path
 
@@ -224,22 +262,29 @@ class ParcelCatalog:
         for directory in sorted(inside(workspace, "runs").glob("run-*")):
             if not runs.RUN_ID.fullmatch(directory.name) or resolved_path(directory) != directory or not directory.is_dir():
                 continue
-            node = _read_run(directory, details)
+            release = self._release_record(identity, directory) if self.official else None
+            if self.official and not release:
+                continue
+            node = _read_run(directory, details, observe_only=self.official)
             if node:
+                if release and details:
+                    node["releaseTag"] = release["tag"]
                 nodes[node["id"]] = node
-        history = self.history(identity)
-        hidden = set(state.get("hiddenHistoryIds", ()))
-        nodes.update({row["id"]: row for row in history.nodes(details) if row["id"] not in hidden})
+        history = None if self.official else self.history(identity)
+        if history:
+            hidden = set(state.get("hiddenHistoryIds", ()))
+            nodes.update({row["id"]: row for row in history.nodes(details) if row["id"] not in hidden})
         order = state["order"]
         # The registered showcase is the initial selection. Saved manual order always comes first.
-        if history.preferred in nodes and history.preferred not in order:
+        if history and history.preferred in nodes and history.preferred not in order:
             order = [*order, history.preferred]
         roots = _trees(nodes, {**state, "order": order})
         best = next((r for r in roots if r["rankable"]), None)
         result = {"id": identity, "revision": state["revision"], "runCount": len(nodes),
                   "rootId": best["id"] if best else None, "nodeId": best["adoptedId"] if best else None}
-        if history.names:
-            result["names"] = history.names
+        names = self._names.get(identity) or (history.names if history else {})
+        if names:
+            result["names"] = names
         if details:
             result["roots"] = roots
         return result, state

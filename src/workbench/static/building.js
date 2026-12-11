@@ -75,7 +75,7 @@ function runName(node) {
   const models=[...counts].map(([name,count])=>count>1 ? name+' × '+count : name);
   const version = /^(?:domain[- ])?v?(\d+)(?:[-+ ].*)?$/i.exec(node.domainVersion || '');
   const domain = version ? 'Domain v'+version[1] : '';
-  return [date(node), domain, models.join(' + ')].filter(Boolean).join(' · ') || t('Run','跑测');
+  return [date(node), node.releaseTag, domain, models.join(' + ')].filter(Boolean).join(' · ') || t('Run','跑测');
 }
 function original(root) { return root.nodes.find(n=>n.id===root.id) || root.nodes[0]; }
 function shown(root) { return root.nodes.find(n=>n.id===root.adoptedId) || original(root); }
@@ -321,7 +321,12 @@ function render() {
   $('context').textContent=root?runName(original(root)):
     (zh?'共 '+roots.length+' 次跑测':roots.length+(roots.length===1?' run':' runs'));
   $('map-choice').hidden=!!root || roots.filter(r=>r.rankable).length<2;
-  $('launch').hidden=!!root;$('launch').disabled=false;
+  const launchButton=$('launch'), launchStatus=$('launch-status');
+  launchButton.hidden=!!root;
+  launchButton.disabled=detail.canLaunch===false;
+  launchStatus.hidden=!!root || detail.canLaunch!==false;
+  if (launchStatus.hidden) launchButton.removeAttribute('aria-describedby');
+  else launchButton.setAttribute('aria-describedby','launch-status');
   $('content').setAttribute('aria-busy','false');
   observe.disconnect();
   $('content').replaceChildren(root ? revisions(root) : listView(roots));
@@ -349,6 +354,7 @@ async function refresh() {
   } finally {fetching=false;}
 }
 async function launch() {
+  if (!detail || detail.canLaunch===false) return;
   $('launch').disabled=true;notice('');
   try {
     const result=await request('prepare/'+encodeURIComponent(unit),{locale});
@@ -364,6 +370,8 @@ const map=destination('/parcel');map.searchParams.set('unit',unit);
 $('district').href=map;$('district').textContent=t('Kowloon Bay','九龙湾');
 $('building').href=buildingPath();
 $('launch').append(icon('plus'),document.createTextNode(t('New run','新建跑测')));
+$('launch-status').textContent=t('New runs will be available when the released Agent is connected.',
+  '接入正式版 Agent 后即可新建跑测。');
 $('launch').onclick=launch;
 $('map-choice').textContent=t('Map model','选择地块模型');
 $('map-choice').onclick=openMapChoice;

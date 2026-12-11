@@ -238,12 +238,12 @@ def _page(directory, cursor):
     return events, base64.urlsafe_b64encode(encoded).decode(), more
 
 
-def trace_page(directory, cursor=None):
+def trace_page(directory, cursor=None, *, observe_only=False):
     input_path = inside(directory, "input.json")
     status_path = inside(directory, "status.json")
     if not status_path.is_file() or not input_path.is_file():
         raise InputError("未找到运行。", "Run not found.", 404)
-    status = status_at(directory)
+    status = read_json(status_path) if observe_only else status_at(directory)
     inputs = read_json(input_path)
     meta = _compact(parentRunId=inputs.get("parentRunId"), workspace_name=directory.parent.parent.name, locale=inputs.get("locale"),
                     started_at=input_path.stat().st_mtime, model=(inputs.get("coordinator") or {}).get("model"),

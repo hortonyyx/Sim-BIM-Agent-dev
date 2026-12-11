@@ -27,8 +27,8 @@ DEFAULT_ROOT = Path.home() / "Desktop/香港九龙湾地块样本/主测试与�
 
 
 @lru_cache(maxsize=2)
-def _catalog(root, manifest_stamp, selection_stamp):
-    return ParcelCatalog(root)
+def _catalog(root, manifest_stamp, selection_stamp, names_stamp, official):
+    return ParcelCatalog(root, official=official)
 
 
 @lru_cache(maxsize=1)
@@ -72,20 +72,25 @@ def _restore_refs(events, source):
 
 
 class ParcelSite:
-    def __init__(self, root=None):
+    def __init__(self, root=None, *, official=False):
         self.root = Path(root or os.environ.get("SIM_BIM_PARCEL_ROOT") or DEFAULT_ROOT).resolve()
+        self.official = official
 
     def catalog(self):
         try:
+            names = self.root / "样本资料/单元总表.csv"
             return _catalog(self.root, (self.root / "样本资料/高清建筑清单.json").stat().st_mtime_ns,
-                            (self.root / "筛选清单.json").stat().st_mtime_ns)
+                            (self.root / "筛选清单.json").stat().st_mtime_ns,
+                            names.stat().st_mtime_ns if names.is_file() else None, self.official)
         except FileNotFoundError:
             raise InputError("找不到地块样本目录，可通过 SIM_BIM_PARCEL_ROOT 指定。",
                              "Parcel sample folder not found. Set SIM_BIM_PARCEL_ROOT to its location.", 404) from None
 
     def scene(self):
         catalog = self.catalog()
-        path = self.root / "九龙湾地块.html"
+        path = self.root / "样本资料/九龙湾底图.html"
+        if not path.is_file():
+            path = self.root / "九龙湾地块.html"
         if not path.is_file():
             raise InputError("找不到地块交互预览。", "The source parcel preview is missing.", 404)
         scene = _scene(path, path.stat().st_mtime_ns)
@@ -96,20 +101,27 @@ class ParcelSite:
     def detail(self, unit, body=None):
         catalog = self.catalog()
         info = catalog.case(unit) if body is None else catalog.update(unit, body)
+        if self.official:
+            info["canLaunch"] = False
         tag = workspace_tag(catalog.workspace(unit))
         for root in info["roots"]:
             for node in root["nodes"]:
                 rid = node["id"]
-                node["traceUrl"] = "/static/run.html?" + urlencode({"unit": unit, "id": rid})
+                query = {"unit": unit, "id": rid}
+                if self.official:
+                    query["readonly"] = "1"
+                node["traceUrl"] = "/static/run.html?" + urlencode(query)
                 if node.get("historical"):
                     base = f"/api/parcel/history/{unit}/{rid}/"
                     if node["modelReady"]:
                         node["modelUrl"] = base + "model.html"
                     continue
                 if node["modelReady"]:
-                    node["modelUrl"] = f"/static/viewer.html?unit={unit}#/results/{tag}/{rid}/{VIEWER_FILENAME}"
+                    view = urlencode({"unit": unit, "readonly": "1"} if self.official else {"unit": unit})
+                    node["modelUrl"] = f"/static/viewer.html?{view}#/results/{tag}/{rid}/{VIEWER_FILENAME}"
                     node["previewUrl"] = f"/results/{tag}/{rid}/{VIEWER_FILENAME}?parcel=1#preview"
-                    node["editUrl"] = f"/static/viewer.html?unit={unit}&mode=edit#/results/{tag}/{rid}/{VIEWER_FILENAME}"
+                    if not self.official:
+                        node["editUrl"] = f"/static/viewer.html?unit={unit}&mode=edit#/results/{tag}/{rid}/{VIEWER_FILENAME}"
         return info
 
     def tagged_workspace(self, tag):
@@ -196,6 +208,9 @@ class ParcelSite:
 
         async def prepare(request):
             unit = request.path_params["unit"]
+            if self.official:
+                raise InputError("正式版 Agent 接入后可新建跑测。",
+                                 "Connect the released Agent to start a new run.", 409)
             body = await request.json()
             if not isinstance(body, dict):
                 raise InputError("请求无效。", "Invalid request.")

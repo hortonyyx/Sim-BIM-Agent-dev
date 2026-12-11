@@ -1,6 +1,6 @@
 import { byId as $, element as el } from './dom.js';
 import { tr } from './language.js';
-import { caseURL, caseNavigation, caseUnit } from './case-context.js';
+import { caseURL, caseNavigation, caseUnit, readOnlyCase } from './case-context.js';
 
 const path=location.hash.slice(1), locale=new URL(location.href).searchParams.get('lang')==='zh-CN'?'zh-CN':'en';
 const [, , workspaceTag, parentRunId]=path.split('/');
@@ -32,7 +32,7 @@ function watchDelivery(viewerUrl) {
       loadedVersion=version;
       const target=new URL(viewerUrl);target.searchParams.set('rev',version || String(Date.now()));
       if (caseUnit) target.searchParams.set('parcel','1');
-      if (new URLSearchParams(location.search).get('mode')==='edit') target.hash='edit';
+      if (!readOnlyCase && new URLSearchParams(location.search).get('mode')==='edit') target.hash='edit';
       frame.src=target.href;
     } else if (version) {
       $('update-preview').hidden=version===loadedVersion;
@@ -121,5 +121,5 @@ fallback.onclick=review;
 $('cancel-revision').onclick=()=>dialog.close();
 dialog.addEventListener('cancel',event=>{if (submitting) event.preventDefault();});
 $('confirm-revision').onclick=submit;
-if (!SimBimViewerDraft.host(frame,path,watchDelivery,{changed,review})) location.replace('/');
+if (!SimBimViewerDraft.host(frame,path,watchDelivery,readOnlyCase ? undefined : {changed,review})) location.replace('/');
 window.addEventListener('hashchange',()=>location.reload());

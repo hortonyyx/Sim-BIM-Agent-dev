@@ -36,7 +36,8 @@ main {width:min(100% - 2 * var(--edge),1440px);margin:0 auto 64px}
 .page-heading {justify-content:space-between;gap:24px;padding:clamp(24px,4vh,44px) 0 24px}
 h1 {font-size:clamp(28px,2.5vw,40px);line-height:1.22;letter-spacing:-.035em;font-weight:680;overflow-wrap:anywhere}
 h2 {font-size:17px;line-height:1.5;font-weight:640;letter-spacing:-.015em}
-#context {font-size:14px;color:var(--muted);margin-top:6px;overflow-wrap:anywhere}
+#context,#launch-status {font-size:14px;color:var(--muted);margin-top:6px;overflow-wrap:anywhere}
+#launch[aria-describedby="launch-status"] {cursor:default}
 .operations {gap:10px;flex:none}
 .action,.square {justify-content:center;gap:7px;border:1px solid #c5cfdc;border-radius:6px;background:white;font-weight:550}
 .action {min-height:38px;padding:7px 14px;white-space:nowrap}
