@@ -72,9 +72,10 @@ def _restore_refs(events, source):
 
 
 class ParcelSite:
-    def __init__(self, root=None, *, official=False):
+    def __init__(self, root=None, *, official=False, product=None):
         self.root = Path(root or os.environ.get("SIM_BIM_PARCEL_ROOT") or DEFAULT_ROOT).resolve()
         self.official = official
+        self.product = product
 
     def catalog(self):
         try:
@@ -102,7 +103,7 @@ class ParcelSite:
         catalog = self.catalog()
         info = catalog.case(unit) if body is None else catalog.update(unit, body)
         if self.official:
-            info["canLaunch"] = False
+            info["canLaunch"] = bool(self.product and self.product.available())
         tag = workspace_tag(catalog.workspace(unit))
         for root in info["roots"]:
             for node in root["nodes"]:
@@ -122,7 +123,31 @@ class ParcelSite:
                     node["previewUrl"] = f"/results/{tag}/{rid}/{VIEWER_FILENAME}?parcel=1#preview"
                     if not self.official:
                         node["editUrl"] = f"/static/viewer.html?unit={unit}&mode=edit#/results/{tag}/{rid}/{VIEWER_FILENAME}"
+                    elif info["canLaunch"]:
+                        node["canEdit"] = True
         return info
+
+    def open_building(self, unit, locale, run_id=None):
+        if not self.product or not self.product.available():
+            raise InputError("请先在本机安装已核验的正式版 Agent。", "Install the verified Agent release first.", 409)
+        if locale not in LOCALES:
+            raise InputError("语言无效。", "Unsupported language.")
+        catalog = self.catalog()
+        workspace = catalog.workspace(unit)
+        viewer = None
+        if run_id is None:
+            workspace = catalog.prepare(unit, locale)
+        else:
+            directory = catalog.run(unit, run_id)
+            status = json.loads((directory / "status.json").read_bytes())
+            if status.get("status") != "completed" or not (directory / VIEWER_FILENAME).is_file():
+                raise InputError("此版本尚未交付可编辑的模型。", "This run has no completed model to edit.", 409)
+            viewer = f"/results/{workspace_tag(workspace)}/{run_id}/{VIEWER_FILENAME}"
+        try:
+            return self.product.open_product(workspace, locale, viewer)
+        except (ValueError, OSError, KeyError) as exc:
+            raise InputError("无法打开已核验的正式 Agent，请检查本机安装后重试。",
+                             "Could not open the verified Agent release. Check the installation and retry.", 503) from exc
 
     def tagged_workspace(self, tag):
         if not re.fullmatch("[a-f0-9]{16}", tag) or not self.root.is_dir():
@@ -208,13 +233,13 @@ class ParcelSite:
 
         async def prepare(request):
             unit = request.path_params["unit"]
-            if self.official:
-                raise InputError("正式版 Agent 接入后可新建跑测。",
-                                 "Connect the released Agent to start a new run.", 409)
             body = await request.json()
             if not isinstance(body, dict):
                 raise InputError("请求无效。", "Invalid request.")
             locale = body.get("locale", "en")
+            if self.official:
+                url = await run_in_threadpool(self.open_building, unit, locale, body.get("runId"))
+                return JSONResponse({"url": url})
             await run_in_threadpool(lambda: self.catalog().prepare(unit, locale))
             return JSONResponse({"url": "/?" + urlencode({"unit": unit, "lang": locale})})
 

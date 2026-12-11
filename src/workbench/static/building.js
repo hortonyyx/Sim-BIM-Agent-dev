@@ -12,7 +12,7 @@ const statuses = {
   pending:t('Queued','排队中'), failed:t('Failed','失败'), interrupted:t('Interrupted','已中断'),
   canceled:t('Cancelled','已取消'), cancelled:t('Cancelled','已取消'),
 };
-let detail, selectedId = params.get('version'), changing = false, fetching = false, generation = 0;
+let detail, selectedId = params.get('version'), changing = false, fetching = false, opening = false, generation = 0;
 const views = new Map();
 
 function destination(raw) {
@@ -118,7 +118,10 @@ function notice(message, retry) {
 async function request(path,body) {
   const opts = body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {};
   const res = await fetch(destination('/api/parcel/'+path),{...opts,cache:'no-store'});
-  if (!res.ok) throw Object.assign(Error(),{status:res.status});
+  if (!res.ok) {
+    const payload=await res.json().catch(()=>({}));
+    throw Object.assign(Error(payload.error || ''),{status:res.status});
+  }
   return res.json();
 }
 async function change(delta) {
@@ -197,6 +200,7 @@ function runCard(root) {
   }
   const actions=el('div','actions');
   actions.append(statusLine(first));
+  if (node.canEdit) actions.append(productEdit(node));
   if (first.traceUrl) actions.append(trajectory(first));
   if (root.nodes.length>1) {
     const history=link(t('Revisions','修订历史')+' ('+(root.nodes.length-1)+')',buildingPath(root.id),'text-action');
@@ -207,6 +211,11 @@ function runCard(root) {
   info.append(actions);
   item.append(info);
   return item;
+}
+function productEdit(node) {
+  const action=button(t('Edit this version','从此版本编辑'),()=>launch(node.id),{style:'text-action'});
+  action.prepend(icon('edit'));
+  return action;
 }
 function versionPanel(root,node) {
   const panel=el('article','card detail');
@@ -219,7 +228,9 @@ function versionPanel(root,node) {
   if (!node.modelReady && !['pending','running','queued'].includes(node.status)) info.append(errorLine(node));
   const actions=el('div','actions');
   if (node.traceUrl) actions.append(trajectory(node));
-  if (node.modelReady && node.editable!==false && node.editUrl) {
+  if (node.canEdit) {
+    actions.append(productEdit(node));
+  } else if (node.modelReady && node.editable!==false && node.editUrl) {
     const edit=link(t('Edit this version','从此版本编辑'),node.editUrl,'text-action');
     edit.prepend(icon('edit'));actions.append(edit);
   }
@@ -353,15 +364,25 @@ async function refresh() {
     $('notice').dataset.request='error';
   } finally {fetching=false;}
 }
-async function launch() {
-  if (!detail || detail.canLaunch===false) return;
-  $('launch').disabled=true;notice('');
+async function launch(runId) {
+  if (!detail || detail.canLaunch===false || opening) return;
+  opening=true;$('launch').disabled=true;notice('');
+  const official=detail.canLaunch===true;
+  const tab=official ? window.open('about:blank','_blank') : null;
+  if (tab) tab.opener=null;
   try {
-    const result=await request('prepare/'+encodeURIComponent(unit),{locale});
-    location.assign(destination(result.url));
-  } catch {
-    $('launch').disabled=false;
-    notice(t('Could not prepare the new run.','无法准备新跑测。'),launch);
+    const result=await request('prepare/'+encodeURIComponent(unit),runId ? {locale,runId} : {locale});
+    if (!official) { location.assign(destination(result.url)); return; }
+    const url=new URL(result.url);
+    if (url.protocol!=='http:' || url.hostname!=='127.0.0.1' || !url.port || url.username || url.password ||
+        url.pathname!==(runId ? '/static/viewer.html' : '/')) throw Error();
+    if (tab && !tab.closed) tab.location.replace(url.href);
+    else location.assign(url.href);
+  } catch (error) {
+    if (tab && !tab.closed) tab.close();
+    notice(error.message || t('Could not open the workbench.','无法打开工作台。'),()=>launch(runId));
+  } finally {
+    opening=false;$('launch').disabled=detail.canLaunch===false;
   }
 }
 document.documentElement.lang=locale;
@@ -372,7 +393,7 @@ $('building').href=buildingPath();
 $('launch').append(icon('plus'),document.createTextNode(t('New run','新建跑测')));
 $('launch-status').textContent=t('New runs will be available when the released Agent is connected.',
   '接入正式版 Agent 后即可新建跑测。');
-$('launch').onclick=launch;
+$('launch').onclick=()=>launch();
 $('map-choice').textContent=t('Map model','选择地块模型');
 $('map-choice').onclick=openMapChoice;
 $('map-choice').dataset.save='';

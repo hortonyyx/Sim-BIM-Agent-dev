@@ -1,22 +1,13 @@
-"""Create the Windows entry points for an independently installed parcel project."""
+"""Create the service launcher for an independently installed parcel project."""
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
-import sys
+import re
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from src.workbench.parcel_export import _index
-from src.workbench.parcel_server import project_id, project_port
-from src.workbench.parcel_site import ParcelSite
-
-
 LAUNCHER = "打开香港地块.cmd"
-ENTRY_MARK = "<!-- sim-bim-parcel-project-entry -->"
 COMMAND = """@echo off
 setlocal
 chcp 65001 >nul
@@ -46,57 +37,28 @@ def _replace(path: Path, data: bytes):
 
 def write_entries(project: Path):
     project = project.resolve(strict=True)
-    asset = project / "样本资料/九龙湾底图.html"
-    entry = project / "九龙湾地块.html"
+    selection = json.loads((project / "筛选清单.json").read_bytes())
+    models = json.loads((project / "样本资料/高清建筑清单.json").read_bytes())
+    units = selection["retained"]
+    if (selection.get("schema") != "sim-bim.kowloon-sample.v1" or
+            selection["revision"] != models["revision"] or
+            set(units) != {model["id"] for model in models["models"]} or
+            not all(re.fullmatch(r"KB-[0-9]{3}", unit) for unit in units)):
+        raise ValueError(f"Parcel selection does not match the building inventory: {project}")
+    # Make every building selectable in the released product's native folder picker,
+    # without copying a mesh or creating a run for buildings that have not been used.
+    for unit in units:
+        workspace = project / "工作区" / unit
+        if workspace.resolve() != workspace:
+            raise ValueError(f"Unexpected linked workspace: {workspace}")
+        workspace.mkdir(parents=True, exist_ok=True)
     launcher = project / LAUNCHER
-    if not asset.is_file():
-        raise ValueError(f"Missing the project's source scene: {asset}")
-    if entry.exists():
-        with entry.open("rb") as original, asset.open("rb") as saved:
-            managed = ENTRY_MARK.encode() in original.read(512)
-            original.seek(0)
-            if not managed:
-                if hashlib.file_digest(original, "sha256").digest() != hashlib.file_digest(saved, "sha256").digest():
-                    raise ValueError(f"Unrecognized page at {entry}")
     command = COMMAND.replace("\n", "\r\n").encode("utf-8")
-    if launcher.exists() and launcher.read_bytes() != command:
-        raise ValueError(f"Unrecognized launcher at {launcher}")
-
-    site = ParcelSite(project, official=True)
-    catalog = site.catalog()
-    # The file fallback contains only the original buildings. Case records always
-    # come from the live project or from a user-requested, dated snapshot.
-    cases = {}
-    for unit in catalog.overview()["cases"]:
-        row = {key: unit[key] for key in ("id", "names") if key in unit}
-        cases[row["id"]] = {**row, "roots": [], "nodeId": None}
-    html = _index({"scene": site.scene(), "overview": {"cases": list(cases.values())},
-                   "cases": cases, "geometry": {}, "locale": "zh-CN"})
-    origin = f"http://127.0.0.1:{project_port(project)}"
-    probe = json.dumps(f"{origin}/api/instance/{project_id(project)}/mark.svg")
-    live = json.dumps(f"{origin}/parcel")
-    redirect = """<script>
-const liveMap = new URL(LIVE);
-const sourceUrl = new URL(location.href);
-liveMap.searchParams.set('lang', sourceUrl.searchParams.get('lang') === 'en' ? 'en' : 'zh-CN');
-const unit = sourceUrl.searchParams.get('unit') || sourceUrl.hash.slice(1);
-if (/^KB-[0-9]{3}$/.test(unit)) liveMap.searchParams.set('unit', unit);
-const projectMark = new Image();
-projectMark.onload = () => location.replace(liveMap);
-projectMark.src = PROBE;
-</script>""".replace("LIVE", live).replace("PROBE", probe)
-    # Keep the former file link usable, including when the local server is off.
-    hint = ('<span id="offlineLabel" hidden>'
-            f'<span lang="zh-CN">底图预览 · <a href="{origin}/parcel?lang=zh-CN">打开实时地块</a>'
-            '（未启动时请双击「打开香港地块.cmd」）</span>'
-            f'<span lang="en">Map preview · <a href="{origin}/parcel?lang=en">Open live project</a>'
-            ' (start 打开香港地块.cmd first)</span></span>')
-    hint_css = ('<style>html[lang="zh-CN"] #offlineLabel [lang="en"],'
-                'html[lang="en"] #offlineLabel [lang="zh-CN"] {display:none}</style>')
-    html = html.replace("<head>", f"<head>{ENTRY_MARK}\n{redirect}{hint_css}", 1)
-    html = html.replace('<span id="offlineLabel" hidden data-t="offline">Offline snapshot</span>', hint, 1)
+    if launcher.exists():
+        if launcher.read_bytes() != command:
+            raise ValueError(f"Unrecognized launcher at {launcher}")
+        return
     _replace(launcher, command)
-    _replace(entry, html.encode("utf-8"))
 
 
 if __name__ == "__main__":

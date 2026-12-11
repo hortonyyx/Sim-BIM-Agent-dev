@@ -58,6 +58,39 @@ def run_record(catalog, identity, parent=None, status="completed", viewer=True, 
     return path
 
 
+def test_official_catalog_recovers_direct_product_run_and_edits_from_native_freeze(catalog, monkeypatch):
+    local = catalog.root / "local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    release = {"tag": "release-1", "productCommit": "a" * 40, "sourceCommit": "b" * 40,
+               "manifestSha256": "c" * 64, "domainVersion": "domain-product-v1-one",
+               "runtimeVersion": "runtime-product-v1-two"}
+    registry = local / "Sim-BIM-Agent/official-releases.json"
+    storage.save_json(registry, {"schema": "sim-bim-official-releases.v1", "activeTag": release["tag"],
+                                 "releases": {release["tag"]: release}})
+    official = ParcelCatalog(catalog.root, official=True)
+    for rid, parent in ((ROOT, None), (EDIT, ROOT), (EDIT2, ROOT), (FAILED, None)):
+        path = run_record(catalog, rid, parent=parent)
+        config = storage.read_json(path / "case.json")
+        run_root = path.with_name("another-workspace") if rid == EDIT2 else path
+        config.update(batch_id=rid, input_root=str(path / "inputs"), run_root=str(run_root))
+        storage.save_json(path / "case.json", config)
+        storage.save_json(path / "production/shared/freeze.json", {
+            "domain": {"version_id": release["domainVersion"]},
+            "runtime": {"version_id": "runtime-dev" if rid == FAILED else release["runtimeVersion"]},
+            "source_commit": release["sourceCommit"]})
+    info = official.case(UNIT)
+    assert info["runCount"] == 2 and info["rootId"] == ROOT
+    assert [(node["id"], node["releaseTag"]) for node in info["roots"][0]["nodes"]] == [
+        (ROOT, release["tag"]), (EDIT, release["tag"])]
+    # A native Edit with an output directory from a different machine, and a
+    # run made by the source checkout, have no product receipts.
+    receipts = catalog.root / "正式跑测登记" / UNIT
+    assert {p.stem for p in receipts.glob("*.json")} == {ROOT, EDIT}
+    for rid in (ROOT, EDIT):
+        (catalog.workspace(UNIT) / "runs" / rid / "production/shared/freeze.json").unlink()
+    assert ParcelCatalog(catalog.root, official=True).case(UNIT)["runCount"] == 2
+
+
 def test_prepare_validates_source_and_does_not_mutate_existing_drafts(catalog):
     assert catalog.overview()["cases"][0]["runCount"] == 0
     assert not catalog.workspace(UNIT).exists()

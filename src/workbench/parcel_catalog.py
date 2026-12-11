@@ -13,6 +13,7 @@ from src.agent.viewer_publication import VIEWER_FILENAME
 from src.run_trace.privacy import public_value
 from . import runs, storage
 from .parcel_history import RegisteredHistory
+from .parcel_receipts import release_record
 from .storage import InputError, inside, locked, read_json, resolved_path, save_json
 
 
@@ -194,29 +195,11 @@ class ParcelCatalog:
             raise InputError("正式地块使用本机成品跑测登记。", "This project uses registered product runs.", 404)
         return RegisteredHistory(self.root, self._units[identity])
 
-    def _release_record(self, identity, directory):
-        """Only the local product handoff writes receipts, outside imported workspaces."""
-        receipt = inside(self.root, f"正式跑测登记/{identity}/{directory.name}.json")
-        if not receipt.is_file():
-            return None
-        frozen = inside(directory, "input.json")
-        try:
-            row = read_json(receipt)
-            if (row.get("unitId") == identity and row.get("runId") == directory.name
-                    and isinstance(row.get("tag"), str) and row["tag"].strip()
-                    and re.fullmatch("[a-f0-9]{40}", row.get("productCommit", ""))
-                    and re.fullmatch("[a-f0-9]{64}", row.get("manifestSha256", ""))
-                    and hashlib.sha256(frozen.read_bytes()).hexdigest() == row.get("inputSha256")):
-                return row
-        except (OSError, ValueError, AttributeError, TypeError):
-            pass
-        return None
-
     def run(self, identity, run_id):
         workspace = self.workspace(identity)
         path = runs.run_dir(workspace, run_id)
         if (path != workspace / "runs" / run_id or not inside(path, "input.json").is_file()
-                or self.official and not self._release_record(identity, path)):
+                or self.official and not release_record(path)):
             raise InputError("未找到该单元的运行。", "Run not found in this unit.", 404)
         return path
 
@@ -262,7 +245,7 @@ class ParcelCatalog:
         for directory in sorted(inside(workspace, "runs").glob("run-*")):
             if not runs.RUN_ID.fullmatch(directory.name) or resolved_path(directory) != directory or not directory.is_dir():
                 continue
-            release = self._release_record(identity, directory) if self.official else None
+            release = release_record(directory) if self.official else None
             if self.official and not release:
                 continue
             node = _read_run(directory, details, observe_only=self.official)

@@ -18,6 +18,7 @@ from starlette.routing import Route
 import uvicorn
 
 from src.agent.viewer_publication import VIEWER_FILENAME
+from . import parcel_product_host
 from .parcel_site import ParcelSite, STATIC
 from .storage import InputError, inside
 from .trace import trace_page
@@ -41,7 +42,7 @@ def project_port(root):
 
 
 def create_app(root):
-    parcel = ParcelSite(root, official=True)
+    parcel = ParcelSite(root, official=True, product=parcel_product_host)
     identity = project_id(root)
 
     async def home(request):
@@ -50,9 +51,6 @@ def create_app(root):
 
     async def instance(_):
         return JSONResponse({"product": PRODUCT, "project": identity})
-
-    async def ready(_):
-        return FileResponse(STATIC / "mark.svg", media_type="image/svg+xml")
 
     async def static(request):
         name = request.path_params["name"]
@@ -89,7 +87,7 @@ def create_app(root):
         return JSONResponse({"error": "Invalid request." if locale == "en" else "请求格式无效。"}, status_code=400)
 
     app = Starlette(routes=[
-        Route("/", home), Route("/api/instance", instance), Route(f"/api/instance/{identity}/mark.svg", ready),
+        Route("/", home), Route("/api/instance", instance),
         *parcel.routes(), *record_routes("/api/run/trace", run), Route("/api/run/trace", trace),
         Route("/results/{tag}/{rid}/" + VIEWER_FILENAME, result), Route("/static/{name}", static),
     ], exception_handlers={InputError: error, ValueError: error, KeyError: error})

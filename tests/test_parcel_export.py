@@ -60,29 +60,19 @@ def test_empty_parcel_export_contains_local_page(catalog):
         result.unlink()
 
 
-def test_old_file_entry_opens_the_project_and_keeps_its_scene_source(catalog):
-    from scripts.release.parcel_entry import write_entries
-    from src.workbench.parcel_server import project_id
-    from src.workbench.parcel_site import ParcelSite
+def test_project_entry_only_starts_the_service(catalog):
+    from scripts.release.parcel_entry import LAUNCHER, write_entries
 
-    scene = {"units": [{"id": UNIT, "bounds": [[1, 1, 1], [2, 2, 2]], "glb": ""}], "ring": []}
-    data = '<script type="application/json" id="parcelData">' + json.dumps(scene) + '</script>'
-    asset = catalog.root / "样本资料/九龙湾底图.html"
     entry = catalog.root / "九龙湾地块.html"
-    for path in (asset, entry):
-        path.write_text(data, encoding="utf-8")
-    add_run(catalog, BUILD)
+    launcher = catalog.root / LAUNCHER
     write_entries(catalog.root)
-    page = entry.read_text(encoding="utf-8")
-    assert "/api/instance/" + project_id(catalog.root) + "/mark.svg" in page
-    assert "window.ParcelOffline=" in page and BUILD not in page
-    assert ParcelSite(catalog.root, official=True).scene() == scene
+    assert b"src.workbench.parcel_server" in launcher.read_bytes()
+    assert catalog.workspace(UNIT).is_dir() and not list(catalog.workspace(UNIT).iterdir())
     write_entries(catalog.root)
-    assert entry.read_text(encoding="utf-8") == page
-    entry.write_text("custom page", encoding="utf-8")
-    with pytest.raises(ValueError, match="Unrecognized page"):
+    assert not entry.exists()
+    launcher.write_text("custom launcher", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unrecognized launcher"):
         write_entries(catalog.root)
-    assert entry.read_text(encoding="utf-8") == "custom page"
 
 
 def test_zip_contains_exact_models_and_filtered_paginated_history(catalog, monkeypatch):

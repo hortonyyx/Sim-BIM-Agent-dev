@@ -9,11 +9,102 @@ from src.workbench.server import Workbench, create_app
 from src.workbench.storage import save_json
 
 
-def test_standalone_parcel_exposes_only_registered_runs_without_starting_or_repairing_them(tmp_path):
-    from src.workbench.parcel_server import create_app as project_app, project_id
+def test_formal_home_can_read_catalog_while_native_provider_refresh_owns_credential_lock():
+    from types import SimpleNamespace
+    from src.workbench.parcel_product_host import share_catalog_during_refresh
+
+    calls = []
+    def configured(provider):
+        calls.append(provider)
+        if provider == "locked":
+            raise BlockingIOError
+        return True
+
+    connections = SimpleNamespace(configured=configured, models={"cached": [], "locked": []}, busy={"cached", "new"})
+    share_catalog_during_refresh(connections)
+    assert connections.configured("cached") and not connections.configured("new")
+    assert connections.configured("locked") and connections.configured("ready")
+    assert calls == ["locked", "ready"]
+
+
+def test_official_desktop_preferences_start_clean_and_persist_across_releases(tmp_path):
+    from types import SimpleNamespace
+    from src.workbench.parcel_product_host import use_official_preferences
+
+    legacy = tmp_path / "desktop-preferences.json"
+    save_json(legacy, {"workspace": "old parcel site", "locale": "en"})
+    before = legacy.read_bytes()
+    service = SimpleNamespace(preferences=legacy, prefs={"workspace": "old parcel site", "locale": "en"})
+    use_official_preferences(service, tmp_path)
+    assert service.preferences == tmp_path / "official-desktop-preferences.json"
+    assert service.prefs == {"workspace": None, "locale": "zh-CN"}
+    save_json(service.preferences, {"workspace": "new official workspace", "locale": "en"})
+    use_official_preferences(service, tmp_path)
+    assert service.prefs == {"workspace": "new official workspace", "locale": "en"}
+    assert legacy.read_bytes() == before
+
+
+def test_release_handoff_opens_new_and_selected_model_without_submitting_a_run(tmp_path, monkeypatch):
+    from src.workbench import parcel_product_host as host
+    from src.workbench.parcel_receipts import record_launch
+    from src.workbench.parcel_server import create_app as project_app
 
     unit = "KB-014"
+    root = tmp_path / "site"
+    local = tmp_path / "settings"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    release = {"tag": "git-release", "productCommit": "a" * 40, "manifestSha256": "b" * 64}
+    save_json(local / "Sim-BIM-Agent/official-releases.json", {
+        "schema": "sim-bim-official-releases.v1", "activeTag": release["tag"], "releases": {release["tag"]: release}})
+    save_json(root / "地块程序/installation.json", {"schema": "sim-bim-kowloon-parcel-install.v1"})
+    source = b"glTF\x02\0\0\0" + (18).to_bytes(4, "little") + unit.encode()
+    mesh = root / "高清建筑" / (unit + ".glb")
+    mesh.parent.mkdir()
+    mesh.write_bytes(source)
+    save_json(root / "样本资料/高清建筑清单.json", {"revision": "1", "models": [
+        {"id": unit, "sha256_full_resolution": hashlib.sha256(source).hexdigest()}]})
+    save_json(root / "筛选清单.json", {"schema": "sim-bim.kowloon-sample.v1", "revision": "1",
+                                     "retained": [unit], "excluded": []})
+    calls = []
+    def open_product(workspace, locale, model_path):
+        calls.append((workspace, locale, model_path))
+        return "http://127.0.0.1:30000/"
+    monkeypatch.setattr(host, "available", lambda: True)
+    monkeypatch.setattr(host, "open_product", open_product)
+    client = TestClient(project_app(root), base_url="http://127.0.0.1")
+    route = f"/api/parcel/prepare/{unit}"
+    workspace = root / "工作区" / unit
+    assert client.post(route, json={"locale": "zh-CN"}).json()["url"] == "http://127.0.0.1:30000/"
+    assert calls == [(workspace, "zh-CN", None)] and not (workspace / "runs").exists()
+    rid = "run-20261211-120000-abcde009"
+    run = workspace / "runs" / rid
+    save_json(run / "status.json", {"id": rid, "status": "completed"})
+    save_json(run / "input.json", {"locale": "en", "blocks": []})
+    (run / "Sim-BIM.html").write_text("<html></html>")
+    assert client.post(route, json={"runId": rid}).status_code == 404
+    assert record_launch(workspace, rid, release)
+    info = client.get(f"/api/parcel/case/{unit}").json()
+    assert info["canLaunch"] and info["roots"][0]["nodes"][0]["canEdit"]
+    client.post(route, json={"locale": "en", "runId": rid}).raise_for_status()
+    assert calls[-1] == (workspace, "en", f"/results/{workspace_tag(workspace)}/{rid}/Sim-BIM.html")
+    save_json(run / "status.json", {"id": rid, "status": "failed"})
+    assert client.post(route, json={"runId": rid}).status_code == 409
+    assert len(calls) == 2
+
+
+def test_standalone_parcel_exposes_only_registered_runs_without_starting_or_repairing_them(tmp_path, monkeypatch):
+    from src.workbench.parcel_receipts import record_launch
+    from src.workbench.parcel_server import create_app as project_app, project_id
+
+    local = tmp_path / "local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    release = {"tag": "release-test", "productCommit": "a" * 40, "manifestSha256": "b" * 64}
+    save_json(local / "Sim-BIM-Agent/official-releases.json", {
+        "schema": "sim-bim-official-releases.v1", "activeTag": None, "releases": {"release-test": release},
+    })
+    unit = "KB-014"
     root = tmp_path / "parcel"
+    save_json(root / "地块程序/installation.json", {"schema": "sim-bim-kowloon-parcel-install.v1"})
     workspace = root / "工作区" / unit
     save_json(root / "样本资料/高清建筑清单.json", {"revision": "1", "models": [{"id": unit}]})
     save_json(root / "筛选清单.json", {"schema": "sim-bim.kowloon-sample.v1", "revision": "1",
@@ -27,7 +118,6 @@ def test_standalone_parcel_exposes_only_registered_runs_without_starting_or_repa
         save_json(path / "status.json", {"status": "running"})
         os.utime(path / "status.json", (1, 1))
         (path / "Sim-BIM.html").write_text(rid)
-    assert client.get(f"/api/instance/{project_id(root)}/mark.svg").status_code == 200
     assert client.get("/").url.path == "/parcel"
     assert client.get("/api/parcel/overview").json()["cases"][0]["runCount"] == 0
     assert client.post(f"/api/parcel/prepare/{unit}", json={"locale": "en"}).status_code == 409
@@ -37,10 +127,8 @@ def test_standalone_parcel_exposes_only_registered_runs_without_starting_or_repa
     tag = workspace_tag(workspace)
     assert client.get(f"/results/{tag}/{development}/Sim-BIM.html").status_code == 404
     frozen = workspace / "runs" / recorded / "input.json"
-    save_json(root / "正式跑测登记" / unit / f"{recorded}.json", {
-        "unitId": unit, "runId": recorded, "tag": "release-test", "productCommit": "a" * 40,
-        "manifestSha256": "b" * 64, "inputSha256": hashlib.sha256(frozen.read_bytes()).hexdigest(),
-    })
+    assert record_launch(workspace, development, {**release, "manifestSha256": "c" * 64}) is None
+    assert record_launch(workspace, recorded, release)["runId"] == recorded
     detail = client.get(f"/api/parcel/case/{unit}").json()
     assert detail["canLaunch"] is False and detail["runCount"] == 1
     node = detail["roots"][0]["nodes"][0]
