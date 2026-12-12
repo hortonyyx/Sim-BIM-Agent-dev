@@ -14,6 +14,17 @@ from scripts.release import desktop_release as flow
 from tests.test_product_repository import command, commit, initialize, release
 
 
+@pytest.mark.parametrize("launcher", ["Sim-BIM Agent.lnk", "Sim-BIM Agent（正式版）.lnk"])
+def test_candidate_stage_keeps_bound_product_separate(tmp_path, launcher):
+    assert flow.default_install() == flow.ROOT.parent / "acceptance" / "Sim BIM Agent"
+    install = tmp_path / "Sim BIM Agent"
+    install.mkdir()
+    (install / launcher).touch()
+    with pytest.raises(ValueError, match="separate candidate"):
+        flow.stage(install, tmp_path / "cache", tmp_path / "staging")
+    assert not (tmp_path / "staging").exists()
+
+
 class OfflineProcesses:
     """Git is real; GitHub, the updater and the verifier are controlled boundaries."""
 

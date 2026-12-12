@@ -72,7 +72,7 @@ def install_launcher(home, product):
            "SIM_BIM_SHORTCUT_SCRIPT": str(integration / ADAPTERS[0])}
     shortcut = """
 $ErrorActionPreference = 'Stop'
-$path = Join-Path $env:SIM_BIM_SHORTCUT_HOME 'Sim-BIM Agent（正式版）.lnk'
+$path = Join-Path $env:SIM_BIM_SHORTCUT_HOME 'Sim-BIM Agent.lnk'
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
 if ((Test-Path -LiteralPath $path) -and $link.TargetPath -ne $env:SIM_BIM_SHORTCUT_EXE) {
     throw 'The destination shortcut belongs to a different application'

@@ -1,7 +1,7 @@
-"""Develop -> install and verify the desktop -> publish those exact desktop bytes.
+"""Install and verify a candidate, then publish those exact files.
 
-The desktop is the only installed product. Git and evidence below cache are
-maintenance data, never another environment or a separately editable product.
+Keep the candidate separate from the Git release used by the parcel project.
+The publishing checkout and verification evidence stay under the cache root.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ PRODUCT_ID = 1440941560
 DEVELOPMENT = "hortonyyx/Sim-BIM-Agent-dev"
 DEVELOPMENT_ID = 1216622598
 REMOTE = f"https://github.com/{PRODUCT}.git"
-BACKUP = Path("D:/Sim-BIM-Agent/archive/product-backup")
+BACKUP = Path("D:/Sim-BIM-Agent/archive/candidate-product-backup")
 
 
 def run(*args, cwd=None):
@@ -165,6 +165,8 @@ def verify_desktop(install, evidence):
 
 
 def stage(install, cache, staging_root, *, release=None, offline=False):
+    if (install / "Sim-BIM Agent.lnk").exists() or (install / "Sim-BIM Agent（正式版）.lnk").exists():
+        raise ValueError("Choose a separate candidate installation, not the bound product")
     work = owned_staging(staging_root)
     completed = False
     try:
@@ -308,8 +310,7 @@ def publish(install, cache, staging_root, *, tag, notes_file):
 
 
 def default_install():
-    desktop = run("powershell.exe", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')")
-    return Path(desktop) / "Sim BIM Agent"
+    return ROOT.parent / "acceptance" / "Sim BIM Agent"
 
 
 def main():
