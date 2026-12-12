@@ -14,15 +14,15 @@
 
 开发迁移完成后，本机开发副本原位搁置，日常开发和回归转到新机。本机的日常工作是从成品 Git 同步正式版、运行香港地块案例，并将地块跑测数据同步给开发机。本机此前用开发版跑过的九龙湾十案及其他测试均归开发历史，具体带哪些工作区、模型、轨迹和材料，在迁移开发版时再定。
 
-## 本机整理与切换顺序（2026-12-11）
+## 本机整理与切换顺序（2026-12-12）
 
-1. **已建立独立地块。** 新项目位于 `C:/Users/Horton/Desktop/香港九龙湾地块`。初始内容取自旧主样本的筛选清单、离线底图、`样本资料/` 和 `高清建筑/`。89 个文件均已与原件核对 SHA-256，83 个 GLB 另与高清建筑清单核对。地图和案例索引均可读取，83 栋建筑各有 0 次跑测。`香港九龙湾地块样本/建筑素材库` 继续提供图纸等原始材料。旧主样本的建筑工作区、历史成果、模型选择和地块展示快照留在原处供开发复盘。12 月 7–8 日九龙湾十案的来源见[开发实跑记录](../reports/2026-12-08_kowloon_ten_case_recovery.md)。
-2. **本机成品按 Git tag 独立安装。** 打开 `%LOCALAPPDATA%/Sim-BIM-Agent/product`，双击目录内的 `Sim-BIM Agent（正式版）.lnk`。此入口调用成品自带的 Python 和安装目录旁的 `integration/` 适配程序，支持地块跑测登记。每次按 Git tag 完整核验后，绑定脚本在成品目录内生成本机入口。当前版本为 `release-2026-11-30.3`，成品提交 `c2f4a564f828adf8cb755db89672f399d101f1ee`。正式程序文件与 Git 发行清单逐项一致。普通成品窗口和建筑窗口使用原产品界面，连接设置可共用，普通成品的上次工作区与旧桌面安装分别保存。旧主样本目录的快捷方式仍可回看开发历史。
+1. **桌面并列放两个项目文件夹。** 本机桌面的 `香港九龙湾地块` 集中保管筛选清单、底图、83 栋高清 GLB、建筑素材库（497 份附件、选案资料、44 张已备建模 PNG 和 10 份来源清单）、地块程序与工作区。资料按建筑编号组织，建筑详情中的“建筑素材”可查看原件和建模输入。资料在提交跑测时由使用者选择。旧样本的历史工作区、模型和快照继续留在原处。12 月 7–8 日九龙湾十案的来源见[开发实跑记录](../reports/2026-12-08_kowloon_ten_case_recovery.md)。
+2. **本机成品按 Git tag 独立安装。** 打开 `C:/Users/Horton/Desktop/Sim-BIM Agent（正式版）`，双击目录内的 `Sim-BIM Agent（正式版）.lnk`。此入口调用成品自带的 Python 和本机 `%LOCALAPPDATA%/Sim-BIM-Agent/integration/` 适配程序，支持地块跑测登记。每次按 Git tag 完整核验后，绑定脚本在成品目录内生成本机入口。当前版本为 `release-2026-11-30.3`，成品提交 `c2f4a564f828adf8cb755db89672f399d101f1ee`。正式程序文件与 Git 发行清单逐项一致。普通成品窗口和建筑窗口使用原产品界面，连接设置可共用，普通成品的上次工作区与旧桌面安装分别保存。旧主样本目录的快捷方式仍可回看开发历史。
 3. **地块通过本机服务查看。** 双击项目根的 `打开香港地块.cmd`，由项目内的 `地块程序/` 启动地图。原场景数据在 `样本资料/九龙湾底图.html`，83 栋建筑的中英文名来自 `样本资料/单元总表.csv`。页面右上角可按需下载当时的展示快照。
 4. **成品与地块共用建筑工作区。** 地块点“新建跑测”会在新窗口打开该楼的正式 Agent 工作区。首次由地块创建的草稿带该楼高清 GLB，已有草稿沿用保存的材料和设置。已有交付的版本可点“从此版本编辑”，在成品查看器中确认修改并保存为子运行。直接从成品目录打开正式版时，选择 `香港九龙湾地块/工作区/KB-xxx` 作为工作区，首次在空工作区中按需添加输入。两种入口都在该目录读写原生草稿、运行和模型。正式启动程序在对应运行建立时将发行身份和输入摘要写入项目的 `正式跑测登记/`。用户可以先关地块服务，随后打开地图查看首建、修订关系和失败记录。地块继续从各栋已登记的运行中选择展示模型。
-5. **按案例回传开发机。** 从本机地块导出选定案例的运行记录，包含正式版来源、冻结输入或可校验的输入引用、模型或失败信息及所需轨迹。使用独立私有 Git 同步目录或云空间传输，实际运行工作区放在 Git 检出以外。包含旧机绝对路径的记录，需要一并带上所引用的材料并检查在另一目录能否读取。现有面向展示的离线导出与用于复现的测试资料用途不同。开发机产出的新运行存入开发测试目录。
+5. **结束后增量回传。** 在地块项目内双击「导出新增跑测.cmd」，按正式跑测登记生成「跑测增量/KB-xxx/运行编号.zip」。每份含版本、冻结输入、轨迹、交付模型或失败信息，Edit 另含父本快照。已存在且身份相符的包跳过，冲突报错。未结束、未登记和开发测试均跳过。只将「跑测增量」通过独立私有同步目录或云服务传给开发机，也可在命令行加 --output 指向专用目录。目的目录要保留已导出的包。地块项目和素材全集留在本机，开发机解压到独立的回归测试目录。页面右上角下载的展示快照单独使用。
 
-维护独立页面时，在开发环境中执行 `python scripts/release/install_parcel.py --project <地块项目目录>` 更新项目内的程序。首次设置项目时，执行 `python scripts/release/parcel_entry.py --project <地块项目目录>` 生成服务启动器和 83 个可在成品中选择的建筑工作区。重新启动项目服务后使用更新的页面。
+维护独立页面时，在开发环境中执行 `python scripts/release/install_parcel.py --project <地块项目目录>` 更新项目内的程序。首次设置项目时，执行 `python scripts/release/parcel_entry.py --project <地块项目目录>` 生成服务启动器、增量导出工具和 83 个可在成品中选择的建筑工作区。重新启动项目服务后使用更新的页面。
 
 ## 迁移日再选基线和资料
 
@@ -65,7 +65,7 @@ python scripts/release/desktop_release.py status
 
 ## 本机从成品 Git 取回后独立验证
 
-本机从正式 tag 更新固定安装 `%LOCALAPPDATA%/Sim-BIM-Agent/product`。预先结束该安装的普通工作台和各建筑窗口所用的服务进程，等待正在进行的运行结束。开发机仍用自己的桌面安装验收候选。
+本机从正式 tag 更新固定安装 `C:/Users/Horton/Desktop/Sim-BIM Agent（正式版）`。预先结束该安装的普通工作台和各建筑窗口所用的服务进程，等待正在进行的运行结束。开发机仍用自己的桌面安装验收候选。
 
 为每次验收选新的成品 Git 检出和发行目录。`$tag`、`$expectedCommit`、`$expectedManifest` 来自新机的发布回执。下例需要对应版本的验收脚本，可用独立的开发源仓检出运行，保留本机已搁置的开发副本。先取开发仓 `main` 以识别 manifest 中的来源提交，用该来源提交对应的验证器核对成品。下例的更新和绑定工具来自包含本机独立入口的维护版本。
 
@@ -79,7 +79,7 @@ if ($LASTEXITCODE -ne 0 -or (git -C $gitCopy rev-parse HEAD) -ne $expectedCommit
 python scripts/release/sync_product_repo.py export --repository $gitCopy --destination $frozen
 if ($LASTEXITCODE -ne 0) { throw 'Git 成品导出校验失败' }
 if ((Get-FileHash (Join-Path $frozen 'release-manifest.json')).Hash -ne $expectedManifest) { throw '清单 SHA-256 不符' }
-$install = Join-Path $env:LOCALAPPDATA 'Sim-BIM-Agent/product'
+$install = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Sim-BIM Agent（正式版）'
 ./scripts/release/update_product.ps1 -Action update -Release $frozen -InstallRoot $install -BackupRoot 'D:/Sim-BIM-Agent/archive/official-product-backup' -WorkRoot 'D:/Sim-BIM-Agent/cache/official-product-update'
 if (-not $?) { throw '本机正式安装更新失败' }
 & (Join-Path $install '.venv\Scripts\python.exe') -I -B scripts/release/verify_product.py --product $install --output (Join-Path $job 'verification')

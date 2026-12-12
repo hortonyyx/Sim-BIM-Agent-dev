@@ -104,6 +104,9 @@ class ParcelSite:
         info = catalog.case(unit) if body is None else catalog.update(unit, body)
         if self.official:
             info["canLaunch"] = bool(self.product and self.product.available())
+            library = catalog.root / "建筑素材库"
+            if (library / "index.html").is_file() and (library / unit / "case.json").is_file():
+                info["hasMaterials"] = True
         tag = workspace_tag(catalog.workspace(unit))
         for root in info["roots"]:
             for node in root["nodes"]:

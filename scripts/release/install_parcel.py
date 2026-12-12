@@ -23,9 +23,10 @@ def program_files():
     # Import the read/display entry points and the export handler (loaded on demand by the map).
     # Other lazy imports in shared geometry and workspace code belong to authoring operations.
     sys.path.insert(0, str(ROOT))
+    from scripts.release import parcel_incremental
     from src.workbench import parcel_export, parcel_server
 
-    files = {}
+    files = {"parcel_incremental.py": Path(parcel_incremental.__file__).read_bytes()}
     for name, module in list(sys.modules.items()):
         if name.split(".")[0] not in {"src", "scripts"} or not getattr(module, "__file__", None):
             continue
@@ -111,7 +112,9 @@ def install(project, offline):
         probe = """import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
+import parcel_incremental
 from src.workbench import parcel_export, parcel_server
+assert Path(parcel_incremental.__file__).resolve().parent == Path(sys.argv[1])
 assert Path(parcel_server.__file__).resolve().is_relative_to(Path(sys.argv[1]))
 assert all((parcel_server.STATIC / name).is_file() for name in parcel_server.STATIC_FILES)
 assert all(p.is_file() for p in parcel_export.SCRIPTS.values())

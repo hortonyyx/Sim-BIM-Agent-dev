@@ -61,14 +61,17 @@ def test_empty_parcel_export_contains_local_page(catalog):
 
 
 def test_project_entry_only_starts_the_service(catalog):
-    from scripts.release.parcel_entry import LAUNCHER, write_entries
+    from scripts.release.parcel_entry import EXPORTER, LAUNCHER, write_entries
 
     entry = catalog.root / "九龙湾地块.html"
     launcher = catalog.root / LAUNCHER
     write_entries(catalog.root)
     assert b"src.workbench.parcel_server" in launcher.read_bytes()
+    assert b"-m parcel_incremental --root" in (catalog.root / EXPORTER).read_bytes()
+    (catalog.root / EXPORTER).unlink()
     assert catalog.workspace(UNIT).is_dir() and not list(catalog.workspace(UNIT).iterdir())
     write_entries(catalog.root)
+    assert (catalog.root / EXPORTER).is_file()
     assert not entry.exists()
     launcher.write_text("custom launcher", encoding="utf-8")
     with pytest.raises(ValueError, match="Unrecognized launcher"):

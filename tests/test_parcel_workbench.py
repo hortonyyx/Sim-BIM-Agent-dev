@@ -92,6 +92,35 @@ def test_release_handoff_opens_new_and_selected_model_without_submitting_a_run(t
     assert len(calls) == 2
 
 
+def test_standalone_parcel_serves_only_indexed_materials(tmp_path, monkeypatch):
+    from src.workbench.parcel_server import create_app as project_app
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    unit, root = "KB-014", tmp_path / "parcel"
+    save_json(root / "地块程序/installation.json", {"schema": "sim-bim-kowloon-parcel-install.v1"})
+    save_json(root / "样本资料/高清建筑清单.json", {"revision": "1", "models": [{"id": unit}]})
+    save_json(root / "筛选清单.json", {"schema": "sim-bim.kowloon-sample.v1", "revision": "1",
+                                     "retained": [unit], "excluded": []})
+    client = TestClient(project_app(root), base_url="http://127.0.0.1")
+    assert not client.get("/api/parcel/case/" + unit).json().get("hasMaterials")
+    library = root / "建筑素材库"
+    save_json(library / unit / "case.json", {"materials": [{"file": "plan.pdf"}]})
+    save_json(library / "建模输入" / unit / "manifest.json", [{"file": "one.png"}])
+    (root / "高清建筑").mkdir()
+    for path in [library / "index.html", library / "catalog.js", library / "选案.html",
+                 library / unit / "plan.pdf", library / "建模输入" / unit / "one.png",
+                 root / "高清建筑" / (unit + ".glb")]:
+        path.write_bytes(b"asset")
+        assert client.get("/" + path.relative_to(root).as_posix()).content == b"asset"
+    assert client.get("/api/parcel/case/" + unit).json()["hasMaterials"]
+    (library / unit / "private.pdf").write_bytes(b"private")
+    for url in ["建筑素材库/KB-014/private.pdf", "建筑素材库/KB-014/case.json", "高清建筑/KB-015.glb",
+                "建筑素材库/建模输入/KB-014/manifest.json", "建筑素材库/KB-014/..%5Ccatalog.js",
+                "建筑素材库/KB-015/plan.pdf", "筛选清单.json"]:
+        assert client.get("/" + url).status_code == 404
+    assert not (root / "工作区").exists()
+
+
 def test_standalone_parcel_exposes_only_registered_runs_without_starting_or_repairing_them(tmp_path, monkeypatch):
     from src.workbench.parcel_receipts import record_launch
     from src.workbench.parcel_server import create_app as project_app, project_id

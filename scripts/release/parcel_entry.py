@@ -8,6 +8,15 @@ import re
 import tempfile
 
 LAUNCHER = "打开香港地块.cmd"
+EXPORTER = "导出新增跑测.cmd"
+EXPORT_COMMAND = """@echo off
+setlocal
+chcp 65001 >nul
+"%~dp0地块程序\\.venv\\Scripts\\python.exe" -I -B -X utf8 -m parcel_incremental --root "%~dp0." %*
+set "parcel_exit=%errorlevel%"
+if "%~1"=="" pause
+exit /b %parcel_exit%
+"""
 COMMAND = """@echo off
 setlocal
 chcp 65001 >nul
@@ -52,13 +61,14 @@ def write_entries(project: Path):
         if workspace.resolve() != workspace:
             raise ValueError(f"Unexpected linked workspace: {workspace}")
         workspace.mkdir(parents=True, exist_ok=True)
-    launcher = project / LAUNCHER
-    command = COMMAND.replace("\n", "\r\n").encode("utf-8")
-    if launcher.exists():
-        if launcher.read_bytes() != command:
-            raise ValueError(f"Unrecognized launcher at {launcher}")
-        return
-    _replace(launcher, command)
+    for name, script in ((LAUNCHER, COMMAND), (EXPORTER, EXPORT_COMMAND)):
+        launcher = project / name
+        command = script.replace("\n", "\r\n").encode("utf-8")
+        if launcher.exists():
+            if launcher.read_bytes() != command:
+                raise ValueError(f"Unrecognized launcher at {launcher}")
+            continue
+        _replace(launcher, command)
 
 
 if __name__ == "__main__":

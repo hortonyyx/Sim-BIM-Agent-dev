@@ -38,7 +38,9 @@ def project_id(root):
 
 
 def project_port(root):
-    return 30000 + int(project_id(root)[:8], 16) % 20000
+    # Don't reuse the previous map-only server when opening a project after an upgrade.
+    service = hashlib.sha256(("parcel-v2:" + project_id(root)).encode()).hexdigest()
+    return 30000 + int(service[:8], 16) % 20000
 
 
 def create_app(root):
@@ -57,6 +59,45 @@ def create_app(root):
         if name not in STATIC_FILES:
             raise InputError("未找到页面资源。", "Page resource not found.", 404)
         return FileResponse(STATIC / name)
+
+    def material(request):
+        # Serve indexed files only. The project also holds private workspaces and run receipts.
+        def missing():
+            raise InputError("未找到建筑素材。", "Building material not found.", 404)
+
+        catalog = parcel.catalog()
+
+        def checked(*parts):
+            relative = Path(*parts)
+            path = inside(catalog.root, str(relative))
+            if path != catalog.root / relative or not path.is_file():
+                missing()
+            return path
+
+        params = request.path_params
+        prepared = "prepared_unit" in params
+        unit, name = params.get("prepared_unit", params.get("unit")), params.get("name")
+        if name and any(c in name for c in "/\\:"):
+            missing()
+        if unit is None:
+            if name not in {"index.html", "catalog.js", "选案.html"}:
+                missing()
+            path = checked("建筑素材库", name)
+        else:
+            catalog.workspace(unit)
+            if name is None:
+                path = checked("高清建筑", unit + ".glb")
+            else:
+                folder = ("建筑素材库", "建模输入", unit) if prepared else ("建筑素材库", unit)
+                if prepared:
+                    entries = json.loads(checked(*folder, "manifest.json").read_bytes())
+                else:
+                    entries = json.loads(checked(*folder, "case.json").read_bytes())["materials"]
+                if (Path(name).suffix.lower() not in {".pdf", ".jpg", ".jpeg", ".png", ".json"}
+                        or not any(entry.get("file") == name for entry in entries)):
+                    missing()
+                path = checked(*folder, name)
+        return FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
 
     def run(request):
         return parcel.catalog().run(request.query_params.get("unit"), request.query_params.get("id"))
@@ -88,6 +129,10 @@ def create_app(root):
 
     app = Starlette(routes=[
         Route("/", home), Route("/api/instance", instance),
+        Route("/建筑素材库/{name}", material),
+        Route("/建筑素材库/{unit}/{name}", material),
+        Route("/建筑素材库/建模输入/{prepared_unit}/{name}", material),
+        Route("/高清建筑/{unit}.glb", material),
         *parcel.routes(), *record_routes("/api/run/trace", run), Route("/api/run/trace", trace),
         Route("/results/{tag}/{rid}/" + VIEWER_FILENAME, result), Route("/static/{name}", static),
     ], exception_handlers={InputError: error, ValueError: error, KeyError: error})

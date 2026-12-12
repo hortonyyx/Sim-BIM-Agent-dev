@@ -4,12 +4,15 @@ import json
 import os
 from pathlib import Path
 from threading import Barrier
+from zipfile import ZipFile
 
 import pytest
 
+from scripts.release.parcel_incremental import export_runs
 from src.agent.viewer_publication import VIEWER_FILENAME
 from src.workbench import storage
 from src.workbench.parcel_catalog import ParcelCatalog
+from src.workbench.parcel_receipts import record_launch
 
 
 UNIT = "KB-002"
@@ -58,7 +61,8 @@ def run_record(catalog, identity, parent=None, status="completed", viewer=True, 
     return path
 
 
-def test_official_catalog_recovers_direct_product_run_and_edits_from_native_freeze(catalog, monkeypatch):
+@pytest.fixture
+def release(catalog, monkeypatch):
     local = catalog.root / "local"
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     release = {"tag": "release-1", "productCommit": "a" * 40, "sourceCommit": "b" * 40,
@@ -67,6 +71,11 @@ def test_official_catalog_recovers_direct_product_run_and_edits_from_native_free
     registry = local / "Sim-BIM-Agent/official-releases.json"
     storage.save_json(registry, {"schema": "sim-bim-official-releases.v1", "activeTag": release["tag"],
                                  "releases": {release["tag"]: release}})
+    storage.save_json(catalog.root / "地块程序/installation.json", {"schema": "sim-bim-kowloon-parcel-install.v1"})
+    return release
+
+
+def test_official_catalog_recovers_direct_product_run_and_edits_from_native_freeze(catalog, release):
     official = ParcelCatalog(catalog.root, official=True)
     for rid, parent in ((ROOT, None), (EDIT, ROOT), (EDIT2, ROOT), (FAILED, None)):
         path = run_record(catalog, rid, parent=parent)
@@ -89,6 +98,116 @@ def test_official_catalog_recovers_direct_product_run_and_edits_from_native_free
     for rid in (ROOT, EDIT):
         (catalog.workspace(UNIT) / "runs" / rid / "production/shared/freeze.json").unlink()
     assert ParcelCatalog(catalog.root, official=True).case(UNIT)["runCount"] == 2
+
+
+def _sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _registered_run(catalog, release, rid, status, parent=None):
+    path = run_record(catalog, rid, parent, status)
+    draft = storage.read_json(path / "input.json")
+    asset = path / "inputs/images/plans.png"
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"frozen plan")
+    draft["blocks"][0]["assets"][0].update(file=asset.name, path="inputs/images/plans.png", sha256=_sha(asset))
+    config = storage.read_json(path / "case.json")
+    if parent:
+        draft["parentModelId"] = "e" * 64
+        root = path / "inputs/revision-parent"
+        source = "candidate_02/source_model.json"
+        storage.save_json(root / source, {"level": 1})
+        storage.save_json(root / "snapshot.json", {"candidate": "candidate_02", "files": {source: _sha(root / source)}})
+        config["cases"][0]["revision"] = {"parentRun": parent, "parentModelId": draft["parentModelId"],
+            "parentCandidate": "candidate_02", "parentSourceSha256": _sha(root / source),
+            "snapshotSha256": _sha(root / "snapshot.json")}
+    if status == "completed":
+        folder = path / "production/private/dsh/work/bim"
+        hashes = {}
+        for name in ("candidate_03/source_model.json", "candidate_03/sim_inspection.json"):
+            storage.save_json(folder / name, {"level": 2})
+            hashes[name] = _sha(folder / name)
+        storage.save_json(path / "production/control/terminal.json", {"delivered": True, "proof": {
+            "origin": "domain_tool", "tool_name": "finish_bim", "candidate": "candidate_03",
+            "source_model_sha256": "e" * 64, "artifact_sha256": hashes}})
+    storage.save_json(path / "input.json", draft)
+    storage.save_json(path / "case.json", config)
+    storage.save_json(path / "production/config.json", {"secret": "classified"})
+    storage.save_json(path / "inputs/unrelated.json", {"other": "classified"})
+    assert record_launch(catalog.workspace(UNIT), rid, release)
+    return path
+
+
+def test_incremental_only_registered_final_runs_with_frozen_edit_and_no_secrets(catalog, release):
+    run_record(catalog, ROOT2)  # Development runs have no receipt.
+    _registered_run(catalog, release, ROOT, "completed")
+    _registered_run(catalog, release, EDIT, "completed", parent=ROOT)
+    failure = _registered_run(catalog, release, FAILED, "failed", parent=EDIT)
+    storage.save_json(failure / "production/control/terminal.json", {
+        "failure": {"code": "timeout", "message": "api_key=classified", "debug": "classified"}})
+    active = _registered_run(catalog, release, ACTIVE, "running")
+    assert export_runs(catalog.root) == dict(added=3, existing=0, pending=1, errors=0)
+    folder = catalog.root / "跑测增量" / UNIT
+    assert {p.stem for p in folder.iterdir()} == {ROOT, EDIT, FAILED}
+    existing = (folder / f"{ROOT}.zip").stat().st_mtime_ns
+    for rid in (ROOT, EDIT, FAILED):
+        with ZipFile(folder / f"{rid}.zip") as archive:
+            assert archive.testzip() is None
+            assert b"classified" not in b"".join(archive.read(name) for name in archive.namelist())
+            assert archive.read("inputs/images/plans.png") == b"frozen plan"
+            assert "events" in json.loads(archive.read("trajectory.json"))
+            info = json.loads(archive.read("manifest.json"))
+            assert info["inputRedacted"]
+            assert info["receipt"]["tag"] == release["tag"]
+            assert info["release"]["sourceCommit"] == release["sourceCommit"]
+            assert info["configuration"]["coordinator"]["model"] == "sol"
+            assert info["kind"] == ("New Run" if rid == ROOT else "Edit")
+            if rid != ROOT:
+                assert info["revision"]["parentRun"] == (ROOT if rid == EDIT else EDIT)
+                assert info["revision"]["draft"]["instructions"] == "Revise floor."
+                assert "inputs/revision-parent/candidate_02/source_model.json" in archive.namelist()
+                assert "inputs/revision-parent/snapshot.json" in archive.namelist()
+            if rid == FAILED:
+                assert info["result"]["failure"]["code"] == "timeout"
+            else:
+                assert "model/candidate_03/source_model.json" in archive.namelist()
+    storage.save_json(active / "status.json", {"status": "failed", "message": "startup failed"})
+    assert export_runs(catalog.root) == dict(added=1, existing=3, pending=0, errors=0)
+    assert (folder / f"{ROOT}.zip").stat().st_mtime_ns == existing
+    assert (folder / f"{ACTIVE}.zip").is_file()
+
+
+def test_incremental_rejects_broken_inputs_receipts_and_collisions_without_partial_zip(catalog, release):
+    target = catalog.root.parent / (catalog.root.name + "-exchange")
+    bad = _registered_run(catalog, release, ROOT, "completed")
+    (bad / "input.json").write_bytes(b"{}")
+    bad = _registered_run(catalog, release, EDIT, "completed", parent=ROOT)
+    (bad / "inputs/revision-parent/candidate_02/source_model.json").write_bytes(b"{}")
+    bad = _registered_run(catalog, release, FAILED, "failed")
+    (bad / "inputs/images/plans.png").write_bytes(b"changed")
+    _registered_run(catalog, release, ROOT2, "completed")
+    assert export_runs(catalog.root, target) == dict(added=1, existing=0, pending=0, errors=3)
+    package = target / UNIT / f"{ROOT2}.zip"
+    assert list((target / UNIT).iterdir()) == [package]
+    package.write_bytes(b"existing unrelated file")
+    assert export_runs(catalog.root, target)["errors"] == 4
+    assert package.read_bytes() == b"existing unrelated file"
+    assert not (catalog.root / "跑测增量").exists()
+
+
+def test_incremental_concurrent_exports_publish_only_once(catalog, release):
+    _registered_run(catalog, release, ROOT, "completed")
+    gate = Barrier(2)
+
+    def publish(_):
+        gate.wait(timeout=10)
+        return export_runs(catalog.root)
+
+    with ThreadPoolExecutor(2) as executor:
+        results = list(executor.map(publish, range(2)))
+    assert sorted((row["added"], row["existing"]) for row in results) == [(0, 1), (1, 0)]
+    folder = catalog.root / "跑测增量" / UNIT
+    assert list(folder.iterdir()) == [folder / f"{ROOT}.zip"]
 
 
 def test_prepare_validates_source_and_does_not_mutate_existing_drafts(catalog):

@@ -331,6 +331,12 @@ function render() {
   $('heading').textContent=root?t('Revision history','修订历史'):name;
   $('context').textContent=root?runName(original(root)):
     (zh?'共 '+roots.length+' 次跑测':roots.length+(roots.length===1?' run':' runs'));
+  const materials=$('materials');
+  materials.hidden=!!root || !detail.hasMaterials;
+  if (!materials.hidden) {
+    materials.href=destination('/建筑素材库/index.html?unit='+encodeURIComponent(unit)).href;
+    materials.textContent=t('Building materials','建筑素材');
+  }
   $('map-choice').hidden=!!root || roots.filter(r=>r.rankable).length<2;
   const launchButton=$('launch'), launchStatus=$('launch-status');
   launchButton.hidden=!!root;
