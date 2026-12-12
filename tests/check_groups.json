@@ -1130,6 +1130,10 @@
       "group": "targeted",
       "reason": "Legacy model placement and archive integrity"
     },
+    "tests/test_parcel_trace_source.py": {
+      "group": "targeted",
+      "reason": "Verified trace sources and archive fallback for historical parcel runs"
+    },
     "tests/test_parcel_workbench.py": {
       "group": "targeted",
       "reason": "Local-only district routes and workspace isolation"
