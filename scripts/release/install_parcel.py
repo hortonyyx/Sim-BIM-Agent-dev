@@ -23,10 +23,9 @@ def program_files():
     # Import the read/display entry points and the export handler (loaded on demand by the map).
     # Other lazy imports in shared geometry and workspace code belong to authoring operations.
     sys.path.insert(0, str(ROOT))
-    from scripts.release import parcel_incremental
     from src.workbench import parcel_export, parcel_server
 
-    files = {"parcel_incremental.py": Path(parcel_incremental.__file__).read_bytes()}
+    files = {}
     for name, module in list(sys.modules.items()):
         if name.split(".")[0] not in {"src", "scripts"} or not getattr(module, "__file__", None):
             continue
@@ -86,6 +85,8 @@ def publish_payload(dest, files):
 
 def install(project, offline):
     files = program_files()
+    from scripts.release import parcel_bootstrap
+    from scripts.release.parcel_entry import _replace, write_entries
     uv = shutil.which("uv")
     if not uv:
         raise RuntimeError("uv is required to install the parcel application")
@@ -95,26 +96,17 @@ def install(project, offline):
     files["constraints.txt"] = constraints
     files["requirements.txt"] = ("\n".join(REQUIREMENTS) + "\n").encode()
     dest = checked_directory(project)
-    with portalocker.Lock(dest / "install.lock", timeout=45):
+    local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / "Sim-BIM-Agent/parcel"
+    local.mkdir(parents=True, exist_ok=True)
+    with portalocker.Lock(local / "install.lock", timeout=45):
         folder = publish_payload(dest, files)
-        venv = dest / ".venv"
-        python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        if not python.is_file():
-            system_python = subprocess.check_output([uv, "python", "find", "--system", "3.12"],
-                                                    cwd=dest, text=True).strip()
-            subprocess.run([uv, "venv", "--no-project", "--python", system_python, str(venv)],
-                           cwd=dest, check=True)
-        subprocess.run([uv, "pip", "install", "--python", str(python), *(["--offline"] if offline else []),
-                        "-c", str(folder / "constraints.txt"), "-r", str(folder / "requirements.txt")],
-                       cwd=dest, check=True)
+        python = parcel_bootstrap.environment(folder, offline=offline)
 
         # Exercise the new modules and static bundle before switching the running entry point.
         probe = """import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import parcel_incremental
 from src.workbench import parcel_export, parcel_server
-assert Path(parcel_incremental.__file__).resolve().parent == Path(sys.argv[1])
 assert Path(parcel_server.__file__).resolve().is_relative_to(Path(sys.argv[1]))
 assert all((parcel_server.STATIC / name).is_file() for name in parcel_server.STATIC_FILES)
 assert all(p.is_file() for p in parcel_export.SCRIPTS.values())
@@ -122,15 +114,10 @@ parcel_server.create_app(Path(sys.argv[2]))
 """
         subprocess.run([str(python), "-I", "-B", "-c", probe, str(folder), str(project.resolve())],
                        cwd=dest, check=True)
-        site_packages = Path(json.loads(subprocess.check_output(
-            [str(python), "-I", "-c", "import json,sysconfig; print(json.dumps(sysconfig.get_path('purelib')))"],
-            cwd=dest)))
-        if not site_packages.resolve().is_relative_to(venv.resolve()):
-            raise ValueError("Application environment points outside this installation")
-        pointer = site_packages / "kowloon_parcel.pth"
-        with tempfile.NamedTemporaryFile(dir=site_packages, delete=False) as pending:
-            pending.write((os.path.relpath(folder, site_packages) + "\n").encode("ascii"))
-        os.replace(pending.name, pointer)
+        _replace(dest / "启动.py", Path(parcel_bootstrap.__file__).read_bytes())
+        marker = {"schema": OWNER, "program": folder.name}
+        _replace(dest / "installation.json", (json.dumps(marker) + "\n").encode())
+        write_entries(project)
     return {"program": str(folder), "python": str(python), "files": len(files)}
 
 

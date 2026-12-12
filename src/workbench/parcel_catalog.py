@@ -13,7 +13,7 @@ from src.agent.viewer_publication import VIEWER_FILENAME
 from src.run_trace.privacy import public_value
 from . import runs, storage
 from .parcel_history import RegisteredHistory
-from .parcel_receipts import release_record
+from .parcel_receipts import foreign_running, release_record
 from .storage import InputError, inside, locked, read_json, resolved_path, save_json
 
 
@@ -280,6 +280,9 @@ class ParcelCatalog:
 
     def update(self, identity, body):
         workspace = self.workspace(identity)
+        if self.official and foreign_running(workspace):
+            raise InputError("该楼仍有异机跑测或尚未同步完整，暂时不能更改展示记录。",
+                             "Wait for this building's run and sync to finish before changing its selection.", 409)
         with locked(workspace):
             current, state = self._read(identity, True)
             if not isinstance(body, dict) or type(body.get("revision")) is not int or body["revision"] != state["revision"]:

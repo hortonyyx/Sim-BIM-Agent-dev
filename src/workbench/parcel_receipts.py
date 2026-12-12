@@ -10,11 +10,52 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import tempfile
 
 
 _RUN = re.compile(r"run-\d{8}-\d{6}-[a-f0-9]{8}\Z")
 _RELEASE_KEYS = ("tag", "productCommit", "manifestSha256")
+
+
+def _local_home():
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / "Sim-BIM-Agent"
+
+
+def machine_id():
+    """Opaque, persistent owner for this Windows profile, never copied with the project."""
+    path = _local_home() / "parcel-machine.json"
+    if not path.is_file():
+        _publish_once(path, {"id": secrets.token_hex(16)})
+    value = _json(path)["id"]
+    if not re.fullmatch("[a-f0-9]{32}", value):
+        raise ValueError("Invalid local machine identifier")
+    return value
+
+
+def foreign_running(workspace):
+    """A cloud copy of a supervisor's lock cannot indicate that the process has stopped."""
+    if not workspace:
+        return False
+    workspace = Path(workspace)
+    if (workspace.parent.name != "工作区" or not re.fullmatch(r"KB-\d{3}", workspace.name)
+            or not (workspace.parent.parent / "地块程序/installation.json").is_file()):
+        return False
+    for directory in (workspace / "runs").glob("run-*"):
+        if not _RUN.fullmatch(directory.name) or not directory.is_dir():
+            continue
+        try:
+            status = _json(directory / "status.json")
+            if status["status"] != "running":
+                continue
+            receipt = _json(_receipt_path(workspace, directory.name))
+            if (receipt.get("machineId") != machine_id() or receipt.get("unitId") != workspace.name
+                    or receipt.get("runId") != directory.name):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            # A partially synced run is not safe to open in the authoring workbench.
+            return True
+    return False
 
 
 def _json(path):
@@ -23,9 +64,8 @@ def _json(path):
 
 def read_releases():
     """The per-machine record is written only when a Git release is installed."""
-    local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share")
     try:
-        data = _json(local / "Sim-BIM-Agent/official-releases.json")
+        data = _json(_local_home() / "official-releases.json")
         if data["schema"] == "sim-bim-official-releases.v1" and isinstance(data["releases"], dict):
             return data
     except (OSError, ValueError, KeyError, TypeError):
@@ -55,12 +95,7 @@ def _receipt_path(workspace, run_id):
     return path
 
 
-def _new_receipt(path, directory, release):
-    # Publish a complete file exactly once. A retry or concurrent cold scan
-    # cannot replace the original input digest or relabel an existing run.
-    row = {key: release[key] for key in _RELEASE_KEYS}
-    row.update(unitId=directory.parent.parent.name, runId=directory.name,
-               inputSha256=_hash(directory / "input.json"))
+def _publish_once(path, row):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         pending = Path(stream.name)
@@ -77,6 +112,27 @@ def _new_receipt(path, directory, release):
         return row
     finally:
         pending.unlink(missing_ok=True)
+
+
+def _project_release(receipt, row):
+    key = hashlib.sha256(row["tag"].encode()).hexdigest()
+    path = receipt.parent.parent / "发行信息" / (key + ".json")
+    if path.resolve() != path:
+        raise ValueError("Unexpected linked release metadata")
+    return path
+
+
+def _new_receipt(path, directory, release, *, launched=False):
+    # The project carries version provenance for offline history, never installation
+    # locations, credentials or the authority to start an executable.
+    row = {key: release[key] for key in _RELEASE_KEYS}
+    if not _publish_once(_project_release(path, row), row):
+        raise ValueError("Conflicting project release identity")
+    row.update(unitId=directory.parent.parent.name, runId=directory.name,
+               inputSha256=_hash(directory / "input.json"))
+    if launched:
+        row["machineId"] = machine_id()
+    return _publish_once(path, row)
 
 
 def record_launch(workspace: Path, run_id: str, release: dict):
@@ -99,7 +155,7 @@ def record_launch(workspace: Path, run_id: str, release: dict):
     directory = workspace / "runs" / run_id
     if (directory / "input.json").resolve() != directory / "input.json":
         return None
-    return _new_receipt(_receipt_path(workspace, run_id), directory, trusted)
+    return _new_receipt(_receipt_path(workspace, run_id), directory, trusted, launched=True)
 
 
 def release_record(directory):
@@ -112,7 +168,10 @@ def release_record(directory):
             return None
         if receipt.is_file():
             row = _json(receipt)
-            release = read_releases()["releases"].get(row["tag"])
+            local = read_releases()["releases"]
+            # A previous release may never have been installed on this computer.
+            # A locally verified tag always wins, even in a conflicting synced copy.
+            release = local[row["tag"]] if row["tag"] in local else _json(_project_release(receipt, row))
             if (row.get("unitId") == workspace.name and row.get("runId") == directory.name
                     and _release_matches(row, release) and _hash(frozen) == row.get("inputSha256")):
                 return row

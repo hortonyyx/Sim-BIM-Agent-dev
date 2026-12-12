@@ -15,6 +15,7 @@ from src.agent.viewer_publication import VIEWER_FILENAME
 from .trace import trace_page
 from .trace_detail import record_routes
 from .parcel_catalog import ParcelCatalog
+from .parcel_receipts import foreign_running
 from .parcel_geometry import geometry_for_run
 from .parcel_history import HISTORY_ID
 from .runs import workspace_tag
@@ -137,6 +138,9 @@ class ParcelSite:
             raise InputError("语言无效。", "Unsupported language.")
         catalog = self.catalog()
         workspace = catalog.workspace(unit)
+        if self.official and foreign_running(workspace):
+            raise InputError("另一台电脑正在跑测或文件尚未同步完整，请等该楼跑测结束并同步完成。",
+                             "This building is running elsewhere or still syncing. Wait for it to finish.", 409)
         viewer = None
         if run_id is None:
             workspace = catalog.prepare(unit, locale)

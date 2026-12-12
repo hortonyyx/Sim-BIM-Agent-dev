@@ -61,21 +61,54 @@ def test_empty_parcel_export_contains_local_page(catalog):
 
 
 def test_project_entry_only_starts_the_service(catalog):
-    from scripts.release.parcel_entry import EXPORTER, LAUNCHER, write_entries
+    from scripts.release.parcel_entry import LAUNCHER, write_entries
 
     entry = catalog.root / "九龙湾地块.html"
     launcher = catalog.root / LAUNCHER
     write_entries(catalog.root)
-    assert b"src.workbench.parcel_server" in launcher.read_bytes()
-    assert b"-m parcel_incremental --root" in (catalog.root / EXPORTER).read_bytes()
-    (catalog.root / EXPORTER).unlink()
+    command = launcher.read_text(encoding="utf-8")
+    assert "地块程序\\启动.py" in command and ".venv" not in command
+    assert sorted(catalog.root.glob("*.cmd")) == [launcher]
     assert catalog.workspace(UNIT).is_dir() and not list(catalog.workspace(UNIT).iterdir())
     write_entries(catalog.root)
-    assert (catalog.root / EXPORTER).is_file()
     assert not entry.exists()
     launcher.write_text("custom launcher", encoding="utf-8")
     with pytest.raises(ValueError, match="Unrecognized launcher"):
         write_entries(catalog.root)
+
+
+def test_synced_page_checks_payload_and_keeps_python_outside_project(catalog, monkeypatch):
+    from scripts.release import parcel_bootstrap
+    from scripts.release.install_parcel import OWNER, publish_payload
+
+    directory = catalog.root / "地块程序"
+    directory.mkdir()
+    folder = publish_payload(directory, {"constraints.txt": b"starlette==1.0.0", "requirements.txt": b"starlette"})
+    save_json(directory / "installation.json", {"schema": OWNER, "program": folder.name})
+    assert parcel_bootstrap.payload(directory) == folder
+    monkeypatch.setattr(parcel_bootstrap.shutil, "which", lambda _: "uv")
+    calls = []
+
+    def install(command, **kwargs):
+        calls.append(command)
+        if "venv" in command:
+            env = Path(command[-1])
+            for executable in ("Scripts/python.exe", "bin/python"):
+                path = env / executable
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
+    monkeypatch.setattr(parcel_bootstrap.subprocess, "run", install)
+    for device in ("source", "destination"):
+        home = catalog.root / "local" / device
+        monkeypatch.setenv("LOCALAPPDATA", str(home))
+        python = parcel_bootstrap.environment(folder, offline=True)
+        assert python.is_relative_to(home) and not python.is_relative_to(directory)
+        assert parcel_bootstrap.environment(folder) == python
+    assert len(calls) == 4 and all("--offline" in call for call in calls)
+    (folder / "requirements.txt").write_bytes(b"partial")
+    with pytest.raises(ValueError, match="未同步完整"):
+        parcel_bootstrap.payload(directory)
 
 
 def test_zip_contains_exact_models_and_filtered_paginated_history(catalog, monkeypatch):

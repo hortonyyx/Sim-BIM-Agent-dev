@@ -8,7 +8,7 @@ import re
 
 from src.run_trace.event_data import arguments, timestamp, tool_feedback
 from src.run_trace.privacy import public_value
-from .runs import RUN_ID, run_dir, status_at
+from .runs import RUN_ID, VIEWER_FILENAME, run_dir, status_at, workspace_tag
 from .storage import InputError, inside, read_json
 
 
@@ -244,6 +244,10 @@ def trace_page(directory, cursor=None, *, observe_only=False):
     if not status_path.is_file() or not input_path.is_file():
         raise InputError("未找到运行。", "Run not found.", 404)
     status = read_json(status_path) if observe_only else status_at(directory)
+    if observe_only and status["status"] == "completed" and inside(directory, VIEWER_FILENAME).is_file():
+        # Stored result links include the originating computer's absolute-path hash.
+        viewer = f"/results/{workspace_tag(directory.parent.parent)}/{directory.name}/{VIEWER_FILENAME}"
+        status = {**status, "viewer": viewer, "download": viewer + "?download=1"}
     inputs = read_json(input_path)
     meta = _compact(parentRunId=inputs.get("parentRunId"), workspace_name=directory.parent.parent.name, locale=inputs.get("locale"),
                     started_at=input_path.stat().st_mtime, model=(inputs.get("coordinator") or {}).get("model"),

@@ -73,7 +73,8 @@ def verify(release):
 def session_id(release, workspace=None):
     home = os.environ.get("SIM_BIM_WORKBENCH_HOME") or str(
         Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local/share") / "Sim-BIM-Agent/workbench")
-    pieces = (release["productCommit"], release["manifestSha256"],
+    # Do not attach to a still-running host that predates the cross-machine guard.
+    pieces = ("parcel-host-v2", release["productCommit"], release["manifestSha256"],
               os.path.normcase(Path(release["installation"]).resolve()), os.path.normcase(Path(home).resolve()),
               os.path.normcase(workspace.resolve()) if workspace else "")
     return hashlib.sha256(b"\0".join(os.fsencode(p) for p in pieces)).hexdigest()
@@ -120,7 +121,18 @@ def _port(identity, bound):
     raise OSError("No local port is available for the product workspace.")
 
 
+def _check_workspace(workspace, server=None):
+    if parcel_receipts.foreign_running(workspace):
+        zh = "该建筑有其他电脑发起或尚未同步完整的运行，请等运行结束并完成同步后再打开。"
+        en = "Wait for the other computer's run and workspace sync to finish."
+        if server is None:
+            raise ValueError(zh)
+        raise server.InputError(zh, en, 409)
+    return workspace
+
+
 def open_product(workspace, locale, model_path=None):
+    _check_workspace(workspace)
     release = active_release()
     identity = session_id(release, workspace)
     port = _port(identity, True)
@@ -138,6 +150,36 @@ def open_product(workspace, locale, model_path=None):
     base = f"http://127.0.0.1:{port}"
     page = "/static/viewer.html" if model_path else "/"
     return base + page + "?" + urlencode({"lang": locale}) + ("#" + model_path if model_path else "")
+
+
+def guard_workspaces(runs, server, trace):
+    """Adapt the installed workbench without changing any files in its Git release."""
+    workspace_path = server.workspace_path
+    status_at = runs.status_at
+
+    def checked_path(value):
+        # Used both before native select opens a folder and on each service.root()
+        # call, including requests from tabs opened before the next cloud sync.
+        return _check_workspace(workspace_path(value), server)
+
+    def current_status(directory):
+        workspace = directory.parent.parent
+        if workspace.parent.name != "工作区" or not workspace.name.startswith("KB-"):
+            return status_at(directory)
+        status = runs.read_json(directory / "status.json")
+        if status["status"] == "running":
+            # A remote supervisor cannot hold this computer's .running lock.
+            if parcel_receipts.foreign_running(workspace):
+                return status
+            return status_at(directory)
+        if status["status"] == "completed" and (directory / runs.VIEWER_FILENAME).is_file():
+            viewer = f"/results/{runs.workspace_tag(workspace)}/{directory.name}/{runs.VIEWER_FILENAME}"
+            return {**status, "viewer": viewer, "download": viewer + "?download=1"}
+        return status
+
+    server.workspace_path = checked_path
+    # The stable tag also imported status_at by name in both consumers.
+    runs.status_at = server.status_at = trace.status_at = current_status
 
 
 def track_runs(runs, release):
@@ -199,15 +241,16 @@ def run_host(args):
     if Path(sys.prefix).resolve() != root / ".venv":
         raise ValueError("Start the host with the verified product's own Python environment.")
     sys.path.insert(0, str(root))
-    from src.workbench import runs, server
+    from src.workbench import runs, server, trace
     from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import JSONResponse
 
-    workspace = args.workspace.resolve(strict=True) if args.workspace else None
+    workspace = _check_workspace(args.workspace.resolve(strict=True)) if args.workspace else None
     identity = session_id(release, workspace)
     port = args.port or _port(identity, workspace is not None)
     server.installation_id = lambda: identity
     track_runs(runs, release)
+    guard_workspaces(runs, server, trace)
     if workspace is None:
         service = server.Workbench()
         use_official_preferences(service, server.app_data())

@@ -2,21 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
 import tempfile
 
 LAUNCHER = "打开香港地块.cmd"
-EXPORTER = "导出新增跑测.cmd"
-EXPORT_COMMAND = """@echo off
-setlocal
-chcp 65001 >nul
-"%~dp0地块程序\\.venv\\Scripts\\python.exe" -I -B -X utf8 -m parcel_incremental --root "%~dp0." %*
-set "parcel_exit=%errorlevel%"
-if "%~1"=="" pause
-exit /b %parcel_exit%
-"""
 COMMAND = """@echo off
 setlocal
 chcp 65001 >nul
@@ -27,7 +19,13 @@ if /i "%~1"=="--serve" goto serve
 start "Kowloon Bay" /min "%ComSpec%" /d /s /c ""%~f0" --serve"
 exit /b %errorlevel%
 :serve
-"%~dp0地块程序\\.venv\\Scripts\\python.exe" -I -B -m src.workbench.parcel_server --root "%~dp0." %parcel_browser%
+where py.exe >nul 2>nul
+if errorlevel 1 goto uv
+py -3.12 -I -B -X utf8 "%~dp0地块程序\\启动.py" %parcel_browser%
+goto done
+:uv
+uv --no-config run --no-project --python 3.12 python -I -B -X utf8 "%~dp0地块程序\\启动.py" %parcel_browser%
+:done
 set "parcel_exit=%errorlevel%"
 if not "%parcel_exit%"=="0" pause
 exit /b %parcel_exit%
@@ -61,14 +59,15 @@ def write_entries(project: Path):
         if workspace.resolve() != workspace:
             raise ValueError(f"Unexpected linked workspace: {workspace}")
         workspace.mkdir(parents=True, exist_ok=True)
-    for name, script in ((LAUNCHER, COMMAND), (EXPORTER, EXPORT_COMMAND)):
-        launcher = project / name
-        command = script.replace("\n", "\r\n").encode("utf-8")
-        if launcher.exists():
-            if launcher.read_bytes() != command:
-                raise ValueError(f"Unrecognized launcher at {launcher}")
-            continue
-        _replace(launcher, command)
+    launcher = project / LAUNCHER
+    command = COMMAND.replace("\n", "\r\n").encode("utf-8")
+    if launcher.exists():
+        previous = launcher.read_bytes()
+        if previous == command:
+            return
+        if hashlib.sha256(previous).hexdigest() != "72c663cf3e0defb4212d93b3147c4182699c88db45ffaa5cdd6e21a7c3a8dc5e":
+            raise ValueError(f"Unrecognized launcher at {launcher}")
+    _replace(launcher, command)
 
 
 if __name__ == "__main__":

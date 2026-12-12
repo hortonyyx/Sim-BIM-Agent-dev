@@ -2,6 +2,7 @@ import hashlib
 import os
 from pathlib import Path
 
+import pytest
 from starlette.testclient import TestClient
 
 from src.workbench.runs import workspace_tag
@@ -42,6 +43,62 @@ def test_official_desktop_preferences_start_clean_and_persist_across_releases(tm
     use_official_preferences(service, tmp_path)
     assert service.prefs == {"workspace": "new official workspace", "locale": "en"}
     assert legacy.read_bytes() == before
+
+
+def test_synced_product_workspace_rebuilds_links_and_blocks_foreign_runs(tmp_path, monkeypatch):
+    from src.workbench import parcel_product_host as host, runs, server, trace
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("SIM_BIM_WORKBENCH_HOME", str(tmp_path / "settings"))
+    root = tmp_path / "synced"
+    save_json(root / "地块程序/installation.json", {"schema": "sim-bim-kowloon-parcel-install.v1"})
+    workspace = root / "工作区/KB-014"
+    rid = "run-20261211-120000-abcde001"
+    run = workspace / "runs" / rid
+    save_json(run / "input.json", {"locale": "en", "blocks": []})
+    old = f"/results/{workspace_tag(tmp_path / 'elsewhere')}/{rid}/Sim-BIM.html"
+    save_json(run / "status.json", {"id": rid, "status": "completed", "viewer": old, "download": old + "?download=1"})
+    (run / "Sim-BIM.html").write_text("model")
+    saved = (run / "status.json").read_bytes()
+    # The adapter is normally installed once in an isolated product host.
+    for module, name in ((server, "workspace_path"), (runs, "status_at"), (server, "status_at"), (trace, "status_at")):
+        monkeypatch.setattr(module, name, getattr(module, name))
+    host.guard_workspaces(runs, server, trace)
+    service = Workbench()
+    monkeypatch.setattr(service.connections, "view", lambda locale: [])
+    url = "http://127.0.0.1"
+    client = TestClient(create_app(service, warm=False), base_url=url, headers={"Origin": url})
+    relative = f"/results/{workspace_tag(workspace)}/{rid}/Sim-BIM.html"
+    client.post("/api/workspace", json={"path": str(workspace)}).raise_for_status()
+    for route in ("/api/state", f"/api/run?id={rid}", f"/api/run/trace?id={rid}"):
+        status = client.get(route).json()["run"]
+        assert status["viewer"] == relative and status["download"] == relative + "?download=1"
+    assert client.get(relative).text == "model"
+    assert (run / "status.json").read_bytes() == saved
+
+    # The other machine starts while this window is already open. The local
+    # supervisor lock is absent, but the native timeout must not mark it failed.
+    save_json(run / "status.json", {"id": rid, "status": "running"})
+    os.utime(run / "status.json", (1, 1))
+    receipt = root / "正式跑测登记" / workspace.name / (rid + ".json")
+    owner = {"runId": rid, "unitId": workspace.name, "machineId": "f" * 32}
+    assert host.parcel_receipts.foreign_running(workspace)  # Incomplete cloud download.
+    save_json(receipt, owner)
+    with pytest.raises(ValueError, match="同步"):
+        host.open_product(workspace, "en")
+    assert runs.status_at(run)["status"] == "running"
+    assert client.get("/api/state").json()["workspace"] is None
+    for route in ("runs", "revisions", "project"):
+        assert client.post(f"/api/{route}", json={"workspace": str(workspace)}).status_code == 409
+    ordinary = tmp_path / "independent"
+    assert client.post("/api/workspace", json={"path": str(ordinary)}).json()["workspace"] == str(ordinary)
+    assert client.post("/api/workspace", json={"path": str(workspace)}).status_code == 409
+    assert service.root() == ordinary
+    assert not (run / ".running").exists()
+    assert (run / "status.json").stat().st_mtime == 1
+    save_json(receipt, {**owner, "machineId": host.parcel_receipts.machine_id()})
+    assert not host.parcel_receipts.foreign_running(workspace)
+    assert runs.status_at(run)["status"] == "failed"  # Native recovery on the originating machine.
 
 
 def test_release_handoff_opens_new_and_selected_model_without_submitting_a_run(tmp_path, monkeypatch):
@@ -166,6 +223,13 @@ def test_standalone_parcel_exposes_only_registered_runs_without_starting_or_repa
     assert client.get(f"/results/{tag}/{recorded}/Sim-BIM.html").text == recorded
     assert not (frozen.parent / ".running").exists()
     assert (frozen.parent / "status.json").stat().st_mtime == 1
+    status = frozen.parent / "status.json"
+    save_json(status, {"status": "completed", "viewer": "/results/0000000000000000/stale"})
+    original = status.read_bytes()
+    result = client.get(f"/api/run/trace?unit={unit}&id={recorded}").json()["run"]
+    assert result["viewer"] == f"/results/{tag}/{recorded}/Sim-BIM.html"
+    assert result["download"] == result["viewer"] + "?download=1"
+    assert status.read_bytes() == original
     frozen.write_text("{}")
     assert client.get("/api/parcel/overview").json()["cases"][0]["runCount"] == 0
     assert client.get(f"/results/{tag}/{recorded}/Sim-BIM.html").status_code == 404
