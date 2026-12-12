@@ -10,7 +10,7 @@
 
 2026-11-27，桌面独立安装已更新到 `8ec028e9`（开发版 domain-v207 / runtime-v74）。双击桌面的「Sim-BIM 工作台」即可选择工作区、上传资料、设置模型、运行和查看结果。从历史成品进入 Edit，点选构件或填写整体说明，确认后生成独立子版本。工作台显示修订来源，可从子版本继续修改。下载的 HTML 支持离线查看和本地批注。[使用说明](../product/README.md) · [当前桌面安装核验](D:/Sim-BIM-Agent/cache/product-publish/verification/d0b6450384d041a99ef87c78ada45cc2/report.json)
 
-幸福中心在[桌面独立工作区](<C:/Users/Horton/Desktop/幸福中心工作区>)用原始 GLB、5–12 楼平面和建筑声明完成一次真实前端提交。主控与一名协作模型均为 GPT-6.1-Sol。期间自动恢复一次上游过载，63 分 08 秒后完成整栋交付并自动打开模型。从工作台下载的 HTML 与最终候选逐字节一致，断网打开、模型切换与运行历史已验证。建筑几何尚待人工评阅。[浏览器核验](D:/Sim-BIM-Agent/cache/desktop-workbench-20261127/browser-verified.json) · [交付核验](D:/Sim-BIM-Agent/cache/desktop-workbench-20261127/verified-delivery.json)
+幸福中心在[独立验收工作区（已归档）](<D:/Sim-BIM-Agent/archive/desktop-acceptance/20261127/幸福中心工作区>)用原始 GLB、5–12 楼平面和建筑声明完成一次真实前端提交。主控与一名协作模型均为 GPT-6.1-Sol。期间自动恢复一次上游过载，63 分 08 秒后完成整栋交付并自动打开模型。从工作台下载的 HTML 与最终候选逐字节一致，断网打开、模型切换与运行历史已验证。建筑几何尚待人工评阅。[浏览器核验](D:/Sim-BIM-Agent/cache/desktop-workbench-20261127/browser-verified.json) · [交付核验](D:/Sim-BIM-Agent/cache/desktop-workbench-20261127/verified-delivery.json)
 
 本轮 Edit 从上述幸福中心成品派生。11 层单窗的窗台抬高 0.20 m，确认到交付 2 分 59 秒。将 118 扇外窗的窗顶统一降低 0.10 m 时，新版直接选出需要复核的 117 面宿主墙，同一成品和指令的耗时从 9 分 50 秒降为 4 分 07 秒。窗台、窗宽及前一版的 32 mm 玻璃均已逐项对照。整栋首建的耗时仍为单独的 P0。[运行、计时和几何差分](D:/Sim-BIM-Agent/cache/desktop-edit-20261127/acceptance.md)
 
