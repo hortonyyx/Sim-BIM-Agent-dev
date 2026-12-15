@@ -591,13 +591,29 @@ def test_subscription_connection_ignores_api_keys_and_validates_catalog(monkeypa
         asyncio.run(validate_connection_model(connection, "not-granted"))
 
 
-def test_single_and_role_entrypoints_admit_subscription_without_codex():
-    args = parser().parse_args(["--out", "unused", "--provider", ROUTE, "--model", "gpt-6-astra"])
+@pytest.mark.parametrize(("model", "window"), [
+    ("gpt-6-astra", 1_050_000), ("gpt-6.3-astra", 272_000),
+    ("gpt-6.2-astra", 272_000), ("gpt-5.6-luna", 272_000),
+])
+def test_single_and_role_entrypoints_admit_subscription_without_codex(model, window):
+    args = parser().parse_args(["--out", "unused", "--provider", ROUTE, "--model", model])
     assert args.credentials_file is None
-    assert runtime_model_profile(ROUTE, args.model).context_window_tokens == 1050000
-    config = {"provider": ROUTE, "model": "gpt-6-astra", "output_tokens": 32000, "reasoning_effort": "low"}
+    assert runtime_model_profile(ROUTE, args.model).context_window_tokens == window
+    config = {"provider": ROUTE, "model": model, "output_tokens": 32000, "reasoning_effort": "low"}
     roles = load_roles({name: copy.deepcopy(config) for name in ("coordinator", "plan_reader", "elevation_reader")})
-    assert all(role.provider == ROUTE for role in roles.values())
+    assert all(role.provider == ROUTE and role.model == model for role in roles.values())
+
+
+@pytest.mark.parametrize("model", ["gpt-6-astra", "gpt-5.6-luna"])
+def test_runtime_freezes_image_side_limit_only_when_configured(tmp_path, model):
+    engine = engine_for(tmp_path, [])
+    with engine.store:
+        engine.model = model
+        profile = engine._config()["model_profile"]
+        if model == "gpt-5.6-luna":
+            assert profile["image_high_max_dimension"] == 2048
+        else:
+            assert "image_high_max_dimension" not in profile
 
 
 @pytest.mark.parametrize("mode", ["single_model", "role_division"])

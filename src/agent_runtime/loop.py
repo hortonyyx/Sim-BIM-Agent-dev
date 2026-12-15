@@ -450,9 +450,10 @@ class Runtime:
 
     def _config(self):
         model_profile = asdict(self._effective_model_profile())
-        if model_profile["context_output_headroom_tokens"] is None:
-            # Preserve the frozen shape of profiles predating this opt-in.
-            model_profile.pop("context_output_headroom_tokens")
+        # Preserve the frozen shape of profiles predating these opt-in limits.
+        for field in ("context_output_headroom_tokens", "image_high_max_dimension"):
+            if model_profile[field] is None:
+                model_profile.pop(field)
         # The persisted JSON decodes tuples as lists. Normalize here so resume
         # compares the live profile with the same shape that was saved.
         model_profile["aliases"] = list(model_profile["aliases"])

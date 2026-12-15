@@ -54,6 +54,8 @@ class ModelProfile:
     # Opt in to a shared input/output context window. This is planning
     # headroom, never an output or reasoning cap and never a budget hold.
     context_output_headroom_tokens: int | None = None
+    # Optional high-detail side limit, applied before the patch budget.
+    image_high_max_dimension: int | None = None
 
 
 @dataclass(frozen=True)
@@ -108,6 +110,9 @@ def _profile_from_dict(row: Mapping[str, Any]) -> ModelProfile:
     )
     if not isinstance(output_limit_source, str) or not output_limit_source.strip():
         raise ValueError("output_limit_source must be a non-empty string")
+    high_dimension = row.get("image_high_max_dimension")
+    if high_dimension is not None and (type(high_dimension) is not int or not 1 <= high_dimension <= 65535):
+        raise ValueError("image_high_max_dimension must be an integer between 1 and 65535")
     context_headroom = row.get("context_output_headroom_tokens")
     if context_headroom is not None:
         window = row.get("context_window_tokens")
@@ -137,6 +142,7 @@ def _profile_from_dict(row: Mapping[str, Any]) -> ModelProfile:
         recommended_min_output_tokens=recommended_output,
         output_limit_source=output_limit_source,
         image_estimator=row["image_estimator"],
+        image_high_max_dimension=high_dimension,
         image_patch_size=int(row["image_patch_size"]),
         image_merge_size=int(row["image_merge_size"]),
         image_min_pixels=int(row["image_min_pixels"]),
@@ -260,10 +266,10 @@ def _data_image_size(url: str) -> tuple[int, int]:
 
 def openai_image_tokens(width: int, height: int, profile: ModelProfile,
                         *, detail: str = "high") -> tuple[int, int, int]:
-    """Astra's documented patch32 estimate; Sol is an explicit 2x proxy.
+    """Estimate 32-pixel image patches using the selected detail level.
 
     https://developers.openai.com/api/docs/guides/images-vision
-    The Sol proxy is a local reservation policy, not a provider upper bound.
+    Unverified profiles reserve twice the estimated image tokens.
     """
     if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
         raise ValueError("image dimensions must be positive integers")
@@ -272,6 +278,8 @@ def openai_image_tokens(width: int, height: int, profile: ModelProfile,
     if detail not in {"low", "high", "original", "auto"}:
         raise ValueError("unsupported OpenAI image detail")
     maximum = 512 if detail == "low" else 65535
+    if detail == "high" and profile.image_high_max_dimension is not None:
+        maximum = profile.image_high_max_dimension
     scale = min(1.0, maximum / max(width, height))
     resized_w, resized_h = max(1, math.floor(width * scale)), max(1, math.floor(height * scale))
     patches = lambda w, h: math.ceil(w / 32) * math.ceil(h / 32)

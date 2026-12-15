@@ -63,7 +63,7 @@ function duration(node) {
 }
 function model(route) {
   const name = typeof route==='string' ? route : route?.model || '';
-  return name.replace(/^gpt-([0-9.]+)-(sol|terra|astra)$/i,(_,v,family)=>
+  return name.replace(/^gpt-([0-9.]+)-(sol|terra|astra|luna)$/i,(_,v,family)=>
     'GPT-'+v+' '+family[0].toUpperCase()+family.slice(1).toLowerCase())
     .replace(/^deepseek-flash$/i,'DeepSeek Flash');
 }

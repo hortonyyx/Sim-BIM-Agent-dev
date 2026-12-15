@@ -38,11 +38,13 @@ const same=runName(first);
 first.config.workers=[modelB];
 const pair=runName(first);
 first.domainVersion='domain-product-v1-bcde78239';
-console.log(JSON.stringify({same,pair,chosen,plain,withoutInternalHash:runName(first)}));
+const catalogRun=runName({config:{coordinator:'gpt-6.3-astra',workers:['gpt-6.2-astra','gpt-5.6-luna']}});
+console.log(JSON.stringify({same,pair,chosen,plain,catalogRun,withoutInternalHash:runName(first)}));
 """)
     assert result == {
         "same": "Domain v209 · GPT-6.1 Sol × 2",
         "pair": "Domain v209 · GPT-6.1 Sol + GPT-6.1 Terra",
+        "catalogRun": "GPT-6.3 Astra + GPT-6.2 Astra + GPT-5.6 Luna",
         "chosen": "修订 1 · 调整窗高",
         "plain": "原始模型",
         "withoutInternalHash": "GPT-6.1 Sol + GPT-6.1 Terra",

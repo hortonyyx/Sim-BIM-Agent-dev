@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import math
@@ -12,6 +13,12 @@ from src.agent_runtime.estimation import (
     estimate_chat_request,
     get_model_profile,
     openai_image_tokens,
+)
+
+# Example subscription catalog in server order. Each account supplies its own list.
+EXAMPLE_CATALOG = (
+    "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",
+    "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna",
 )
 
 
@@ -36,13 +43,72 @@ def test_official_context_and_local_output_reservation_are_distinguished(model):
     assert "no enforced service output cap" in profile.reasoning_allowance_source
 
 
-@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.1-terra"])
-def test_new_subscription_profiles_use_the_account_default(model):
+@pytest.mark.parametrize(("model", "window"), [
+    ("gpt-6.2-sol", 500_000),
+    ("gpt-6.1-terra", 500_000),
+    ("gpt-6.3-astra", 272_000),
+    ("gpt-6.2-astra", 272_000),
+    ("gpt-5.6-luna", 272_000),
+])
+def test_new_subscription_profiles_use_the_account_default(model, window):
     profile = get_model_profile(model, strict=True)
-    assert profile.context_window_tokens == profile.endpoint_context_window_tokens == 500_000
+    assert profile.canonical_name == model
+    assert profile.context_window_tokens == profile.endpoint_context_window_tokens == window
     assert profile.native_context_window_tokens == 1_050_000
+    assert profile.context_limit_kind == "subscription_catalog_default"
     assert profile.context_source == f"https://developers.openai.com/api/docs/models/{model}"
     assert profile.recommended_min_output_tokens == 32_000
+    assert profile.reasoning_may_exceed_max_tokens
+    assert profile.reasoning_token_allowance == 0
+
+
+@pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-6.2-astra"])
+def test_subscription_profiles_with_unverified_image_sizing_use_the_proxy(model):
+    profile = get_model_profile(model, strict=True)
+    assert profile.image_estimator == "openai_patch32_proxy_v1"
+    assert profile.profile_status == "sourced_subscription_default_with_unverified_image_proxy"
+    assert openai_image_tokens(2048, 2048, profile, detail="high") == (6000, 1600, 1600)
+
+
+def test_unregistered_astra_version_has_no_fallback_profile():
+    with pytest.raises(ValueError, match="no reviewed estimation profile"):
+        get_model_profile("gpt-6.1-astra", strict=True)
+
+
+@pytest.mark.parametrize("models", [EXAMPLE_CATALOG, ("gpt-5.6-luna",)])
+def test_workbench_lists_only_reviewed_models_from_the_subscription_catalog(models):
+    from src.agent_runtime.openai_subscription import SubscriptionModel
+    from src.agent_runtime.providers import CHATGPT_SUBSCRIPTION
+    from src.workbench.connections import discover
+
+    listed = [SubscriptionModel(slug, f"Model {i}") for i, slug in enumerate(models)]
+
+    class Catalog:
+        async def list_models(self):
+            return [listed[0], SubscriptionModel("gpt-6.1-astra", "Unreviewed"), *listed[1:]]
+
+    assert asyncio.run(discover(CHATGPT_SUBSCRIPTION, Catalog())) == [
+        {"id": model.slug, "name": model.display_name} for model in listed
+    ]
+
+
+@pytest.mark.parametrize(("detail", "expected"), [
+    ("high", (615, 2048, 256)),
+    ("original", (2458, 4096, 512)),
+    ("low", (39, 512, 64)),
+])
+def test_luna_56_responses_estimate_uses_the_requested_image_detail(detail, expected):
+    from src.agent_runtime.responses import estimate_responses_request
+
+    model = "gpt-5.6-luna"
+    profile = get_model_profile(model, strict=True)
+    assert profile.image_estimator == "openai_patch32_v1"
+    assert profile.profile_status == "sourced_subscription_default_with_image_sizing"
+    block = {"type": "input_image", "image_url": _image_url(4096, 512), "detail": detail}
+    body = {"model": model, "input": [{"role": "user", "content": [block]}]}
+    estimate = estimate_responses_request(body, output_token_limit=32_000, strict=True)
+    image, = estimate.images
+    assert (estimate.image_tokens, image.resized_width, image.resized_height) == expected
 
 
 @pytest.mark.parametrize(
@@ -98,8 +164,6 @@ def test_sol_and_luna_image_formula_is_explicitly_an_uncalibrated_proxy(model, f
     assert "UNVERIFIED PROXY" in profile.image_uncertainty
     assert f"not a {family} formula" in profile.image_uncertainty
     assert "provider hard upper bound" in profile.image_uncertainty
-    with pytest.raises(ValueError, match="no reviewed estimation profile"):
-        get_model_profile("gpt-6.1-astra", strict=True)
 
 
 def test_request_uses_explicit_image_detail_and_retains_official_auto_default():
@@ -144,7 +208,7 @@ def test_two_plan_images_fit_local_context_and_smaller_local_limit_is_honored(mo
     )).fits_context is False
 
 
-@pytest.mark.parametrize("model", ["gpt-6-sol", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.1-terra"])
+@pytest.mark.parametrize("model", EXAMPLE_CATALOG)
 def test_new_model_responses_keep_identity_and_image_bytes_with_a_local_reservation(model):
     from src.agent_runtime.providers import CHATGPT_SUBSCRIPTION, provider_parameters
     from src.agent_runtime.responses import build_responses_body, estimate_responses_request
@@ -161,10 +225,13 @@ def test_new_model_responses_keep_identity_and_image_bytes_with_a_local_reservat
         "type": "input_image", "image_url": original, "detail": "high"}
     assert not {"max_tokens", "max_completion_tokens", "max_output_tokens"} & body.keys()
     estimate = estimate_responses_request(body, output_token_limit=32_000, strict=True)
-    assert estimate.model == model
+    assert estimate.model == estimate.profile_name == model
+    profile = get_model_profile(model, strict=True)
+    assert estimate.context_window_tokens == profile.context_window_tokens
+    assert estimate.fits_context is True
     assert 0 < estimate.image_tokens <= 6000
     assert estimate.reservation_tokens == estimate.input_tokens_upper_bound + 32_000
-    assert "UNVERIFIED PROXY" in estimate.uncertainty
+    assert profile.image_uncertainty and profile.image_uncertainty in estimate.uncertainty
 
 
 @pytest.mark.parametrize("width,height,detail", [(0, 1, "high"), (1, -1, "high"),
