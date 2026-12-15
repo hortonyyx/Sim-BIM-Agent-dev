@@ -60,14 +60,17 @@ provider 名称固定为 `chatgpt-subscription`。这条通道不读取 `OPENAI_
 
 登录后先运行 `models`。它使用当前账号的 OAuth access token 请求 `GET https://api.openai.com/v1/models`，只显示 `visibility: "list"` 的模型，并保留服务端顺序。运行配置里的 `model` 必须使用这里实际返回的 `slug`；账号、workspace 或目录改变后要重新读取。模型名字出现在本地 profile 中，并不证明当前订阅账号有权使用它。
 
-目前严格本地 profile 收录：
+开发工作台在「模型设置」中选择 ChatGPT，点击「获取模型列表」。更新开发代码后，先重启已打开的开发工作台，让它重新加载[本地模型配置](../../src/agent_runtime/model_profiles.json)。
 
-- `gpt-6-astra`
-- `gpt-6.1-sol`
-- `gpt-6-sol`
-- `gpt-6-luna`
+2026-12-15，开发工作台与授权账号的 9 个可见型号逐项一致。以下顺序来自当天的账号目录。
 
-后两款于 2026-10-12 为 sm25 混合分工测试补齐，均保留独立型号，不作别名替换。官方 API 上下文与订阅部署边界分开；图片 token 暂沿已标注的未校准代理作本地预留，不能当供应商实报或硬上界。实际接入/整案状态见[本轮记录](../reports/2026-10-12_sm25_gpt_mix/README.md)。
+| 顺序 | 型号 | 顺序 | 型号 | 顺序 | 型号 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `gpt-6.3-astra` | 4 | `gpt-6.1-terra` | 7 | `gpt-6-sol` |
+| 2 | `gpt-6.2-sol` | 5 | `gpt-6.1-sol` | 8 | `gpt-6-luna` |
+| 3 | `gpt-6.2-astra` | 6 | `gpt-6-astra` | 9 | `gpt-5.6-luna` |
+
+新增的三款模型按订阅目录的默认窗口 272,000 tokens 做预算，各预留 32,000 tokens 用于输出。两款新版 Astra 的图片用量采用带余量的估算。GPT-5.6 Luna 的高细节图片按 2,048 像素边长上限和 2,500 个图块估算。详见[订阅目录与实测记录](../reports/2026-12-15_chatgpt_catalog.md)及[旧版混合分工验证](../reports/2026-10-12_sm25_gpt_mix/README.md)。
 
 模型必须同时满足“本地严格 profile 已收录”和“当前账号 `/v1/models` 实际列出”两个条件。缺一项就会在推理请求之前停止，不会换模型。
 
