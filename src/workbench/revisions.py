@@ -133,7 +133,7 @@ def _freeze_inputs(parent, prepared, original):
             if asset["path"] != f"inputs/{groups[asset['kind']]}/{filename}":
                 raise InputError("原始素材记录无效。", "Invalid frozen material reference.", 409)
             expected.append(asset["sha256"])
-    materials, blocks = runs.freeze(parent, prepared, original)
+    materials, blocks = runs.freeze(parent, prepared, original, declaration=original.get("mode") == "declaration")
     if [asset["sha256"] for block in blocks for asset in block["assets"]] != expected:
         raise InputError("原版本的冻结素材已经改变，请恢复原文件。",
                          "The parent run's frozen materials have changed. Restore the originals.", 409)
@@ -173,8 +173,11 @@ def begin_revision(root, body, connection_view):
         prior = _existing(root, request_id, parent, model_id, edits)
         if prior:
             return prior
-        bim, revision = _verified_parent(parent, model_id, edits)
         original = read_json(inside(parent, "input.json"))
+        if original.get("mode") == "declaration":
+            from .scaffold_runs import revise
+            return revise(root, parent, original, model_id, edits, request_id, connection_view)
+        bim, revision = _verified_parent(parent, model_id, edits)
         parent_case = read_json(inside(parent, "case.json"))["cases"][0]
         local = not edits["notes"] and not edits["instructions"]
         executable = parent_case.get("dsh_executable") if local else runs.workbench_executable()

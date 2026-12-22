@@ -1,0 +1,715 @@
+"""局部修复只改内存副本，不改原稿或备料。"""
+import math,re
+from collections import defaultdict,Counter
+import shapely as sh
+from topology import mm,parts
+
+GRID=.001
+WIDTH=.02
+AREA=.05
+END=.05
+
+def thin(p):
+    return p.area<=AREA+1e-9 and p.buffer(-WIDTH/2).is_empty
+
+def residual(p):
+    return all(thin(g) for g in parts(p))
+
+def grid(p):
+    # 保留环起点和方向，避免无关楼层重新编号。
+    q=sh.set_precision(p,GRID,mode='pointwise')
+    if not q.is_valid:
+        q=sh.set_precision(p if p.is_valid else sh.make_valid(p),GRID)
+    return sh.set_precision(sh.remove_repeated_points(q).simplify(0),0)
+
+def snap_edges(rooms,out):
+    import check
+    edges=[sh.LineString([a,c]) for a,c in check.segments(out) if a[0]!=c[0] and a[1]!=c[1]]
+    if not edges:return rooms
+    tree=sh.STRtree(edges)
+    result=dict(rooms)
+    for n,(role,p) in rooms.items():
+        if p is None:continue
+        pts=list(p.exterior.coords)[:-1]
+        for i,a in enumerate(pts):
+            c=pts[i-1]
+            line=sh.LineString([a,c])
+            for j in tree.query(line,predicate='dwithin',distance=WIDTH):
+                wall=edges[j]
+                if not wall.buffer(WIDTH+1e-8).covers(line):continue
+                uv=[wall.interpolate(wall.project(sh.Point(pt))).coords[0] for pt in (a,c)]
+                if math.dist(*uv)>.01:
+                    pts[i],pts[i-1]=uv
+                    break
+        q=sh.Polygon(pts,p.interiors)
+        if q.is_valid and q.area:result[n]=(role,q)
+    return result
+
+def split_holes(p):
+    # GEOS 允许孔与外圈相切，SDK 不接受。穿过孔心分片。
+    for h in p.interiors:
+        if not p.exterior.intersects(h):continue
+        x,y=sh.Polygon(h).representative_point().coords[0]
+        a,b,c,d=p.bounds
+        for mask in (sh.box(a-1,b-1,mm(x),d+1),sh.box(a-1,b-1,c+1,mm(y))):
+            pieces=[*parts(p.intersection(mask)),*parts(p.difference(mask))]
+            if pieces and all(len(t.interiors)<len(p.interiors) for t in pieces):
+                for t in pieces:yield from split_holes(t)
+                return
+    yield p
+
+def partition(b,k,cells,out):
+    """在同一组节点消短边，复原外框，保留斜墙上的 T 形接点。"""
+    import check
+    from shapely.ops import transform
+    mapping={}
+    flat={n:grid(r['p']) for n,r in cells.items()}
+    for p in flat.values():
+        for a,c in check.segments(p):
+            if a!=c and math.dist(a,c)<.01-1e-9:
+                a,c=sorted((a,c))
+                mapping[c]=a
+    def move(x,y):
+        if isinstance(x,tuple):raise TypeError
+        while (x,y) in mapping:x,y=mapping[x,y]
+        return x,y
+    new={}
+    for n,r in cells.items():
+        p=flat[n]
+        if mapping:
+            p=transform(move,p)
+            if not p.is_valid:p=sh.make_valid(p)
+        group=sorted((t for q in parts(p) for t in split_holes(q)),key=lambda q:-q.area)
+        if not group:continue
+        for i,q in enumerate(group):
+            name=n if not i else n+'_'+str(i+1)
+            while name in new or i and name in cells:name+='_'
+            new[name]=dict(r,p=q if len(group)==1 else grid(q))
+        if len(group)>1:b.review.append(f'{k}.{n} 内孔碰到外圈，沿孔分片保留')
+    if not new:return out
+    for name in list(new):
+        if new[name]['p'].is_empty:new.pop(name)
+    if not new:return out
+    # 共线拼接处不能只移一侧端点。按毫米网格统一打断，面片归给原占用者。
+    shapes=[r['p'] for r in new.values()]
+    union=sh.union_all(shapes)
+    if mapping or sum(p.area for p in shapes)-union.area>1e-8 or not union.equals(out) and not sh.coverage_is_valid(shapes):
+        new=network(new,out)
+    short_edges(new)
+    for name in list(new):
+        if new[name]['p'].is_empty:
+            new.pop(name)
+    for name in sorted(cells.keys()-new.keys()):
+        r=cells[name]
+        if not any(other['base']==r['base'] for other in new.values()):
+            drop(b,'核心筒' if r['core'] else '房间',k+'.'+name,'消除短边后无独立面积')
+    if not new:return out
+    cells.clear()
+    cells.update(new)
+    taken=sh.union_all([r['p'] for r in cells.values()],grid_size=GRID)
+    if taken.equals(out):return out
+    blocks=list(parts(taken))
+    if len(blocks)==1:return grid(blocks[0])
+    ordered=list(sh.get_parts(out))
+    blocks.sort(key=lambda g:next((i for i,t in enumerate(ordered) if t.covers(g.representative_point())),len(ordered)))
+    return sh.MultiPolygon([grid(q) for q in blocks])
+
+def drop(b,kind,where,why,side='',area=0):
+    # 成品重试时相同的附加洞口只计一次。
+    seen=b.__dict__.setdefault('_removed',set())
+    key=(kind,where,why)
+    if key in seen:return
+    seen.add(key)
+    b.stats.setdefault('rescue',{}).setdefault('removed',[]).append(
+        dict(kind=kind,where=where,reason=why,side=side,area=round(area,6)))
+
+def soft(b):
+    keep=[]
+    for msg in b.errors.audit:
+        if re.match(r'levels\[\d+\]\.z：.*(?:有间隙|重叠)',msg):
+            keep.append(msg)
+            continue
+        path=msg.split('：')[0]
+        if '.core.' in path:kind='核心筒'
+        elif '.rooms.' in path:kind='房间'
+        elif '.doors[' in path:kind='门'
+        elif re.search(r'facades\.[SNEW]\[\d+\]$',path):kind='立面项'
+        else:
+            b.review.append('已略过无效设置，'+msg)
+            continue
+        drop(b,kind,path,msg[len(path)+1:])
+    b.errors[:]=keep
+    # 核心完全在外框之外时不会进入 partition，也须记到损失里。
+    for name,(_,_,origin) in b.cores.items():
+        if any(name in l['layout']['cells'] and l['layout']['cells'][name]['core'] for l in b.levels):continue
+        if not any(l['template'] in b.core_plans[name] for l in b.levels):continue
+        drop(b,'核心筒',f'plans.{origin}.core.{b.aliases[origin,name]}','指定楼层内无有效截面')
+    for l in b.levels:
+        layout=l['layout']
+        for name in sorted(layout['removed']):
+            k=l['template']
+            if name in b.plans[k]['rooms']:
+                drop(b,'房间',f"{l['id']} plans.{k}.rooms.{name}",'外框与优先房间裁剪后无剩余面积')
+
+def inherit(b,plans):
+    import shells
+    try:return shells.inherit(plans)
+    except (ValueError,TypeError,KeyError,AttributeError):
+        clean=dict(plans)
+        for k,p in plans.items():
+            if not isinstance(p,dict) or '$ref' not in p:continue
+            seen=set()
+            key=k
+            while isinstance(key,str) and key in plans and key not in seen and isinstance(plans[key],dict):
+                if '$ref' not in plans[key]:break
+                seen.add(key)
+                key=plans[key]['$ref']
+            else:
+                clean[k]={n:v for n,v in p.items() if n!='$ref'}
+                b.review.append(f'plans.{k} 引用不存在或循环，已保留本层字段')
+        return shells.inherit(clean)
+
+def core_scope(b,k,n,spec):
+    from declare import selected_levels
+    try:
+        return selected_levels(spec.get('levels','*'),b.levels,b.review,
+                               f'plans.{k}.core.{n}.levels',spec.get('part'))
+    except (ValueError,TypeError):
+        b.review.append(f'plans.{k}.core.{n} 层号范围无效，暂限于本模板')
+        return {l['id'] for l in b.levels if l['template']==k}
+
+def defaults(data,pack):
+    import declare
+    notes=[]
+    rows=data.get('levels')
+    if not isinstance(rows,list) or not rows:return notes
+    plans=data.get('plans')
+    if not isinstance(plans,dict):plans=data['plans']={}
+    def valid_height(row):
+        try:return declare.num(row.get('h',row.get('height'))) > 0
+        except (TypeError,ValueError,OverflowError):return False
+    heights=[(j,r.get('h',r.get('height'))) for j,r in enumerate(rows) if isinstance(r,dict) and valid_height(r)]
+    for i,row in enumerate(rows):
+        if not isinstance(row,dict):continue
+        if not valid_height(row):
+            row['h']=min(heights,key=lambda p:abs(p[0]-i),default=(i,3))[1]
+            notes.append(f"levels[{i}] 层高缺失或无效，暂取 {row['h']}m")
+        if not isinstance(row.get('plan'),str):
+            nearby=[(j,r['plan']) for j,r in enumerate(rows) if isinstance(r,dict) and isinstance(r.get('plan'),str)]
+            row['plan']=min(nearby,key=lambda p:abs(p[0]-i),default=(i,next(iter(plans),'plan')))[1]
+            notes.append(f"levels[{i}] 缺 plan，暂取 {row['plan']}")
+        if not row.get('id'):
+            row['id']='Level_'+str(i+1)
+            notes.append(f'levels[{i}] 缺层号，暂用 '+row['id'])
+        name=row['plan']
+        if not isinstance(plans.get(name),dict):
+            plans[name]={}
+            notes.append('缺模板 '+name+'，按备料补外框')
+    for name,p in plans.items():
+        if not isinstance(p,dict):continue
+        if 'image' in p and not isinstance(p['image'],str):
+            p.pop('image')
+            notes.append(name+'.image 不是图纸名，已跳过')
+        if not isinstance(p.get('dashed',[]),(list,str)):
+            p.pop('dashed')
+            notes.append(name+'.dashed 格式不明，已跳过')
+        if not isinstance(p.get('doors',[]),list):
+            p['doors']=[p['doors']]
+        if p.get('outline') or '$ref' in p or pack.get('outlines') or p.get('image'):continue
+        bounds=[]
+        for field in ('rooms','core'):
+            group=p.get(field,{})
+            if not isinstance(group,dict):continue
+            for v in group.values():
+                try:
+                    raw=v['box'] if isinstance(v,dict) else v[1] if len(v)==2 else v[1:]
+                    bounds.append(declare.poly(raw))
+                except Exception:pass
+        box=pack.get('bounds')
+        p['outline']=list(sh.union_all(bounds).bounds) if bounds else [*box[0][:2],*box[1][:2]] if box else [0,0,1,1]
+        notes.append(f'{name} 缺外框，暂按 {p["outline"]} 示意，请补 outline')
+    return notes
+
+def oid(l,o):
+    return l['owners'][o['space']]+':door:'+o['id']
+
+def area(o):
+    return math.dist(o['p1'],o['p2'])*(o['z'][1]-o['z'][0])
+
+def remove_opening(b,l,o,reason):
+    key=oid(l,o)
+    origin=b.origins.pop(key,None)
+    detail=b.aperture_details.pop(key,{})
+    kind=origin[3] if origin else detail.get('kind',o['kind'])
+    name={'window':'窗','curtain':'幕墙','door':'门','open':'开敞段','louver':'百叶'}.get(kind,kind)
+    row=origin[1] if origin else o.get('other_space') or '外墙'
+    drop(b,name,f"{l['id']} {o['space']} {row} {o['id']} {o['p1']}→{o['p2']}",reason,
+         row[0] if origin and kind in ('window','curtain') else '',area(o))
+    l['opens'].remove(o)
+
+def fit(b,l):
+    layout=l['layout']
+    segments=layout.setdefault('_segments',{})
+    for o in list(l['opens']):
+        a,c=o['p1'],o['p2']
+        # 幕墙整段是表皮，保留其覆盖范围。开口在输出时与宿主使用同一绝对标高网格。
+        if b.origins.get(oid(l,o),('', '',0,''))[3]=='curtain':
+            if list(map(mm,a))==list(map(mm,c)) or mm(l['z']+o['z'][1])<=mm(l['z']+o['z'][0]):
+                remove_opening(b,l,o,'幕墙裁切后不足一毫米')
+            continue
+        if area(o)<=0 or mm(l['z']+o['z'][1])<=mm(l['z']+o['z'][0]):
+            remove_opening(b,l,o,'洞口宽度或高度不足一毫米')
+            continue
+        if o['kind']=='open' and oid(l,o) not in b.origins:continue
+        diagonal=a[0]!=c[0] and a[1]!=c[1]
+        if not diagonal:
+            if list(map(mm,a))==list(map(mm,c)):remove_opening(b,l,o,'宽度不足一毫米')
+            continue
+        key=o['space'],o['other_space']
+        if key not in segments:
+            p=layout['cells'][key[0]]['p']
+            other=layout['cells'][key[1]]['p'] if key[1] else layout['plan']['out']
+            from facade import parts as lines
+            segments[key]=list(lines(p.boundary.intersection(other.boundary)))
+        line=sh.LineString([a,c])
+        candidates=[wall for wall in segments[key] if wall.distance(line.centroid)<.002
+                    and wall.buffer(.002).covers(line)]
+        if not candidates:
+            remove_opening(b,l,o,'不能定位共墙或外墙')
+            continue
+        wall=max(candidates,key=lambda v:v.length)
+        if wall.length<2*END+GRID:
+            remove_opening(b,l,o,'斜墙两端各留 5 厘米后无净宽')
+            continue
+        x,y=(wall.project(sh.Point(p)) for p in (a,c))
+        lo,hi=sorted([x,y])
+        # 收回端点时预留半个网格对角线，发布后仍留足 5 厘米。
+        margin=min(END+GRID/math.sqrt(2),(wall.length-GRID)/2)
+        if lo>=margin and hi<=wall.length-margin and wall.distance(line.centroid)<1e-8:continue
+        u=max(margin,lo)
+        v=min(wall.length-margin,hi)
+        if v-u<GRID-1e-9:
+            width=min(max(GRID,mm(hi-lo)),wall.length-2*margin)
+            u=max(margin,min(lo,wall.length-margin-width))
+            v=u+width
+        # 只在内核内保留墙参数的精确投影，XYZ 发布时统一上毫米格。
+        pts=[list(wall.interpolate(t).coords[0]) for t in (u,v)]
+        o['p1'],o['p2']=pts if x<y else pts[::-1]
+
+def advisories(b):
+    for msg in b.errors:
+        b.review.append(msg)
+    b.errors.clear()
+
+def observations(b,B,items,c,reports,labels):
+    """仅材料推读有差时登记冲突。用户原话和明确要求仍由账本逐项核数。"""
+    import quantities
+    verified={(x['check']['what'],x['check']['value']) for x in items if 'check' in x and x['nature']!='guess'}
+    for what,value,message in getattr(b,'legacy_quantities',[]):
+        if (quantities.KEYS[what],value) not in verified:b.review.append(message)
+    replaced={i for v in items for i in v.get('replaces',[])}
+    for x in items:
+        if x['id'] in replaced or x['nature']!='fact' or 'check' not in x:continue
+        if any(x['id'] in row.get('items',[]) for row in c['conflicts']):continue
+        what=x['check']['what']
+        estimate=not (x.get('from') or x.get('refs')) and re.search('估算|估计|资料估|推测',x['text'])
+        if what not in ('height','floor_height','area','other') and not estimate:continue
+        try:quantities.verify(B,dict(items=[x]),c,reports,labels)
+        except ValueError as exc:
+            text=quantities.advice(b,B,x['check'],labels) or str(exc).split('。')[0]
+            b.review.append(text)
+            conflict=dict(text=text,items=[x['id']])
+            if x.get('refs'):conflict['refs']=x['refs']
+            c['conflicts'].append(conflict)
+
+def finish(b,stats):
+    report=b.stats.setdefault('rescue',{})
+    groups=defaultdict(list)
+    glass=Counter()
+    for l in b.levels:
+        for o in l['opens']:
+            origin=b.origins.get(oid(l,o))
+            if origin and origin[3] in ('window','curtain'):glass[origin[1][0]]+=area(o)
+    losses=Counter()
+    for r in report.get('removed',[]):
+        groups[r['kind'],r['reason']].append(r['where'])
+        if r['side']:losses[r['side']]+=r['area']
+    for side,lost in losses.items():
+        share=lost/(glass[side]+lost)
+        if share>.1:
+            b.errors.append(f'facades.{side} 已去掉窗和幕墙 {lost:.2f}㎡（{share:.1%}）。改法：核对 wall 两端、层号和沿墙起止距离')
+    for (kind,why),where in groups.items():
+        if kind=='附加洞口':
+            detail=f'{len(where)} 处，首处 {where[0]}，逐项见 audit/result.json 的 rescue.removed'
+        else:
+            unique=list(dict.fromkeys(where))
+            detail=unique[0]+(f' 等 {len(unique)} 处' if len(unique)>1 else '')
+        msg=f'已去掉{kind} '+detail+'，原因 '+why
+        if kind=='核心筒':
+            b.errors.append(msg+'。改法：核对 core 的 box、levels 和相邻核心边界')
+        else:b.review.append(msg)
+    stats.update(b.stats)
+
+def compile_building(b,plan,ws):
+    import kernel
+    while True:
+        m,report=kernel.compile_plan(plan)
+        if report['source_geometry_ready']:return m,report
+        changed=False
+        handled=set()
+        for issue in kernel.issues(report):
+            code=issue.get('code')
+            raw=issue.get('reason','')
+            why=next((v.split('，')[0] for k,v in kernel.REASONS.items() if k in raw),
+                     kernel.HINTS.get(code,raw).split('，')[0])
+            refs=issue.get('opening_ids') or issue.get('space_ids') or [issue.get('opening_id') or issue.get('space_id') or issue.get('floor_id')]
+            ref=refs[-1]
+            if not ref:
+                if changed:continue
+                ref=next((k for k in kernel.index(b,plan) if ':' in k and k+':' in raw),None)
+                if not ref:ref=kernel.locate(plan,issue)
+            if ref in handled:continue
+            handled.add(ref)
+            if ':door:' in ref:
+                changed |= retry_opening(b,ref,why)
+            elif ':' in ref:
+                changed |= retry_space(b,ref,why,refs[0] if len(refs)>1 else None)
+            elif code=='source.floor_coverage':
+                changed |= repair_floor(b,ref)
+        if not changed:return m,report
+        plan.clear()
+        plan.update(b.declaration())
+        b.stats.setdefault('rescue',{}).setdefault('retries',[]).append(sorted(handled))
+
+def repair_floor(b,bid):
+    """重铺一个块的未分配面片；保留原外框，不把大空缺直接从楼层剪掉。"""
+    import declare
+    done=b.__dict__.setdefault('_repaired_floors',set())
+    if bid in done:return False
+    done.add(bid)
+    l=next((l for l in b.levels if bid in l['owners'].values()),None)
+    if l is None:return False
+    layout=l['layout']
+    blocks=dict(b.blocks(l))
+    block=blocks[bid]
+    f=block['footprint']
+    shell=sh.Polygon(f['vertices'],f['holes'])
+    group={n:r for n,r in layout['cells'].items() if l['owners'][n]==bid}
+    fresh=network(group,shell)
+    if fresh.keys()!=group.keys():return False
+    shapes=[r['p'] for r in fresh.values()]
+    if not residual(shell.symmetric_difference(sh.union_all(shapes))):return False
+    spaces=[dict(s,**declare.shape(fresh[s['id']]['p'])) for s in block['spaces']]
+    blocks[bid]=dict(block,spaces=spaces)
+    l['layout']=dict(layout,cells={**layout['cells'],**fresh},blocks=list(blocks.values()),
+                     template=dict(spaces=[s for part in blocks.values() for s in part['spaces']]))
+    b.review.append(f'{bid} 按相邻房间共墙补齐外框内的未分配面片')
+    return True
+
+
+def network(cells,out):
+    """共墙、短边及重叠一起处理，逐轮合并至少一对节点。"""
+    import check
+    from shapely.ops import transform
+    names=list(cells)
+    shapes=[cells[n]['p'] for n in names]
+    tree=sh.STRtree(shapes)
+    lines=sh.union_all([p.boundary for p in shapes]+[out.boundary],grid_size=GRID)
+    seen=set()
+    while True:
+        nodes={}
+        faces=list(parts(sh.polygonize(sh.get_parts(lines))))
+        for q in faces:
+            for a,c in check.segments(q):
+                if a!=c and math.dist(a,c)<.01-1e-9:
+                    a,c=sorted((a,c))
+                    nodes[c]=a
+        key=tuple(sorted(nodes.items()))
+        if not nodes or key in seen:break
+        seen.add(key)
+        def move(x,y):
+            if isinstance(x,tuple):raise TypeError
+            while (x,y) in nodes:x,y=nodes[x,y]
+            return x,y
+        lines=sh.union_all(sh.get_parts(transform(move,lines)),grid_size=GRID)
+    owned=defaultdict(list)
+    for q in faces:
+        pt=q.representative_point()
+        hits=tree.query(pt,predicate='intersects')
+        if len(hits):
+            i=min(hits)
+        elif out.covers(pt):
+            i=tree.nearest(pt)
+        else:continue
+        owned[names[i]].append(q)
+    result={}
+    for n in names:
+        if not owned[n]:continue
+        p=sh.union_all(owned[n],grid_size=GRID)
+        group=sorted((t for q in parts(p) for t in split_holes(q)),key=lambda t:-t.area)
+        for j,g in enumerate(group):
+            k=n if not j else n+'_'+str(j+1)
+            while k in result or j and k in cells:k+='_'
+            r=grid(g)
+            if r.geom_type=='Polygon' and not r.is_empty:
+                result[k]=dict(cells[n],p=r)
+    return result or cells
+
+
+def atria(b):
+    from declare import role_name
+    levels=sorted(b.levels,key=lambda v:v['z'])
+    uses=defaultdict(list)
+    for l in levels:
+        k=l['template']
+        if k not in b.plans:continue
+        for n,(role,p) in b.plans[k]['rooms'].items():
+            if role_name(role)=='atrium' and p is not None:uses[k,n].append((l,p))
+    for (k,n),items in uses.items():
+        if any(abs(first['z']+first['height']-other['z'])<GRID and
+               p.symmetric_difference(q).area<=AREA for values in uses.values()
+               for l,p in items for m,q in values for first,other in ((l,m),(m,l))):
+            plan=b.plans[k]
+            plan['core'][n]=plan['rooms'].pop(n)
+            plan['specs'][n]=dict(levels=[l['id'] for l,p in items])
+            b.review.append(f'plans.{k}.rooms.{n} 同位置中庭已按 core 贯通')
+
+def local(b,ref):
+    for l in b.levels:
+        for name,bid in l['owners'].items():
+            if ref==bid+':'+name:return l,name
+    for stack in b.declaration()['continuous_spaces']:
+        if ref in (stack['id'],stack['id']+':'+stack['space']):
+            return local(b,stack['instance_ids'][0]+':'+stack['space'])
+    return None,None
+
+def retry_opening(b,key,reason):
+    for l in b.levels:
+        for o in l['opens']:
+            if oid(l,o)!=key:continue
+            done=b.__dict__.setdefault('_shortened',set())
+            line=sh.LineString([o['p1'],o['p2']])
+            if key not in done and line.length>2*END+GRID and reason!='洞口重叠':
+                done.add(key)
+                inset=max(END,line.length*.1)
+                o['p1'],o['p2']=[list(line.interpolate(t).coords[0]) for t in (inset,line.length-inset)]
+                b.review.append(f'{key} {o["space"]} {reason}，已沿墙缩短')
+            else:
+                remove_opening(b,l,o,reason)
+            return True
+    return False
+
+def retry_space(b,ref,reason,other=None):
+    """只改问题所在层，其他层即使复用模板也不受影响。"""
+    import declare
+    l,n=local(b,ref)
+    if not l:return False
+    layout=l['layout']
+    old=layout['cells']
+    part=next(v for bid,v in b.blocks(l) if bid==l['owners'][n])
+    shell=sh.Polygon(part['footprint']['vertices'],part['footprint']['holes'])
+    peers=[r for r in old if r!=n and l['owners'][r]==l['owners'][n]]
+    bad=old[n]['p']
+    done=b.__dict__.setdefault('_simplified',set())
+    cells={k:dict(r) for k,r in old.items()}
+    victim=None
+    if ref not in done:
+        done.add(ref)
+        mask=sh.union_all([cells[i]['p'] for i in peers])
+        if other:
+            level,key=local(b,other)
+            if level:mask=mask.union(level['layout']['cells'][key]['p'])
+        box=sh.box(*bad.bounds).intersection(shell).difference(mask)
+        choices=sorted(parts(box),key=lambda p:-p.intersection(bad).area)
+        if choices and not choices[0].equals(bad) and (other or residual(bad.difference(choices[0]))):
+            cells[n]['p']=grid(choices[0])
+            b.review.append(f'{ref} {reason}，已按外接矩形和相邻边裁剪')
+        else:
+            pieces=list(split_holes(bad))
+            if len(pieces)==1:
+                q=grid(bad.simplify(.01))
+                if q.equals(bad) or not residual(q.symmetric_difference(bad)):
+                    return retry_space(b,ref,reason,other)
+                cells[n]['p']=q
+            else:return retry_space(b,ref,reason,other)
+    else:
+        candidates=[]
+        for i in peers:
+            p=cells[i]['p']
+            q=p.union(bad)
+            if q.geom_type=='Polygon' and q.is_valid:
+                candidates.append((not cells[i]['core'],p.intersection(bad).length,i,q))
+        if not candidates:return False
+        _,_,neighbor,q=max(candidates)
+        victim=cells.pop(n)
+        cells[neighbor]['p']=grid(q)
+        drop(b,'核心筒' if victim['core'] else '房间',ref,reason+'，并入 '+neighbor)
+    blocks=[]
+    for bid,block in b.blocks(l):
+        spaces=[dict(s,**declare.shape(cells[s['id']]['p'])) for s in block['spaces'] if s['id'] in cells]
+        if not spaces:return False
+        blocks.append(dict(block,spaces=spaces))
+    for o in list(l['opens']):
+        if victim and n in (o['space'],o['other_space']):
+            if neighbor in (o['space'],o['other_space']):
+                remove_opening(b,l,o,'并房后共墙消失')
+            else:
+                for field in ('space','other_space'):
+                    if o[field]==n:o[field]=neighbor
+    l['layout']=dict(layout,blocks=blocks,cells=cells,template=dict(spaces=[s for block in blocks for s in block['spaces']]))
+    l['owners']=dict(l['owners'])
+    if victim:l['owners'].pop(n)
+    return True
+
+
+def delivery_issue(b,message,original):
+    refs=getattr(b,'component_refs',{})
+    keys=re.findall(r'\b[OWS]\d+\b',message)
+    openings=re.findall(r'[^ ,\s]+:door:o\d+',message)
+    openings.extend(refs[k] for k in keys if k.startswith('O') and k in refs)
+    reasons=('洞口接土','开口重叠','开口出了区域','虚边界','开口方向','开口面积损失','开口或局部区域越界')
+    why=next((s for s in reasons if s in message),message.split(' ')[0])
+    for key in [message,*[refs[k] for k in keys if k.startswith('O') and k in refs]]:
+        extra=re.search(r'apertures\[(\d+)\]',key)
+        if extra:
+            j=int(extra[1])
+            ap=original['apertures'].pop(j)
+            drop(b,'附加洞口',f"delivery.apertures[{j}] {ap.get('space','')} {ap.get('kind','')}",why)
+            return True
+    if openings:
+        return retry_opening(b,openings[-1],why)
+    for k in keys:
+        if k in refs and k[0] in 'WS':
+            return retry_space(b,refs[k],message[:120])
+    return False
+
+
+def short_edges(cells):
+    import check
+    # 只处理短边，不能用 simplify(0.01) 抹掉相邻房间的整条墙。
+    while True:
+        nodes={}
+        for r in cells.values():
+            for a,c in check.segments(r['p']):
+                if a!=c and math.dist(a,c)<.01-1e-9:
+                    a,c=sorted((a,c))
+                    nodes[c]=a
+        if not nodes:return
+        def replace(coords):
+            for i,(x,y) in enumerate(coords):
+                while (x,y) in nodes:x,y=nodes[x,y]
+                coords[i]=x,y
+            return coords
+        for r in cells.values():
+            p=sh.remove_repeated_points(sh.transform(r['p'],replace))
+            if not p.is_valid:p=sh.make_valid(p)
+            pieces=list(parts(p))
+            r['p']=max(pieces,key=lambda q:q.area).simplify(0) if pieces else sh.Polygon()
+
+def separate(b):
+    """当两分部同标高有交集，优先保留先声明的完整层，后一层收边。"""
+    known=[]
+    clipped={}
+    for l in b.levels:
+        k=l['template']
+        if k not in b.plans:continue
+        p=b.plans[k]
+        out=p['out']
+        cuts=[]
+        for prev,shape in known:
+            if prev['part']==l['part']:continue
+            if min(prev['z']+prev['height'],l['z']+l['height'])<=max(prev['z'],l['z'])+.001:continue
+            if out.intersection(shape).area>1e-9:cuts.append(shape)
+        if cuts:
+            mask=sh.union_all(cuts)
+            fresh=sh.difference(out,mask,grid_size=GRID)
+            if fresh.area>.001 and fresh.geom_type in ('Polygon','MultiPolygon'):
+                ident=k,mask
+                if ident not in clipped:
+                    name=k+'@'+l['id']
+                    while name in b.plans:name+='_'
+                    clipped[ident]=name
+                    b.plans[name]=dict(p,out=grid(fresh))
+                    for core,templates in b.core_plans.items():
+                        if k in templates:
+                            templates.add(name)
+                            b.aliases[name,core]=b.aliases[k,core]
+                l['template']=clipped[ident]
+                out=fresh
+                b.review.append(f"{l['id']} 与相邻分部重叠，按共墙收边 {p['out'].area-out.area:.3f}㎡")
+        known.append((l,out))
+
+def expand_group(b,k,field):
+    import syntax
+    plans=b.data['plans']
+    try:return syntax.expand(plans,k,field)
+    except Exception:
+        raw=plans[k].get(field)
+        if not isinstance(raw,dict):raise
+    result={}
+    for name,value in raw.items():
+        try:
+            trial={**plans,k:{field:{name:value}}}
+            result.update(syntax.expand(trial,k,field))
+        except Exception as exc:
+            drop(b,'核心筒' if field=='core' else '房间',f'plans.{k}.{field}.{name}',str(exc))
+    return result
+
+def fallback_outline(b,k,p,err):
+    """先保留合法外框或相邻截面，再尝试随稿房间的包围框。"""
+    row=b.pack.get('outlines',[])
+    z=next((l['z']+l['height']/2 for l in b.levels if l['template']==k),0)
+    try:out=b.outline(p.get('outline'))
+    except Exception:
+        if row:
+            ref=min(row,key=lambda r:min(abs(v-z) for v in r['z']))
+            p['outline']='mesh@'+str(sum(ref['z'])/2)+'+*'
+        else:
+            p.pop('image',None)
+            p.pop('outline',None)
+            p.pop('$ref',None)
+            defaults(dict(plans={k:p},levels=[dict(id='G',plan=k,h=1)]),b.pack)
+        out=b.outline(p['outline'])
+    b.review.append(f'plans.{k} 外框已取备用轮廓，原因 {err}')
+    return grid(out)
+
+
+def distribute(b):
+    """相邻显式标高能约束等高重复段时，按整段消化累计误差。单层大缝仍拦。"""
+    import declare
+    grouped=defaultdict(list)
+    for l in b.levels:grouped[l['part']].append(l)
+    for levels in grouped.values():
+        for i,upper in enumerate(levels):
+            if not i or 'z' not in b.data['levels'][upper['index']]:continue
+            last=levels[i-1]
+            if last['index']==upper['index'] or 'z' in b.data['levels'][last['index']]:continue
+            run=[l for l in levels[:i] if l['index']==last['index']]
+            if len(run)<2:continue
+            start=run[0]['z']
+            diff=upper['z']-last['z']-last['height']
+            if abs(diff)<=.2 or abs(diff)/len(run)>.2:continue
+            h=(upper['z']-start)/len(run)
+            if h<=0:continue
+            for j,l in enumerate(run):
+                l['z']=declare.num(start+j*h)
+                l['height']=declare.num(start+(j+1)*h-l['z'])
+            b.review.append(f"{run[0]['id']}–{last['id']} 到 {upper['id']} 有累计差 {diff:.3f}m，按下一标高均分，暂取层高 {h:.3f}m")
+
+def skipped(b,l,r,why,span=None):
+    """成排项未落墙也要计入立面损失，不能只统计已送到内核的窗。"""
+    from facade import spans
+    kind=r['aperture']
+    size=0
+    if kind=='window':
+        width=sum(v-u for u,v in ([span] if span else spans(r)))
+        size=width*abs(r['window'][1]-r['window'][0])
+    elif kind=='curtain':
+        i=int(r['side'] in 'WE')
+        bounds=l['layout']['plan']['out'].bounds
+        size=max(0,r.get('to',bounds[i+2])-r.get('from',bounds[i]))*l['height']
+    name={'window':'窗','curtain':'幕墙','door':'门','open':'开敞段','louver':'百叶'}.get(kind,kind)
+    where=f"facades.{r['key']} {l['id']}"
+    if span:where+=f' {span[0]:g}–{span[1]:g}m'
+    drop(b,name,where,why,r['side'] if size else '',size)
+

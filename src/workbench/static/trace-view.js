@@ -342,6 +342,10 @@ export function traceView(id,t,statusLabel,archive=null) {
     $('inspect-tabs').replaceChildren();
     $('inspect-body').replaceChildren(el('p','hint',t('load')));
     const setup=['settings','materials'].includes(row.id);
+    if (row.declaration) {
+      display(row,{data:{records:[{event:row.title,tools:row.text,usage:row.result}]}});
+      return;
+    }
     const saved=()=>display(row,{snapshot:true,data:setup?run.config:row});
     if (archive && !run.hasSource) {saved();return;}
     const url=setup?endpoint('setup'):endpoint('detail',{refs:(row.refs||[]).join(','),turn:row.wire || 0,part:row.part||'event'});

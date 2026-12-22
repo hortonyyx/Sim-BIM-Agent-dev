@@ -193,6 +193,9 @@ def _decode(cursor, identity):
 
 
 def _journals(directory):
+    if inside(directory, "scaffold/job.json").is_file():
+        yield "scaffold", inside(directory, "scaffold/history/progress.jsonl")
+        return
     session = inside(directory, "production/private/dsh/session")
     yield "1", inside(directory, "production/private/dsh/session/events.jsonl")
     attempts = [(int(m[1]), path) for path in session.glob("attempt-*") if (m := _ATTEMPT.fullmatch(path.name))]
@@ -218,6 +221,14 @@ def _page(directory, cursor):
                     break  # Keep the last byte offset until the native writer completes its row.
                 state[0] = file.tell()
                 row = json.loads(raw)
+                if source == "scaffold":
+                    meter = row["meter"]
+                    events.append(dict(id=f"s{position}", source="harness", kind="step", step=row["step"],
+                                       time=row["time"], started=row["time"] - meter["seconds"],
+                                       status="failed" if meter.get("failed") else "completed",
+                                       text=", ".join(row["tools"]),
+                                       result=meter, declaration=True))
+                    continue
                 if source == "worker":
                     events.extend(dict(event, ref=f"{source}.{position}") for event in _project_worker(row))
                     continue

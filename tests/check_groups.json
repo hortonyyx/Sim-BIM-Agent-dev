@@ -2,6 +2,10 @@
   "schema": 1,
   "default": "fast",
   "modules": {
+    "tests/test_scaffold.py": {
+      "group": "targeted",
+      "reason": "Declaration MCP, protocol history, interrupted delivery, child edits and workbench"
+    },
     "tests/test_sim_components.py": {
       "group": "targeted",
       "reason": "Reciprocal and one-to-many wall and slab thickness, local surface materials and provenance"

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -10,7 +11,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 import uuid
@@ -45,14 +45,16 @@ def version_snapshot():
             for line in ("domain", "runtime")}
 
 
-def freeze(root, target, draft):
+def freeze(root, target, draft, *, declaration=False):
     materials, blocks = {}, []
     if not draft["coordinator"]:
         raise InputError("请选择主控模型。", "Select a coordinator model.")
     files = [a for b in draft["blocks"] for a in b["assets"]]
-    if not any(a["kind"] in ("image", "mesh") for a in files):
+    if declaration and not (files or draft["taskBrief"].strip() or any(b["caption"].strip() for b in draft["blocks"])):
+        raise InputError("请提供资料或原话。", "Provide materials or instructions.")
+    if not declaration and not any(a["kind"] in ("image", "mesh") for a in files):
         raise InputError("请至少添加一张 PNG 或一个 GLB。", "Add at least one PNG or GLB.")
-    if sum(a["kind"] == "mesh" for a in files) > 1:
+    if not declaration and sum(a["kind"] == "mesh" for a in files) > 1:
         raise InputError("一次建模支持一个 GLB，请选定本次使用的网格。", "Choose one GLB for this run.")
     counts = Counter(a["name"].casefold() for a in files)
     used = set(counts)
@@ -179,23 +181,41 @@ def launch_prepared(directory, locale, started):
     return started
 
 
-def begin(root, revision, catalog, connection_revisions):
+@contextmanager
+def stage_run(directory):
+    # Keep inherited folder permissions after promotion to the final run path.
+    prepared = directory.parent / (".preparing-" + uuid.uuid4().hex)
+    prepared.mkdir()
+    try:
+        yield prepared
+    finally:
+        if prepared.exists():
+            shutil.rmtree(prepared)
+
+
+def begin(root, revision, catalog, connection_revisions, declaration=False):
     with locked(root):
         draft = read_project(root)
         revision_check(draft, revision)
+        if declaration:
+            draft = {**draft, "workers": []}
         indexed = model_connections(draft, catalog, connection_revisions)
         previous = latest(root, builds_only=True)
         if previous and previous["status"] == "running" and previous.get("revision") == revision:
             return previous
         executable = workbench_executable()
         directory = new_run_directory(root)
-        with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".preparing-") as staging:
-            prepared = Path(staging) / "run"
-            prepared.mkdir()
-            materials, blocks = freeze(root, prepared, draft)
-            save_json(prepared / "case.json", configuration(directory, draft, materials, blocks,
-                      executable=executable, connections=indexed))
+        with stage_run(directory) as prepared:
+            materials, blocks = freeze(root, prepared, draft, declaration=declaration)
+            if declaration:
+                from .scaffold_runs import configure
+                configure(prepared, directory, executable, indexed)
+            else:
+                save_json(prepared / "case.json", configuration(directory, draft, materials, blocks,
+                          executable=executable, connections=indexed))
             started = {"id": directory.name, "status": "running", "revision": revision, "message": ""}
+            if declaration:
+                started["mode"] = "declaration"
             save_json(prepared / "status.json", started)
             prepared.rename(directory)
         return launch_prepared(directory, draft["locale"], started)
@@ -215,6 +235,10 @@ def status_at(directory):
                 save_json(directory / "status.json", data)
         except portalocker.exceptions.LockException:
             pass
+    if data.get("mode") == "declaration":
+        metrics = inside(directory, "scaffold/metrics.json")
+        if metrics.is_file():
+            data["progress"] = read_json(metrics)
     return data
 
 
@@ -237,9 +261,16 @@ def execute(directory):
     locale = inputs["locale"]
     with portalocker.Lock(directory / ".running", timeout=0):
         try:
-            case = selected_case(load_configuration(directory / "case.json"), identity)
-            if launch(case, delivery_directory=directory) != 0:
-                raise ValueError("The model run stopped before delivery.")
+            if inputs.get("mode") == "declaration":
+                from .scaffold_runs import supervise
+                previous = read_json(directory / "status.json")
+                if previous.pop("resumable", False):
+                    save_json(directory / "status.json", dict(previous, status="running", message=""))
+                supervise(directory)
+            else:
+                case = selected_case(load_configuration(directory / "case.json"), identity)
+                if launch(case, delivery_directory=directory) != 0:
+                    raise ValueError("The model run stopped before delivery.")
             if not inside(directory, VIEWER_FILENAME).is_file():
                 raise ValueError("No delivered viewer found")
             viewer = f"/results/{workspace_tag(directory.parent.parent)}/{identity}/{VIEWER_FILENAME}"
@@ -258,6 +289,14 @@ def execute(directory):
             result = {"id": identity, "status": "failed", "message": message}
         if "parentRunId" in inputs:
             result["parentRunId"] = inputs["parentRunId"]
+        if inputs.get("mode") == "declaration":
+            result["mode"] = "declaration"
+            metrics = directory / "scaffold/metrics.json"
+            if result["status"] == "failed" and metrics.exists() and read_json(metrics).get("resumable"):
+                result.update(status="interrupted", resumable=True,
+                              message="网络中断，可续跑。" if locale == "zh-CN" else "Network interrupted. Resume available.")
+            if (directory / "stop.request").exists() and result["status"] == "failed":
+                result.update(status="interrupted", message="已停止。" if locale=="zh-CN" else "Stopped.")
         save_json(directory / "status.json", result)
     return int(result["status"] != "completed")
 

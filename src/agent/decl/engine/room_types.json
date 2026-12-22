@@ -1,0 +1,615 @@
+{
+ "groups": [
+  {
+   "code": "office",
+   "zh": "办公"
+  },
+  {
+   "code": "meeting",
+   "zh": "会议集会"
+  },
+  {
+   "code": "education",
+   "zh": "教学"
+  },
+  {
+   "code": "retail",
+   "zh": "商业零售"
+  },
+  {
+   "code": "dining",
+   "zh": "用餐"
+  },
+  {
+   "code": "kitchen",
+   "zh": "营业性厨房"
+  },
+  {
+   "code": "hotel",
+   "zh": "酒店"
+  },
+  {
+   "code": "residential",
+   "zh": "住宅户内"
+  },
+  {
+   "code": "dormitory",
+   "zh": "集体居住"
+  },
+  {
+   "code": "healthcare",
+   "zh": "医疗养老"
+  },
+  {
+   "code": "culture",
+   "zh": "文化演艺"
+  },
+  {
+   "code": "sports",
+   "zh": "体育健身"
+  },
+  {
+   "code": "worship",
+   "zh": "宗教"
+  },
+  {
+   "code": "transport",
+   "zh": "交通客运"
+  },
+  {
+   "code": "industrial",
+   "zh": "生产"
+  },
+  {
+   "code": "laboratory",
+   "zh": "实验"
+  },
+  {
+   "code": "storage",
+   "zh": "仓储"
+  },
+  {
+   "code": "parking",
+   "zh": "停车与车辆"
+  },
+  {
+   "code": "circulation",
+   "zh": "公共交通空间"
+  },
+  {
+   "code": "stair",
+   "zh": "楼梯"
+  },
+  {
+   "code": "shaft",
+   "zh": "竖井"
+  },
+  {
+   "code": "plant",
+   "zh": "设备机房"
+  },
+  {
+   "code": "it",
+   "zh": "数据机房"
+  },
+  {
+   "code": "service",
+   "zh": "后勤辅助"
+  },
+  {
+   "code": "void",
+   "zh": "夹层和非使用空间"
+  },
+  {
+   "code": "unknown",
+   "zh": "未知"
+  }
+ ],
+ "types": [
+  {
+   "code": "office.general",
+   "zh": "办公室",
+   "covers": "开敞、独立办公室，复印室",
+   "openstudio": "office",
+   "why": "默认"
+  },
+  {
+   "code": "office.service_hall",
+   "zh": "服务大厅",
+   "covers": "银行、邮局、政务、挂号候诊等对外柜台和等候区",
+   "openstudio": "banking",
+   "why": "人多，按对外时间开"
+  },
+  {
+   "code": "office.duty",
+   "zh": "值班室、控制室",
+   "covers": "保安、消防控制、设备监控",
+   "openstudio": "office/enclosed",
+   "why": "全天有人、全天空调"
+  },
+  {
+   "code": "meeting.general",
+   "zh": "会议室",
+   "covers": "会议室、洽谈室",
+   "openstudio": "conference/meeting/multipurpose",
+   "why": "默认"
+  },
+  {
+   "code": "meeting.hall",
+   "zh": "多功能厅、报告厅",
+   "covers": "宴会厅、礼堂、阶梯教室、法庭",
+   "openstudio": "conference/meeting/multipurpose",
+   "why": "人员密得多，断续使用"
+  },
+  {
+   "code": "education.general",
+   "zh": "教室",
+   "covers": "普通、美术、音乐等教室",
+   "openstudio": "classroom/lecture/training",
+   "why": "默认"
+  },
+  {
+   "code": "education.computer",
+   "zh": "计算机教室",
+   "covers": "机房式教室、电子阅览室",
+   "openstudio": "classroom/lecture/training",
+   "why": "设备发热大"
+  },
+  {
+   "code": "education.preschool",
+   "zh": "幼儿活动室",
+   "covers": "幼儿园、托儿所的活动室和寝室",
+   "openstudio": "classroom/lecture/training",
+   "why": "有日照要求"
+  },
+  {
+   "code": "retail.general",
+   "zh": "店铺、营业厅",
+   "covers": "店铺、百货、美容美发",
+   "openstudio": "retail",
+   "why": "默认"
+  },
+  {
+   "code": "retail.supermarket",
+   "zh": "超市、生鲜市场",
+   "covers": "有冷柜或生鲜摊位的",
+   "openstudio": "retail",
+   "why": "冷柜和通风"
+  },
+  {
+   "code": "retail.mall",
+   "zh": "商场内街",
+   "covers": "店面之间的公共步行区",
+   "openstudio": "retail",
+   "why": "没有商品照明，人流大"
+  },
+  {
+   "code": "dining.general",
+   "zh": "餐厅",
+   "covers": "餐厅、快餐、食堂、酒吧、咖啡",
+   "openstudio": "dining",
+   "why": "默认"
+  },
+  {
+   "code": "kitchen.general",
+   "zh": "厨房",
+   "covers": "热厨、备餐、切配",
+   "openstudio": "food preparation",
+   "why": "默认"
+  },
+  {
+   "code": "hotel.general",
+   "zh": "客房",
+   "covers": "酒店、宾馆客房",
+   "openstudio": "guest room",
+   "why": "默认"
+  },
+  {
+   "code": "residential.general",
+   "zh": "整户或其他房间",
+   "covers": "整户没分隔的，书房、储藏、户内过道",
+   "openstudio": "living quarters",
+   "why": "默认"
+  },
+  {
+   "code": "residential.living",
+   "zh": "起居室、餐厅",
+   "covers": "客厅、户内餐厅",
+   "openstudio": "living quarters",
+   "why": "有日照要求"
+  },
+  {
+   "code": "residential.bedroom",
+   "zh": "卧室",
+   "covers": "卧室",
+   "openstudio": "sleeping quarters",
+   "why": "有日照要求，夜间使用"
+  },
+  {
+   "code": "residential.kitchen",
+   "zh": "户内厨房",
+   "covers": "住户自己的厨房",
+   "openstudio": "food preparation",
+   "why": "炊事发热和排风，比营业厨房小得多"
+  },
+  {
+   "code": "residential.bathroom",
+   "zh": "户内卫生间",
+   "covers": "住户自己的卫生间",
+   "openstudio": "restroom",
+   "why": "排风"
+  },
+  {
+   "code": "dormitory.general",
+   "zh": "宿舍寝室",
+   "covers": "学生、员工宿舍，驻勤和羁押用房",
+   "openstudio": "sleeping quarters",
+   "why": "默认"
+  },
+  {
+   "code": "healthcare.general",
+   "zh": "诊室、治疗室等",
+   "covers": "诊室、药房、护士站、理疗",
+   "openstudio": "exam/treatment",
+   "why": "默认，白天用"
+  },
+  {
+   "code": "healthcare.ward",
+   "zh": "病房",
+   "covers": "病房、急诊、监护、恢复、新生儿",
+   "openstudio": "patient room",
+   "why": "全天使用"
+  },
+  {
+   "code": "healthcare.operating",
+   "zh": "手术室",
+   "covers": "手术室和配套的洁净用房",
+   "openstudio": "operating room",
+   "why": "换气量大得多"
+  },
+  {
+   "code": "healthcare.imaging",
+   "zh": "影像机房",
+   "covers": "CT、核磁等大型设备",
+   "openstudio": "imaging",
+   "why": "设备发热大"
+  },
+  {
+   "code": "healthcare.elder",
+   "zh": "养老居室",
+   "covers": "养老院、护理院的居室",
+   "openstudio": "patient room",
+   "why": "全天使用，有日照要求"
+  },
+  {
+   "code": "culture.general",
+   "zh": "文娱活动室",
+   "covers": "活动室、棋牌室、儿童游乐",
+   "openstudio": "recreation/common living",
+   "why": "默认"
+  },
+  {
+   "code": "culture.audience",
+   "zh": "观众席",
+   "covers": "影剧院观众厅、体育馆看台",
+   "openstudio": "audience seating",
+   "why": "人员很密"
+  },
+  {
+   "code": "culture.stage",
+   "zh": "舞台",
+   "covers": "舞台、摄影棚",
+   "openstudio": null,
+   "why": "灯光发热大"
+  },
+  {
+   "code": "culture.exhibition",
+   "zh": "展厅",
+   "covers": "展厅、画廊",
+   "openstudio": "exhibit",
+   "why": "照明要求不同"
+  },
+  {
+   "code": "culture.library",
+   "zh": "阅览室、书库",
+   "covers": "阅览、书库、档案",
+   "openstudio": "library",
+   "why": "采光要求，人少"
+  },
+  {
+   "code": "sports.general",
+   "zh": "健身房、球场",
+   "covers": "健身、球场、舞蹈",
+   "openstudio": "exercise area",
+   "why": "默认"
+  },
+  {
+   "code": "sports.pool",
+   "zh": "泳池、水疗",
+   "covers": "泳池、浴场",
+   "openstudio": null,
+   "why": "散湿大，温度高"
+  },
+  {
+   "code": "sports.rink",
+   "zh": "冰场",
+   "covers": "冰场",
+   "openstudio": null,
+   "why": "制冰，温度低"
+  },
+  {
+   "code": "worship.general",
+   "zh": "礼拜空间",
+   "covers": "教堂、寺庙、祈祷室",
+   "openstudio": "worship",
+   "why": "默认"
+  },
+  {
+   "code": "transport.general",
+   "zh": "站厅、候车厅",
+   "covers": "车站、航站楼的大厅、行李、售票",
+   "openstudio": "transportation",
+   "why": "默认"
+  },
+  {
+   "code": "transport.platform",
+   "zh": "站台",
+   "covers": "站台",
+   "openstudio": "transportation",
+   "why": "多半敞开，有列车散热"
+  },
+  {
+   "code": "industrial.general",
+   "zh": "车间",
+   "covers": "生产、装配、机修、汽修、分拣",
+   "openstudio": "manufacturing",
+   "why": "默认"
+  },
+  {
+   "code": "industrial.clean",
+   "zh": "洁净车间",
+   "covers": "标了洁净等级或洁净区的",
+   "openstudio": "manufacturing",
+   "why": "换气量大得多"
+  },
+  {
+   "code": "industrial.laundry",
+   "zh": "洗衣房",
+   "covers": "集中洗衣",
+   "openstudio": "laundry/washing",
+   "why": "发热发湿大"
+  },
+  {
+   "code": "laboratory.general",
+   "zh": "实验室",
+   "covers": "实验、化验、计量",
+   "openstudio": "laboratory",
+   "why": "默认"
+  },
+  {
+   "code": "storage.general",
+   "zh": "仓库、储藏室",
+   "covers": "仓库、储物",
+   "openstudio": "storage",
+   "why": "默认"
+  },
+  {
+   "code": "storage.cold",
+   "zh": "冷库",
+   "covers": "冷藏、冷冻",
+   "openstudio": "storage",
+   "why": "低温"
+  },
+  {
+   "code": "parking.general",
+   "zh": "停车库",
+   "covers": "车位、车道、坡道、自行车、消防车库",
+   "openstudio": "interior parking",
+   "why": "默认"
+  },
+  {
+   "code": "parking.loading",
+   "zh": "装卸区",
+   "covers": "卸货平台",
+   "openstudio": "loading dock",
+   "why": "大门常开"
+  },
+  {
+   "code": "circulation.general",
+   "zh": "走廊",
+   "covers": "走廊、过道",
+   "openstudio": "corridor",
+   "why": "默认"
+  },
+  {
+   "code": "circulation.lobby",
+   "zh": "入口大堂",
+   "covers": "建筑主入口的大堂",
+   "openstudio": "lobby",
+   "why": "人多，开门带风"
+  },
+  {
+   "code": "circulation.lift_lobby",
+   "zh": "电梯厅",
+   "covers": "电梯门前的候梯区",
+   "openstudio": "corridor",
+   "why": "现在归在门厅，负荷偏大"
+  },
+  {
+   "code": "circulation.vestibule",
+   "zh": "前室、门斗",
+   "covers": "楼梯和电梯前室、大门门斗、厕所前室",
+   "openstudio": "corridor",
+   "why": "防烟、隔风的过渡小间"
+  },
+  {
+   "code": "circulation.refuge",
+   "zh": "避难区",
+   "covers": "避难层、避难间",
+   "openstudio": null,
+   "why": "平时没人，多半敞开"
+  },
+  {
+   "code": "circulation.atrium",
+   "zh": "中庭",
+   "covers": "跨层通高的共享大厅",
+   "openstudio": "atrium",
+   "why": "跨层通高"
+  },
+  {
+   "code": "circulation.open_deck",
+   "zh": "架空层、空中花园",
+   "covers": "有顶的架空活动区",
+   "openstudio": null,
+   "why": "敞开，不空调"
+  },
+  {
+   "code": "stair.general",
+   "zh": "楼梯间",
+   "covers": "各种楼梯、单独围出的扶梯间",
+   "openstudio": "stairwell",
+   "why": "默认"
+  },
+  {
+   "code": "shaft.general",
+   "zh": "管井、风井",
+   "covers": "水、电、风、垃圾等井道",
+   "openstudio": "shaft",
+   "why": "默认"
+  },
+  {
+   "code": "shaft.lift",
+   "zh": "电梯井",
+   "covers": "电梯、货梯井",
+   "openstudio": "shaft",
+   "why": "有层门，各层串风；算电梯要用"
+  },
+  {
+   "code": "plant.general",
+   "zh": "设备机房",
+   "covers": "空调、水泵、制冷、锅炉、发电机",
+   "openstudio": "electrical/mechanical",
+   "why": "默认"
+  },
+  {
+   "code": "plant.electrical",
+   "zh": "电气、弱电机房",
+   "covers": "变配电、弱电、电梯机房",
+   "openstudio": "electrical/mechanical",
+   "why": "一直发热，常年要冷却"
+  },
+  {
+   "code": "it.general",
+   "zh": "数据机房",
+   "covers": "服务器机房、数据中心",
+   "openstudio": "computer room",
+   "why": "默认"
+  },
+  {
+   "code": "service.general",
+   "zh": "休息室、茶水间",
+   "covers": "休息、茶水、母婴",
+   "openstudio": "lounge/breakroom",
+   "why": "默认"
+  },
+  {
+   "code": "service.toilet",
+   "zh": "卫生间、淋浴间",
+   "covers": "公共的，客房、病房自带的",
+   "openstudio": "restroom",
+   "why": "排风、散湿"
+  },
+  {
+   "code": "service.changing",
+   "zh": "更衣室",
+   "covers": "更衣、储物柜、化妆间",
+   "openstudio": "locker room",
+   "why": "排风"
+  },
+  {
+   "code": "service.utility",
+   "zh": "清洁间、垃圾房",
+   "covers": "清洁工具间、垃圾房、回收间",
+   "openstudio": "storage",
+   "why": "排风；高层写字楼里常见"
+  },
+  {
+   "code": "void.general",
+   "zh": "不进人的夹层",
+   "covers": "吊顶夹层、未使用阁楼",
+   "openstudio": "plenum",
+   "why": "默认"
+  },
+  {
+   "code": "unknown.general",
+   "zh": "未知",
+   "covers": "连大类也看不出的",
+   "openstudio": null,
+   "why": "默认"
+  }
+ ],
+ "old_codes": {
+  "atrium": "circulation.atrium",
+  "attic": "void.general",
+  "audience seating": "culture.audience",
+  "banking": "office.service_hall",
+  "classroom/lecture/training": "education.general",
+  "computer room": "it.general",
+  "conference/meeting/multipurpose": "meeting.general",
+  "confinement cells": "dormitory.general",
+  "copy/print": "office.general",
+  "corridor": "circulation.general",
+  "courtroom": "meeting.hall",
+  "datacenter/high ite": "it.general",
+  "datacenter/low ite": "it.general",
+  "dining": "dining.general",
+  "dressing room": "service.changing",
+  "electrical/mechanical": "plant.general",
+  "emergency room": "healthcare.ward",
+  "emergency vehicle garage": "parking.general",
+  "exam/treatment": "healthcare.general",
+  "exercise area": "sports.general",
+  "exhibit": "culture.exhibition",
+  "guest room": "hotel.general",
+  "imaging": "healthcare.imaging",
+  "interior parking": "parking.general",
+  "judges chambers": "office.general",
+  "food preparation": "kitchen.general",
+  "laboratory": "laboratory.general",
+  "laundry/washing": "industrial.laundry",
+  "library": "culture.library",
+  "living quarters": "dormitory.general",
+  "loading dock": "parking.loading",
+  "lobby": "circulation.lobby",
+  "locker room": "service.changing",
+  "lounge/breakroom": "service.general",
+  "manufacturing": "industrial.general",
+  "medical supply": "storage.general",
+  "multifamily": "circulation.general",
+  "nursery": "healthcare.ward",
+  "nurses station": "healthcare.general",
+  "office": "office.general",
+  "office/enclosed": "office.general",
+  "operating room": "healthcare.operating",
+  "patient room": "healthcare.ward",
+  "pharmacy": "healthcare.general",
+  "physical therapy": "healthcare.general",
+  "playing area": "sports.general",
+  "plenum": "void.general",
+  "post office": "office.service_hall",
+  "recovery": "healthcare.ward",
+  "recreation/common living": "culture.general",
+  "restroom": "service.toilet",
+  "retail": "retail.general",
+  "shaft": "shaft.general",
+  "sleeping quarters": "dormitory.general",
+  "sports arena": "sports.general",
+  "stairwell": "stair.general",
+  "storage": "storage.general",
+  "transportation": "transport.general",
+  "vehicular maintenance": "industrial.general",
+  "workshop": "industrial.general",
+  "worship": "worship.general",
+  "unknown": "unknown.general"
+ }
+}

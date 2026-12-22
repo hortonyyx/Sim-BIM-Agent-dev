@@ -110,6 +110,7 @@ class Workbench:
                          else "The previous workspace could not be read. Choose a workspace folder.")
             return {"workspace": str(root) if root else None, "locale": locale, "workspaceError": error,
                     "project": client_project(project), "connections": self.connections.view(locale), "run": run,
+                    "runMode": os.environ.get("SIM_BIM_RUN_MODE", "declaration"),
                     "thicknessPresetsMm": PRESETS_MM}
 
     def select(self, body):
@@ -215,10 +216,13 @@ def create_app(workbench=None, *, warm=True, parcel_root=None):
                 raise InputError("建筑朝向由地块定位决定。", "Orientation is fixed by the parcel.")
             result = await run_in_threadpool(begin_revision, service.root(), body, service.connections.view)
             response = {"run": result}
+        elif action == "stop":
+            from .scaffold_runs import stop
+            response = {"run": await run_in_threadpool(stop, run_dir(service.root(), body.get("id")))}
         elif action == "runs":
             result = await run_in_threadpool(begin, service.root(body["workspace"]), body.get("revision"),
                                             service.connections.view(service.prefs["locale"]),
-                                            body.get("connectionRevisions", {}))
+                                            body.get("connectionRevisions", {}), body.get("mode") == "declaration")
             response = {"run": result}
         else:
             raise InputError("未找到。", "Not found.", 404)

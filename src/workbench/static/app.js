@@ -109,6 +109,7 @@ function renderModels() {
 }
 function render() {
   renderLanguage(); renderModels();
+  $('workers').closest('.config-cell').hidden=state.runMode==='declaration';
   thickness.sync(state.thicknessPresetsMm,fields.thicknessCandidatesMm,state.workspace,busy || !loaded);
   $('workspace-value').textContent=state.workspace || t('chooseFolder'); $('workspace').title=state.workspace || t('chooseFolder');
   $('compose-heading').textContent=editing ? t('blockEdit') : t('blockNew');
@@ -124,11 +125,12 @@ function runReason() {
   if (!thickness.valid()) return t('invalidThickness');
   if (!state.workspace) return t('noWorkspace');
   if (dirtyBlock()) return t('pendingBlock');
-  if (!(state.project.blocks ?? []).length) return t('noBlocks');
-  if (!state.project.blocks.some(b=>b.assets.some(a=>a.kind==='image'||a.kind==='mesh'))) return t('workspaceNeedsVisual');
+  const declaration=state.runMode==='declaration';
+  if (!(state.project.blocks ?? []).length && !(declaration && fields.taskBrief.trim())) return t('noBlocks');
+  if (!declaration && !state.project.blocks.some(b=>b.assets.some(a=>a.kind==='image'||a.kind==='mesh'))) return t('workspaceNeedsVisual');
   if (!fields.coordinator) return t('noCoordinator');
   const ready=new Set(allModels().filter(m=>m.connection.connected).map(modelKey));
-  if ([fields.coordinator,...fields.workers].some(m=>!ready.has(modelKey(m)))) return mark(t('selectionMissing'),t('missingSetup'));
+  if ([fields.coordinator,...(declaration?[]:fields.workers)].some(m=>!ready.has(modelKey(m)))) return mark(t('selectionMissing'),t('missingSetup'));
   return '';
 }
 function renderRun() {
@@ -528,12 +530,12 @@ function initialize() {
   $('run').onclick=()=>{
     thickness.finishInput();
     // Capture the catalog shown at click time, before any queued save or background refresh.
-    const providers=new Set([fields.coordinator,...fields.workers].map(route=>route?.provider));
+    const providers=new Set([fields.coordinator,...(state.runMode==='declaration'?[]:fields.workers)].map(route=>route?.provider));
     const connectionRevisions=Object.fromEntries(state.connections
       .filter(conn=>conn.custom && providers.has(conn.provider)).map(conn=>[conn.provider,conn.revision]));
     act(async()=>{
       await saveProject();
-      const result=await request('runs',{workspace:state.workspace,revision:state.project.revision,connectionRevisions});
+      const result=await request('runs',{workspace:state.workspace,revision:state.project.revision,connectionRevisions,mode:state.runMode});
       state.run=result.run;notice('');
       location.assign(activityUrl(result.run.id, result.run.status==='running'));
     });

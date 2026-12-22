@@ -1,0 +1,220 @@
+"""按实际楼面取截面，保留声明的模板名和出处。"""
+from collections import defaultdict
+import shapely as sh
+import prepare
+
+def inherit(plans):
+    from syntax import InputError
+    # 补入的图号只留在展开结果里，不写回原声明，布局据此区分借图和本层自带图。
+    plans={k:dict(v) if isinstance(v,dict) else v for k,v in plans.items()}
+    def merge(base,over):
+        result=dict(base)
+        for k,v in over.items():
+            if v is None:result.pop(k,None)
+            elif isinstance(v,dict) and isinstance(result.get(k),dict):result[k]=merge(result[k],v)
+            else:result[k]=v
+        return result
+    def resolve(k,trail=()):
+        if k in trail or k not in plans:raise InputError('plans.$ref 引用循环或找不到 '+str(k))
+        p=plans[k]
+        if not isinstance(p,dict) or '$ref' not in p:return p
+        return merge(resolve(p['$ref'],trail+(k,)),{i:v for i,v in p.items() if i!='$ref'})
+    result={k:resolve(k) for k in plans}
+    # 先展开模板，再沿房间或核心引用找底图。显式图号和本模板的方向优先。
+    def inherit_image(k,trail=()):
+        p=result.get(k)
+        if k in trail or not isinstance(p,dict) or p.get('image'):return p
+        for field in ('core','rooms'):
+            ref=p.get(field)
+            if isinstance(ref,dict):ref=ref.get('$ref')
+            if not isinstance(ref,str):continue
+            source=inherit_image(ref,trail+(k,))
+            if isinstance(source,dict) and source.get('image'):
+                p['image']=source['image']
+                if 'up' in source:p.setdefault('up',source['up'])
+                elif 'pick' in source and 'up' not in p:p.setdefault('pick',source['pick'])
+                break
+        return p
+    for k in result:inherit_image(k)
+    return result
+
+def regularize(out,trim=False):
+    if trim:
+        # 长尖角通常是女儿墙侧缘。仅在有长突出、损失很小且保留各块时处理。
+        inside=out.buffer(-.15,join_style=2)
+        if not inside.is_empty:
+            simple=inside.buffer(.15,join_style=2).simplify(.008)
+            if (len(sh.get_parts(simple))==len(sh.get_parts(out))
+                and simple.symmetric_difference(out).area<.01*out.area
+                and sh.hausdorff_distance(simple,out)>1):
+                out=sh.set_precision(simple,.001)
+    if out.minimum_clearance>=.01:return out
+    # 消掉毫米级毛刺和细缝，避免内核生成长度不足 1 cm 的墙。
+    def offset(p,d):return p.buffer(d,join_style=2)
+    q=offset(offset(offset(out,.01),-.02),.01).simplify(.012)
+    return sh.set_precision(q,.001) if q.is_valid and not q.is_empty else out
+
+def clean(out,keep_islands=False):
+    kept=[]
+    for p in sh.get_parts(out):
+        if keep_islands and p.area<=20 and not p.interiors:
+            kept.append(p)
+            continue
+        core=p.buffer(-.4999,join_style=2)
+        # 转角、局部加厚会在内缩后留下孤立小块。闭环平均宽约为面积除以中线长。
+        if core.is_empty or (p.interiors and 2*p.area<p.length and core.area<.1*p.area):continue
+        kept.append(p)
+    if len(kept)==len(sh.get_parts(out)):return out
+    return sh.union_all(kept)
+
+def assign(b):
+    import check
+    plans=b.data.get('plans',{})
+    b.auto_shells=set()
+    rows=b.pack.get('outlines',[])
+    cache={}
+    errors=defaultdict(list)
+    thin=set()
+    inferred=defaultdict(list)
+    b.roof_limits={}
+    omit=[]
+    def section(row):
+        key=tuple(row['z'])
+        if key not in cache:
+            raw=prepare.polygon(row)
+            cache[key]=raw,clean(raw)
+        return cache[key]
+    for k,p in list(plans.items()):
+        if not isinstance(p,dict):continue
+        levels=[l for l in b.levels if l['template']==k]
+        ref=p.get('outline')
+        if isinstance(ref,str) and any(d['id']==ref for d in b.pack['drawings']):
+            p.setdefault('image',ref)
+            ref=None
+            p.pop('outline',None)
+        if not rows:
+            if isinstance(ref,list):inferred[k].extend(l['id'] for l in levels)
+            if ref is None and p.get('image'):
+                try:
+                    c=b.drawing(p)
+                    d=next(v for v in b.pack['drawings'] if v['file']==c['file'])
+                    x,y,X,Y=d['bbox_px']
+                    p['outline']=[[sum(a*t for a,t in zip(line,[u,v,1])) for line in c['affine']] for u,v in [(x,y),(X,y),(X,Y),(x,Y)]]
+                except (KeyError,ValueError,StopIteration):pass
+            continue
+        manual=None
+        if ref is not None:
+            try:manual=b.outline(ref)
+            except (ValueError,TypeError,IndexError,AttributeError):continue
+            if isinstance(ref,str):
+                trimmed=clean(manual,keep_islands=keep_small(ref,levels))
+                if trimmed.area<manual.area-.0001:thin.add(k)
+                if trimmed.is_empty:
+                    omit.extend(levels)
+                    continue
+                manual=trimmed
+        variants=[]
+        for l in levels:
+            z=l['z']+l['height']/2
+            row=next((r for r in rows if r['z'][0]<=z<r['z'][1]),None)
+            if not row:
+                if manual is not None:
+                    inferred[k].append(l['id'])
+                    continue
+                row=min(rows,key=lambda r:min(abs(z-h) for h in r['z']))
+                z=sum(row['z'])/2
+                b.review.append(f"{l['id']} 中部缺闭合截面，暂用 mesh@{z:g}，请核外形")
+            raw,q=section(row)
+            if manual is not None:
+                # 手绘附楼、地下室保留独立体量。屋面和网格相交时只留实心部分。
+                roof=is_roof(l)
+                # 窄环在大天台上可能连 5% 都不到，内环覆盖范围仍属于有网格依据的屋面。
+                cover=sh.union_all([sh.Polygon(a.exterior) for a in sh.get_parts(raw)]) if roof else raw
+                if cover.intersection(manual).area<.05*manual.area:
+                    inferred[k].append(l['id'])
+                    continue
+                if roof:
+                    other=[a for a in sh.get_parts(manual) if a.disjoint(cover)]
+                    solid=sh.union_all([a for a in sh.get_parts(manual.intersection(q)) if a.area>1e-6]+other)
+                    if solid.is_empty:
+                        omit.append(l)
+                        thin.add(k)
+                        continue
+                    if manual.area-solid.area>.05:
+                        key=k
+                        if len(levels)>1:
+                            key=k+'@'+l['id']
+                            while key in plans:key+='_'
+                            plans[key]=dict(p)
+                            l['template']=key
+                        b.roof_limits[key]=solid
+                        b.review.append(f"外形 {key} 屋面按实心截面收边，露天 {manual.area-solid.area:.1f}㎡ 不作房间")
+                        continue
+                if q.is_empty:continue
+                diff=manual.symmetric_difference(q).area/q.area
+                drift=sh.hausdorff_distance(manual.boundary,q.boundary,densify=.25)
+                if diff>.05 or drift>1.5:
+                    errors[k,tuple(row['z']),round(diff,3),round(drift,2)].append((l['id'],z))
+                continue
+            if raw.area-q.area>.0001:thin.add(k)
+            if q.is_empty:
+                above=any(t['z']>l['z'] and t['part']==l['part'] for t in b.levels)
+                other=next((r for r in sorted(rows,key=lambda r:min(abs(h-z) for h in r['z']))
+                            if not section(r)[1].is_empty),None) if above else None
+                if not other or is_roof(l):
+                    omit.append(l)
+                    continue
+                z=sum(other['z'])/2
+                q=section(other)[1]
+                b.review.append(f"外形 {l['id']} 中部仅余窄条，借用相邻闭合截面 mesh@{z:g}，请看立面核实")
+            if variants and q.symmetric_difference(variants[-1][0]).area<=.015*q.area and sh.hausdorff_distance(
+                    q.boundary,variants[-1][0].boundary,densify=.25)<.45:
+                l['template']=variants[-1][1]
+                continue
+            name=k if not variants else k+'@'+l['id']
+            while name!=k and name in plans:name+='_'
+            plans[name]=dict(p,outline=f'mesh@{z:.9f}+*')
+            b.auto_shells.add(name)
+            variants.append((q,name))
+            l['template']=name
+        if not levels and ref is None:
+            p['outline']='mesh@'+str(sum(max(rows,key=lambda r:r['area'])['z'])/2)+'+*'
+    for k,names in inferred.items():
+        if names:b.review.append(f"外形 {k} {check.ranges(names)} 网格没有，按图推断")
+    for l in omit:b.levels.remove(l)
+    for k in thin:
+        if not any(l['template']==k for l in b.levels):plans.pop(k,None)
+    if thin:b.review.append('外形已去掉宽不足 1 米的女儿墙窄环、窄条，不作房间，涉及 '+'、'.join(sorted(thin)))
+    for (k,_,diff,drift),items in errors.items():
+        z=items[0][1]
+        b.review.append(f"外形 {k} {check.ranges([i for i,z in items])} 与截面差 {diff:.1%}，边界偏离 {drift:g} 米，建议删 outline 或用 mesh@{z:.3f}+*")
+
+
+
+def is_roof(l):
+    import re
+    return bool(re.match(r'^(?:RF|R$|ROOF|天台|天面|屋面|屋顶)',str(l['id']),re.I))
+
+def keep_small(ref,levels):
+    if any(is_roof(l) for l in levels):return False
+    # 明确的 +序号 保留细小实体，+* 等房间和井道归位后再筛选。
+    return '+' in ref
+
+def filter_parts(b):
+    # 等点名的房、井和块号全部转到楼轴之后，才剔除脱离主体的小岛。
+    removed=[]
+    for k,p in b.plans.items():
+        if k not in b.auto_shells and not str(p['raw'].get('outline','')).endswith('+*'):continue
+        parts=sorted(sh.get_parts(p['out']),key=lambda a:-a.area)
+        keep=parts[:1]
+        explicit=[q for group in (p['rooms'],p['core']) for _,q in group.values() if q is not None]
+        ref=p['raw'].get('core')
+        if isinstance(ref,str):explicit.extend(q for _,q in b.plans.get(ref,{}).get('core',{}).values())
+        for a in parts[1:]:
+            if a.area>20 or any(a.intersection(q).area>.01 for q in explicit):
+                keep.append(a)
+            else:removed.append((k,a.area))
+        if len(keep)<len(parts):p['out']=sh.union_all(keep)
+    if removed:
+        b.review.append(f"外形已去掉 {len(removed)} 个离开主体的独立小块（≤20㎡），涉及 "+
+            '、'.join(dict.fromkeys(k for k,_ in removed))+'，需要时用房间点名或显式 outline')

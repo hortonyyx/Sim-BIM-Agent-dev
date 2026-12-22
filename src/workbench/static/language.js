@@ -67,6 +67,7 @@ const copy = {
   traceStart: ['开始时间', 'Started'], traceElapsed: ['用时', 'Elapsed'],
   traceRunning: ['执行中', 'Running'], traceCompleted: ['已完成', 'Completed'],
   traceFailed: ['失败', 'Failed'], traceInterrupted: ['已中断', 'Interrupted'],
+  interrupted: ['已停止', 'Stopped'], stopRun: ['停止', 'Stop'],
   traceUnknown: ['已记录', 'Recorded'], traceModel: ['模型', 'Model'],
   viewer: ['打开 Sim-BIM', 'Open Sim-BIM'],
   updatedModel: ['打开更新后的模型', 'Open updated model'],

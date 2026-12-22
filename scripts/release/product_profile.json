@@ -3,6 +3,9 @@
   "name": "sim-bim-agent",
   "roots": [
     "src.agent.product_cli",
+    "src.agent.scaffold",
+    "src.agent.geometry.plan_drawing_differences",
+    "scripts.tool_scripts.scaffold_mcp",
     "src.agent.runtime_configuration",
     "src.agent.runtime_entry",
     "src.agent.runtime_roles.entry",
@@ -12,6 +15,15 @@
     "src.agent.version_fingerprints",
     "src.agent_runtime.openai_subscription",
     "scripts.tool_scripts.run_bim_agent"
+  ],
+  "standalone_resources": [
+    "scripts/tool_scripts/decl_runner.py",
+    "src/agent/decl/go.py",
+    "src/agent/decl/check_output.py",
+    "src/agent/decl/agent_brief.md",
+    "src/agent/decl/engine/*.py",
+    "src/agent/decl/engine/room_types.json",
+    "src/agent/decl/engine/*.ps1"
   ],
   "resources": [
     "src/workbench/static/index.html",

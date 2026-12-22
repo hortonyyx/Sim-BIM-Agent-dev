@@ -133,6 +133,12 @@ def project_sources(sources, *, local_parcel=False):
             if parent in modules:
                 todo.add(parent)
     selected = resources | {modules[m] for m in reached} | set(profile["entry_files"])
+    # Standalone scripts use their own import path in a separate interpreter.
+    for pattern in profile.get("standalone_resources", []):
+        matches = {p for p in sources if PurePosixPath(p).match(pattern)}
+        if not matches:
+            raise ValueError(f"Missing standalone product files: {pattern}")
+        selected.update(matches)
     route_tree = ast.parse(sources["src/agent/runtime_configuration.py"].decode("utf-8-sig"))
     route_values = {target.id: ast.literal_eval(node.value) for node in route_tree.body
                     if isinstance(node, ast.Assign) for target in node.targets

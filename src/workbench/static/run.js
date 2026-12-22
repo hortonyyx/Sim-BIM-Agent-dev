@@ -1,6 +1,6 @@
 import { byId as $, element as el } from './dom.js';
 import { tr } from './language.js';
-import { caseURL, caseNavigation, caseUnit } from './case-context.js';
+import { caseURL, caseNavigation, caseUnit, readOnlyCase } from './case-context.js';
 import { traceView } from './trace-view.js';
 
 const url=new URL(location.href), id=url.searchParams.get('id');
@@ -48,7 +48,15 @@ function renderHeader() {
   if (archive && run) line.textContent+=' · '+(locale==='en'?'Read-only history':'只读历史')+
     (run.messageTranslations?.[locale] || run.message ? ' · '+(run.messageTranslations?.[locale] || run.message) : '');
   line.dataset.status=run?.status || 'waiting';
+  $('stop-run').hidden=readOnlyCase || !!archive || run?.mode!=='declaration' || run.status!=='running';
   const items=[[t('traceModel'),meta.model],[t('traceStart'),dateLabel(meta.started_at)],[t('traceElapsed'),elapsed()]];
+  if (run?.progress) {
+    const p=run.progress, zh=locale==='zh-CN';
+    const phase=zh?p.phase:({'备料':'Preparing','建模':'Modelling','验包':'Checking','完成':'Complete','中断':'Interrupted','可续跑':'Ready to resume'})[p.phase];
+    items.push([zh?'进度':'Progress', [phase,p.tool].filter(Boolean).join(' · ')],
+      [zh?'请求 / 落地':'Requests / Builds',p.calls+' / '+p.builds],
+      [zh?'输入 / 输出 / 命中':'Input / Output / Cached',p.input_tokens+' / '+p.output_tokens+' / '+(p.missing_cache?'—':p.cached_tokens)]);
+  }
   const fragment=document.createDocumentFragment();
   for (const [name,value] of items) if (value) {
     const item=el('div');item.append(el('dt','',name),el('dd',name===t('traceElapsed')?'elapsed-value':'',value));fragment.append(item);
@@ -63,7 +71,7 @@ function renderHeader() {
   link.hidden=!target;if (target) link.href=target.href;
   const download=$('download-link');download.hidden=!target;
   if (target) download.href=archive ? archive+'Sim-BIM.html' : target.hash.slice(1)+'?download=1';
-  const warning=error ? t(error) : (!archive && run?.status==='failed'?run.message:'');
+  const warning=error ? t(error) : (!archive && (run?.status==='failed'||run?.resumable)?run.message:'');
   $('run-error').textContent=warning || '';$('run-error').hidden=!warning;
   $('events-placeholder').hidden=!!events.size;
   $('events-placeholder').textContent=t(run && run.status!=='running' ? 'traceEmpty':'traceWaiting');
@@ -138,6 +146,13 @@ async function loadHistory() {
   } catch { /* The open run remains available if history cannot be read. */ }
 }
 locale=locale==='zh-CN'?'zh-CN':'en';
+$('stop-run').onclick=async e=>{
+  const button=e.currentTarget;button.disabled=true;
+  try {
+    const response=await fetch(caseURL('/api/stop'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+    if (!response.ok) throw Error();
+  } catch {button.disabled=false;error='traceReconnect';renderHeader();}
+};
 document.querySelectorAll('[data-lang]').forEach(node=>{node.onclick=()=>setLocale(node.dataset.lang);});
 $('run-history').onchange=e=>{
   const selected=runs.find(entry=>entry.id===e.target.value);

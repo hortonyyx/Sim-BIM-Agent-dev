@@ -1,0 +1,251 @@
+"""go.py prompt | go.py prepare [run目录] | go.py fit 图名 u0,v0,u1,v1 [逆时针度数] | go.py building.json | go.py look S 0-15 | go.py look plan x,y,X,Y"""
+from time import perf_counter
+START=perf_counter()
+import sys,json,re
+from pathlib import Path
+import prepare
+
+def save(path,value):
+    path.write_text(json.dumps(value,ensure_ascii=False,allow_nan=False),encoding='utf-8-sig')
+
+def examples(data,project):
+    # 示例原文由说明书维护。只检查占位名和示例句，避免匹配正常用途或参数。
+    brief=Path(__file__).resolve().parents[1]/'agent_brief.md'
+    if not brief.exists(): return []
+    sample=brief.read_text(encoding='utf-8-sig')
+    words=re.findall(r'「([^」]+)」',sample)
+    words.extend(re.findall(r'"why"\s*:\s*"([^"]+)"',sample))
+    for phrase in re.findall(r'"notes"\s*:\s*\[([^\]]+)\]',sample):
+        words.extend(re.findall(r'"([^"]+)"',phrase))
+    raw=json.dumps(data,ensure_ascii=False)
+    return [w for w in words if w in raw and w not in str(project)]
+
+
+def annotate(b,m):
+    import check
+    def digest(): return check._digest({k:v for k,v in m.items() if k!='source_model_sha256'})
+    if not (b.pack.get('project') or b.pack.get('bearings') or b.aperture_details): return
+    if m['source_model_sha256']!=digest(): raise ValueError('内核输出摘要不匹配')
+    if b.pack.get('project'): m['project']=b.pack['project']
+    bearing=b.pack.get('bearings') or {}
+    if bearing.get('true_deg'):
+        m['coordinate_system']['north_axis']=dict(value_deg=bearing['true_deg']['N'],source=bearing['source'])
+    if bearing: m['coordinate_system']['bearings']=bearing
+    details=b.aperture_details
+    by_id={o['id']:o for o in m['openings']}
+    louvers=set()
+    for oid,info in details.items():
+        if oid not in by_id:
+            b.errors.append('洞口用途未绑定，请核对 '+oid)
+            continue
+        by_id[oid].update(info)
+        if info['kind']=='louver':
+            louvers.add(oid)
+            by_id[oid]['connectivity']=None
+    if louvers:
+        m['connections']=[c for c in m['connections'] if c['opening_id'] not in louvers]
+    if details:
+        b.stats['opening_details']=details
+        for c in m['connections']:
+            if c['opening_id'] in details: c.update(details[c['opening_id']])
+    m['source_model_sha256']=digest()
+    b.verified_model=True
+
+
+def run(path):
+    import review,facade,declare,drafts,kernel
+    ws=path.resolve().parent
+    (ws/'core.png').unlink(missing_ok=True)
+    audit=ws/'audit'
+    audit.mkdir(exist_ok=True)
+    history=audit/'history.jsonl'
+    b=None
+    best=drafts.load_best(ws)
+    attempt=1+len(history.read_text(encoding='utf-8-sig').splitlines()) if history.exists() else 1
+    stats=dict(seconds={},kernel_ok=False,published=False,attempt=attempt)
+    (audit/'exception.txt').unlink(missing_ok=True)
+    (audit/'reports.json').unlink(missing_ok=True)
+    must,review_list=[],[]
+    start=last=perf_counter()
+    def mark(name):
+        nonlocal last
+        now=perf_counter()
+        stats['seconds'][name]=round(now-last,3)
+        last=now
+    mark('startup')
+    try:
+        pack=prepare.read(ws/'pack/pack.json') if (ws/'pack/pack.json').exists() else dict(drawings=[],bounds=None,facts={},outlines=[],mesh_frame=None)
+        data=prepare.read(path)
+        if not isinstance(data,dict): raise ValueError('根节点请写为 JSON 对象')
+        if not pack.get('project'):
+            records=[prepare.read(Path(pack.get('input_dir',ws/'run'))/f) for f in ('building_input.json','project.json','inputs.json') if (Path(pack.get('input_dir',ws/'run'))/f).exists()]
+            pack['project']=prepare.site_info.identity(*records)
+        import ledger
+        config=ledger.prepare(ws,pack,data)
+        prepare.resolve_north(pack,config,ws)
+        import rescue
+        notes=rescue.defaults(data,pack)
+        b=declare.Building(data,pack)
+        b.review.extend(notes)
+        b.data['delivery']=config
+        copied=examples({k:v for k,v in data.items() if k!='delivery'},pack['project'])
+        if copied: b.review.append('声明疑似照抄说明书示例，请核对或删除 '+'、'.join(copied))
+        must,review_list=b.errors,b.review
+        reports={name:p['c']['anchor_report'] for name,p in b.plans.items()
+                 if p.get('c') and p['c'].get('anchor_report')}
+        if reports:
+            stats['anchor_reports']=reports
+            review_list.extend(f'{name} {msg}' for name,msg in reports.items())
+        stats.update(b.stats)
+        mark('parse')
+        if b.levels and all(l['template'] in b.plans for l in b.levels):
+            b.layout()
+            mark('partition')
+            facade.openings(b,ws/'pack')
+            rescue.soft(b)
+            # 解析期错误已经分流，保留后续核数结果。
+            must=b.errors=list(b.errors)
+            import bands
+            bands.assess(b,ws/'pack')
+            mark('openings')
+            r=review.scene(b)
+            if not pack['bounds']:
+                box=[p['out'].bounds for p in b.plans.values()]
+                pack['bounds']=[[min(t[0] for t in box),min(t[1] for t in box),0],
+                                [max(t[2] for t in box),max(t[3] for t in box),max(l['z']+l['height'] for l in b.levels)]]
+            save(audit/'scene.json',r)
+            if ws!=Path.cwd() and ws.is_relative_to(Path.cwd()):
+                save(Path.cwd()/'.last-decl.json',str(ws.relative_to(Path.cwd())))
+            save(audit/'bounds.json',pack['bounds'])
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor() as pool:
+                preview=pool.submit(review.pictures,ws,pack,r)
+                mark('overlays')
+                if not must:
+                    plan=b.declaration()
+                    mark('expand')
+                    m,rep=rescue.compile_building(b,plan,ws)
+                    stats['compiler']=rep.get('timings',{})
+                    mark('geometry')
+                    stats['kernel_ok']=rep['source_geometry_ready']
+                    if not stats['kernel_ok']:
+                        stats['kernel_issues']=kernel.issues(rep)
+                        must.extend(kernel.translate(b,plan,rep))
+                try:preview.result()
+                except Exception:review_list.append('叠图生成失败，请核对配准及图纸')
+        if stats['kernel_ok']:
+            annotate(b,m)
+            if not must:save(audit/'source_model.json',m)
+            stats.update(validation=m['validation']['status'],openings_count=len(m['openings']))
+            try:
+                review.audit(b,m,ws/'pack')
+                import hints
+                hints.facades(b,ws/'pack',r,facade.SIDES)
+            except Exception as exc:
+                review_list.append('辅助复核未完成，请核对楼层、图纸与声明数量')
+                stats['audit_error']=str(exc)
+            rescue.advisories(b)
+            stats.update(b.stats)
+            mark('check')
+            if not must:
+                import delivery
+                delivery.publish(ws,b,m)
+                stats['published']=not must
+                rescue.finish(b,stats)
+                if stats['published'] and ('retries' in stats['rescue'] or 'delivery_retries' in stats['rescue']):
+                    try:
+                        r=review.scene(b)
+                        save(audit/'scene.json',r)
+                        review.pictures(ws,pack,r)
+                    except Exception:review_list.append('构件修复后叠图更新失败，请查看成品')
+                mark('write')
+    except json.JSONDecodeError as e:
+        must.append(f'请修正 JSON 第 {e.lineno} 行第 {e.colno} 列的标点或引号')
+    except Exception as exc:
+        import traceback
+        (audit/'exception.txt').write_text(traceback.format_exc(),encoding='utf8')
+        stats['exception']=str(exc)
+        phase=next(reversed(stats['seconds']))
+        hint={'startup':'声明字段类型、楼层和备料','parse':'房间和核心筒的坐标','partition':'门窗范围和房名',
+              'openings':'图纸及配准坐标','overlays':'房名、核心筒和连续层高','expand':'几何边界和门窗位置',
+              'geometry':'楼层、数量和洞口'}.get(phase,'备料、贴图和文件写入')
+        must.append('请检查'+hint+'。'+str(exc))
+    if 'overlays' not in stats['seconds']:
+        # Never leave a stale success preview after a malformed edit.
+        from PIL import Image, ImageDraw
+        for file in ('plan.png','facades.jpg'):
+            im=Image.new('RGB',(850,80),'white')
+            ImageDraw.Draw(im).text((22,22),'Invalid declaration - no current geometry. See audit/result.json',fill='red',font_size=23)
+            im.save(ws/file)
+        save(audit/'scene.json',{})
+    if b and config['warn']:
+        review_list.append('账目已补默认或略过无效项，涉及'+'、'.join(sorted(config['warn'])))
+    must=list(dict.fromkeys(must))
+    stats['content']=drafts.content(b)
+    losses=drafts.compare(stats['content'],best)
+    # 同一问题按影响排序后只展示最需要处理的一处，完整明细仍入审计。
+    categories=(
+        '无可用共墙通路|没有可通行共墙|已去掉核心筒','切过','总高 .*材料','层高 .*材料','面积 .*材料',
+        '平面朝向|旋转180°|方向|外框残差|配准|贴合度','主屋面|核层高|层数|楼顶',
+        '车道口|入口|对外门|首层开口','少了|已去掉房间|不共边','漏玻璃|整排窗|未盖洞口|未交代窗',
+        '外形 |模多|网多|仅取最大块|外框','窗带候选|截面周期候选|横向分格候选',
+        '图上疑有墙|模型墙少图线','街面候选','灰面无贴图底稿','立面|候选窗|落在斜墙|与幕墙',
+        '已去掉|已扣 |重叠|无剩余面积|已按层高裁剪|已裁至','同轴|贯通','不临走道|补门|门位','按贴图吸附')
+    def rank(msg):
+        return next((i for i,pat in enumerate(categories) if re.search(pat,msg)),len(categories))
+    review_list=sorted(dict.fromkeys(losses+review_list),key=rank)
+    groups={}
+    for msg in review_list:
+        key=rank(msg)
+        if key==len(categories):
+            key=re.sub(r'[a-zA-Z0-9_.@+-]+','#',msg.split('：')[-1].split('，')[0])
+        groups.setdefault(key,[]).append(msg)
+    summary=[]
+    for items in groups.values():
+        first=' '.join(items[0].splitlines())
+        if any(s in first for s in ('疑似漏玻璃','图上疑有墙','模型墙少图线')):
+            first=first.split('，')[0]
+        if len(items)>1:first+=f'（共 {len(items)} 处，见 audit/result.json）'
+        summary.append(first)
+    stats['summary']=summary=summary[:8]
+    if not stats['published'] and not must:must.append('缺可用楼层。示例 "levels":[{"id":"G","h":3,"plan":"p"}],"plans":{"p":{"rooms":"office.general"}}')
+    stats.update(ok=not must,total=round(perf_counter()-start,3),errors=must,review=review_list)
+    drafts.record(path.resolve(),stats)
+    with (audit/'history.jsonl').open('a',encoding='utf-8-sig') as f:
+        f.write(json.dumps({'必须改':must,'请看一眼':review_list},ensure_ascii=False)+'\n')
+    print(('已发布 out' if stats['published'] else '未发布，保留原 out')+f" · 必须改 {len(must)} · {stats['total']:g} 秒")
+    for s in must:print('必须改 · '+' '.join(s.splitlines()))
+    for s in summary:print('请看一眼 · '+s)
+    return int(not stats['published'])
+
+def main():
+    if sys.argv[1:2]==['prompt']:
+        print(prepare.prompt(Path('pack')))
+    elif sys.argv[1:2]==['intake'] or (sys.argv[1:2]==['prepare'] and len(sys.argv)>2 and
+            (len(sys.argv)>3 or sys.argv[2].startswith('-') or Path(sys.argv[2]).is_file() or
+             not any((Path(sys.argv[2])/n).exists() for n in ('inputs.json','images','assets','building_input.json')))):
+        import intake
+        print(prepare.guide(intake.prepare_inputs(sys.argv[2:])))
+    elif sys.argv[1:2]==['prepare']:
+        if len(sys.argv)>3: sys.exit(__doc__)
+        pack=prepare.build(Path(sys.argv[2]) if len(sys.argv)==3 else Path('run'))
+        print(prepare.guide(pack))
+        print(f"备料完成，先看 pack/pack.md 中的图片。{perf_counter()-START:.2f} 秒")
+    elif sys.argv[1:2]==['fit']:
+        if len(sys.argv) not in (4,5): sys.exit(__doc__)
+        try:
+            d=prepare.fit(*sys.argv[2:])
+        except FileNotFoundError: sys.exit('请在有 run 和 pack 的目录运行 fit')
+        except (ValueError,OverflowError) as e: sys.exit('补框失败，核对原图名、像素框和转角。'+str(e))
+        print(prepare.describe(d))
+        print(f"看 pack/{d['id']}-1.jpg，耗时 {perf_counter()-START:.2f} 秒")
+    elif len(sys.argv)==4 and sys.argv[1]=='look':
+        import review
+        current=Path.cwd()
+        if not (current/'pack/pack.json').exists() and not (current/'audit/scene.json').exists() and (current/'.last-decl.json').exists():
+            candidate=(current/prepare.read(current/'.last-decl.json')).resolve()
+            if candidate.is_relative_to(current): current=candidate
+        try: review.look(current,*sys.argv[2:])
+        except (ValueError,KeyError,FileNotFoundError) as exc: sys.exit('请检查备料、图号和范围。'+str(exc))
+    elif len(sys.argv)==2: sys.exit(run(Path(sys.argv[1])))
+    else: sys.exit(__doc__)
