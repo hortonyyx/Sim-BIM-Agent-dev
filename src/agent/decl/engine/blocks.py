@@ -1308,6 +1308,7 @@ def draft(plan,drawings):
         if core:plan['specs'][name]=dict(role=role,box=q)
     labels.update({k:v[0] for k,v in built.items()})
     plan['draft_names']={name for name,*_ in added}
+    plan['guess_names']=plan['draft_names']-fixed
     plan['virtual']=[]
     for e in d.get('virtual',[]):
         a,b=e['between']

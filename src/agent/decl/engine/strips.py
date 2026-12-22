@@ -1,7 +1,7 @@
 """在分区之后收掉余区窄边。只处理未指定边界的余区，不移动核心筒。"""
 import shapely as sh
 import overlay
-from declare import pieces,role_name,core_use
+from declare import pieces,role_name,core_use,canonical
 
 def _split(g,neighbors):
     # 贴外墙的长缝可能横跨一排房。把房间之间的隔墙延长至缝的对边。
@@ -149,3 +149,34 @@ def settle(cells,large):
                 break
         else:rest.append(g)
     return rest
+
+def infer(plan,cells,out,roof):
+    """图上没写字、也没人认的块，按位置补一个最可能的用途，低置信。认不准的大块仍留未知。"""
+    from access import HALL
+    unit=plan['raw'].get('draft')
+    unit=canonical(unit) if isinstance(unit,str) else None
+    guesses=plan.get('guess_names',set())
+    todo=[n for n,v in cells.items() if role_name(v['role'])=='unknown' and not v['core'] and not v.get('over')
+          and (v['base'] in guesses or v['base']=='unassigned')]
+    done={}
+    for n in sorted(todo,key=lambda n:-cells[n]['p'].area):
+        p=cells[n]['p']
+        if roof:
+            if p.area<400:done[n]='plant.general'
+            continue
+        touch={}
+        for m,v in cells.items():
+            if m==n or not p.dwithin(v['p'],.02):continue
+            w=v['p'].buffer(.03,join_style=2).intersection(p.boundary).length
+            if w>.5:touch[m]=w
+        use={m:role_name(cells[m]['role']) for m in touch}
+        rooms=sum(canonical(cells[m]['role'])==unit for m in touch) if unit else 0
+        hall=sum(w for m,w in touch.items() if use[m] in HALL)
+        wall=out.boundary.buffer(.03).intersection(p.boundary).length
+        core=any(cells[m]['core'] or use[m]=='restroom' for m in touch)
+        width=2*p.area/p.length
+        if unit and wall>=2.5 and p.area>=12 and width>1.6:done[n]=unit
+        elif width<1.75 and (hall>.9 or rooms>1):done[n]='circulation.general'
+        elif p.area<=60 and (core or hall>.9):done[n]='plant.general'
+        elif rooms>2 and hall>.9:done[n]='circulation.general'
+    for n,role in done.items():cells[n].update(role=role,guess=True)

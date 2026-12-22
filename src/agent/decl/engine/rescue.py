@@ -144,8 +144,26 @@ def soft(b):
     # 核心完全在外框之外时不会进入 partition，也须记到损失里。
     for name,(_,_,origin) in b.cores.items():
         if any(name in l['layout']['cells'] and l['layout']['cells'][name]['core'] for l in b.levels):continue
-        if not any(l['template'] in b.core_plans[name] for l in b.levels):continue
-        drop(b,'核心筒',f'plans.{origin}.core.{b.aliases[origin,name]}','指定楼层内无有效截面')
+        local=b.aliases[origin,name]
+        if not any(l['template'] in b.core_plans[name] for l in b.levels):
+            # 只供别的模板引用的公用核心筒。被引用却一层也没落下，不能悄悄丢。
+            raws=[b.plans[l['template']]['raw'] for l in b.levels if l['template'] in b.plans]
+            refs={v for p in raws for v in (p.get('core'),p.get('$ref'),*((p['core'].get('$ref'),) if isinstance(p.get('core'),dict) else ())) if isinstance(v,str)}
+            if origin in refs:drop(b,'核心筒',f'plans.{origin}.core.{local}','没有一层落下')
+            continue
+        role,p,_=b.cores[name]
+        over=defaultdict(float)
+        for l in b.levels:
+            if l['template'] not in b.core_plans[name]:continue
+            for n,c in l['layout']['cells'].items():
+                w=overlay.intersection(c['p'],p).area
+                if w>.05*p.area:over[c['base'],c['core']]+=w
+        cover=max(over,key=over.get,default=None)
+        auto=local in b.plans[origin].get('draft_names',set())|set(b.plans[origin].get('block_names',{}).values())
+        if cover and (cover[1] or auto):
+            b.review.append(f'plans.{origin}.core.{local} 的位置已是 {cover[0]}，按后者')
+            continue
+        drop(b,'核心筒',f'plans.{origin}.core.{local}','指定楼层内无有效截面'+(f'，位置上是 {cover[0]}' if cover else ''))
     for l in b.levels:
         layout=l['layout']
         for name in sorted(layout['removed']):
@@ -182,8 +200,9 @@ def core_scope(b,k,n,spec):
         return selected_levels(value,b.levels,b.review,
                                f'plans.{k}.core.{n}.levels',spec.get('part'))
     except (ValueError,TypeError):
-        b.review.append(f'plans.{k}.core.{n} 层号范围无效，暂限于本模板')
-        return {l['id'] for l in b.levels if l['template']==k}
+        own={l['id'] for l in b.levels if l['template']==k}
+        b.review.append(f'plans.{k}.core.{n} 层号范围无效，'+('暂限于本模板' if own else '暂按全楼贯通'))
+        return own or {l['id'] for l in b.levels}
 
 def defaults(data,pack):
     import declare
@@ -332,6 +351,27 @@ def observations(b,B,items,c,reports,labels):
             if x.get('refs'):conflict['refs']=x['refs']
             c['conflicts'].append(conflict)
 
+def blank(b):
+    """整层还有一大片没写用途的，点名补一句。小块已按位置推断。"""
+    import check
+    from declare import role_name
+    rows={}
+    for l in b.levels:
+        plan=l['layout']['plan']
+        own=plan.get('guess_names',set())|{'unassigned'}
+        if plan.get('implicit_rest'):own=own|{'open','余区'}
+        cells=l['layout']['cells'].values()
+        total=sum(v['p'].area for v in cells)
+        left=[v['p'] for v in cells if v['base'] in own and not v.get('over') and role_name(v['role'])=='unknown']
+        size=sum(p.area for p in left)
+        if size<60 or size<.15*total:continue
+        rows.setdefault(l['template'].split('@')[0],[]).append((l['id'],size,size/total,max(left,key=lambda p:p.area)))
+    for k,items in rows.items():
+        _,size,share,p=max(items,key=lambda t:t[1])
+        x,y,X,Y=p.bounds
+        b.errors.append(f"plans.{k}：{check.ranges(i for i,*_ in items)} 有 {size:.0f}㎡（{share:.0%}）没写用途，最大一块在楼轴 X {x:.0f}–{X:.0f}、Y {y:.0f}–{Y:.0f}。"
+                        '改法：在 rooms 里写明这块是什么，其余写 "余":["用途代码","rest"]，本来不该有的就缩 outline')
+
 def finish(b,stats):
     report=b.stats.setdefault('rescue',{})
     groups=defaultdict(list)
@@ -340,6 +380,7 @@ def finish(b,stats):
         for o in l['opens']:
             origin=b.origins.get(oid(l,o))
             if origin and origin[3] in ('window','curtain'):glass[origin[1][0]]+=area(o)
+    blank(b)
     losses=Counter()
     for r in report.get('removed',[]):
         groups[r['kind'],r['reason']].append(r['where'])
@@ -553,7 +594,9 @@ def retry_space(b,ref,reason,other=None):
         _,_,neighbor,q=max(candidates)
         victim=cells.pop(n)
         cells[neighbor]['p']=grid(q)
-        drop(b,'核心筒' if victim['core'] else '房间',ref,reason+'，并入 '+neighbor)
+        # 同一口井在本层还在，去掉的只是裁切零头。
+        rest=victim['core'] and any(r['base']==victim['base'] for r in cells.values())
+        drop(b,'井梯零头' if rest else '核心筒' if victim['core'] else '房间',ref,reason+'，并入 '+neighbor)
     blocks=[]
     for bid,block in b.blocks(l):
         spaces=[dict(s,**declare.shape(cells[s['id']]['p'])) for s in block['spaces'] if s['id'] in cells]
@@ -615,6 +658,54 @@ def short_edges(cells):
             if not p.is_valid:p=sh.make_valid(p)
             pieces=list(parts(p))
             r['p']=max(pieces,key=lambda q:q.area).simplify(0) if pieces else sh.Polygon()
+
+def nest(b):
+    """同一标高里又单写了一块，而它本来就在大块外框之内。独一层的并成大块里的房间，另有上下层的从大块里让出位置。"""
+    def own(level):
+        # 模板若还有别的层在用，改动只落在这一层。
+        k=level['template']
+        if sum(v['template']==k for v in b.levels)==1:return b.plans[k]
+        name=k+'@'+level['id']
+        while name in b.plans:name+='_'
+        q=b.plans[k]
+        b.plans[name]=dict(q,rooms=dict(q['rooms']),core=dict(q['core']),specs=dict(q['specs']))
+        level['template']=name
+        return b.plans[name]
+    for l in list(b.levels):
+        p=b.plans.get(l['template'])
+        if not p:continue
+        for host in b.levels:
+            q=b.plans.get(host['template'])
+            if host is l or not q or q is p or host['part']==l['part']:continue
+            if min(host['z']+host['height'],l['z']+l['height'])-max(host['z'],l['z'])<=.05:continue
+            size=p['out'].area
+            larger=q['out'].area>size*1.02
+            if not larger and (b.levels.index(host)>b.levels.index(l) or q['out'].area<size*.98):continue
+            if overlay.intersection(p['out'],q['out']).area<.8*size:continue
+            top=l['z']+l['height']-host['z']-host['height']
+            alone=sum(v['part']==l['part'] for v in b.levels)==1
+            if alone and abs(l['z']-host['z'])<=.3 and top<=.5:
+                q=own(host)
+                known=[r for _,r in [*q['rooms'].values(),*q['core'].values()] if r is not None]
+                named=[r for _,r in [*p['rooms'].values(),*p['core'].values()] if r is not None]
+                for field in ('core','rooms'):
+                    for name,(role,r) in p[field].items():
+                        if r is None:
+                            if p.get('implicit_rest'):continue
+                            r=overlay.difference(p['out'],overlay.union_all(named)) if named else p['out']
+                            r=max(parts(r),key=lambda t:t.area,default=None)
+                        if r is None or any(overlay.intersection(r,t).area>.5*r.area for t in known):continue
+                        while name in q['rooms'] or name in q['core']:name+='_'
+                        q[field][name]=(role,r)
+                        if name in p['specs']:q['specs'][name]=p['specs'][name]
+                b.levels.remove(l)
+                b.review.append(f"{l['label'] or l['id']} 的 {l['part']} 本就在 {host['id']} 外框内，已并为其中房间")
+                break
+            if not larger:continue
+            fresh=grid(overlay.difference(q['out'],p['out'],grid_size=GRID))
+            if fresh.is_empty or fresh.geom_type not in ('Polygon','MultiPolygon'):continue
+            own(host)['out']=fresh
+            b.review.append(f"{host['id']} 已给 {l['id']} 让出 {q['out'].area-fresh.area:.1f}㎡")
 
 def separate(b):
     """当两分部同标高有交集，优先保留先声明的完整层，后一层收边。"""

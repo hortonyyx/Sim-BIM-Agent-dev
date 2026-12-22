@@ -296,12 +296,17 @@ def row_edges(layout,side,intervals):
     if any(map(hits,primary)): return primary
     other=list(filter(hits,layout['projected'][side]))
     if not other: return primary
-    a,c=other[0][-2:]
-    dx,dy=c[0]-a[0],c[1]-a[1]
-    if any(abs((x-a[0])*dy-(y-a[1])*dx)>1e-6*math.hypot(dx,dy)
-           for edge in other[1:] for x,y in edge[-2:]):
-        raise InputError('对应多段斜墙，请按折点分段写 wall')
-    return other
+    # 折了几段就各段各放。投影相叠时只取最靠外的一段。
+    j=int(side in 'EW')
+    outward=1 if side in 'NE' else -1
+    legs=[]
+    for x,y,sid,a,c in sorted(other,key=lambda e:-outward*(e[3][1-j]+e[4][1-j])):
+        spans=[(x,y)]
+        for u,v,*_ in legs:
+            spans=[(p,q) for i,h in spans for p,q in ((i,min(u,h)),(max(i,v),h)) if q-p>1e-6]
+        def at(t):return tuple(m+(n-m)*(t-x)/(y-x) for m,n in zip(a,c))
+        legs.extend([(i,h,sid,at(i),at(h)) for i,h in spans])
+    return legs
 
 def snap_wall(layout,wall):
     out=layout['plan']['out']
@@ -314,6 +319,29 @@ def snap_wall(layout,wall):
         if offset<=.5+1e-8 and math.dist(*pts)>1e-6: choices.append((offset,pts))
     if not choices: raise InputError('wall 两端距同一外墙超过半米，请按平面图重取两端')
     return min(choices)[1]
+
+def along(layout,wall,reach):
+    """图上量出的墙线和本层外墙差几厘米，仍是同一面墙，沿墙位置照旧。"""
+    a,c=wall
+    size=math.dist(a,c)
+    if size<1e-6:return []
+    dx,dy=[(v-u)/size for u,v in zip(a,c)]
+    line=sh.LineString(wall)
+    rim=layout['plan']['out'].boundary
+    result=[]
+    for name,cell in layout['cells'].items():
+        for p,q in check.segments(cell['p']):
+            n=math.dist(p,q)
+            if n<1e-6 or abs((q[0]-p[0])*dy-(q[1]-p[1])*dx)/n>.05:continue
+            if max(abs((v[0]-a[0])*dy-(v[1]-a[1])*dx) for v in (p,q))>reach:continue
+            edge=sh.LineString([p,q])
+            if rim.distance(edge.centroid)>.002:continue
+            x,y=sorted((v[0]-a[0])*dx+(v[1]-a[1])*dy for v in (p,q))
+            x,y=max(0,x),min(size,y)
+            if y-x<=1e-6:continue
+            def on_wall(t):return edge.interpolate(edge.project(line.interpolate(t))).coords[0]
+            result.append((x,y,name,on_wall(x),on_wall(y)))
+    return result
 
 def directed(layout,wall):
     line=sh.LineString(wall)
@@ -471,9 +499,15 @@ def openings(b,root):
                 path='facades.'+r['key']
                 try:
                     if wall:
-                        if not r.get('exact'):wall=snap_wall(layout,wall)
+                        try:
+                            if not r.get('exact'):wall=snap_wall(layout,wall)
+                            edges=directed(layout,wall)
+                        except InputError:
+                            wall=r['wall']
+                            edges=along(layout,wall,.35 if r.get('exact') else .6)
+                            if not edges:raise
                         if wall!=r['wall']: note(path+'.wall',f'已吸到最近外墙 {wall}')
-                    edges=directed(layout,wall) if wall else row_edges(layout,side,intervals)
+                    else:edges=row_edges(layout,side,intervals)
                     if r.get('auto') and (surfaces or r.get('surface')):
                         edges=[e for e in edges if surfaces.get(e)==r.get('surface')]
                         if not edges:continue

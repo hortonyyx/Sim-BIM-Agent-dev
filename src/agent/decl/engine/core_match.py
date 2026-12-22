@@ -150,6 +150,99 @@ def audit(b):
             elif not shifted:refs[key]=(k,items)
         missing(b,floors)
 
+def offset(own,old):
+    """本层井梯整组挪多少能与参照层对上。返回位移、对上的口数和把握；本来就对得上返回零位移。"""
+    from shapely import affinity
+    def total(dx,dy):
+        w=np.zeros((len(own),len(old)))
+        for i,(use,q) in enumerate(own):
+            m=affinity.translate(q,dx,dy)
+            for j,(role,v) in enumerate(old):
+                if use==role and m.intersects(v):w[i,j]=overlay.intersection(m,v).area/max(m.area,v.area)
+        i,j=linear_sum_assignment(-w)
+        keep=w[i,j]>.4
+        return float(w[i,j][keep].sum()),list(zip(i[keep],j[keep]))
+    def enough(pairs):
+        # 成排电梯错开一整部也能对上几口，所以要六成以上的电梯，或半数以上的井梯作证。
+        lifts=sum(own[i][0]=='lift' for i,_ in pairs)
+        few=min(sum(use=='lift' for use,_ in rows) for rows in (own,old))
+        return lifts>=2 and lifts>=.6*few or len(pairs)>=3 and len(pairs)>=.5*min(len(own),len(old))
+    base,pairs=total(0,0)
+    if enough(pairs) and base>=.66*len(pairs):return 0.,0.,len(pairs),base
+    best=None
+    for use,q in own:
+        for role,v in old:
+            a,c=q.centroid,v.centroid
+            dx,dy=c.x-a.x,c.y-a.y
+            if use!=role or np.hypot(dx,dy)>2.6 or min(q.area,v.area)<.45*max(q.area,v.area):continue
+            score,pairs=total(dx,dy)
+            if not enough(pairs):continue
+            # 逐对残差取中位数，一口井画大画小不左右整组。
+            d=np.array([(old[j][1].centroid.x-own[i][1].centroid.x,old[j][1].centroid.y-own[i][1].centroid.y) for i,j in pairs])
+            mx,my=np.median(d,axis=0)
+            better,again=total(mx,my)
+            if better>score:score,pairs,dx,dy=better,again,mx,my
+            score-=.15*np.hypot(dx,dy)
+            if best is None or score>best[3]:best=float(dx),float(dy),len(pairs),score
+    if best is None or best[3]<base+.2 or np.hypot(*best[:2])<.12:return None
+    return best
+
+def warp(out,box,dx,dy):
+    """井筒一带整体平移，外墙不动，中间按比例过渡。横竖墙仍是横竖墙。"""
+    X,Y,U,V=out.bounds
+    x,y,u,v=box
+    def line(lo,a,c,hi,d):
+        old,new=[a,c],[a+d,c+d]
+        # 井筒贴着外墙的一侧没有余地过渡，随井一起走。
+        if a-lo>2*abs(d)+.6:old,new=[lo-1e4,lo,*old],[lo-1e4,lo,*new]
+        else:old,new=[a-1e4,*old],[a+d-1e4,*new]
+        if hi-c>2*abs(d)+.6:old,new=[*old,hi,hi+1e4],[*new,hi,hi+1e4]
+        else:old,new=[*old,c+1e4],[*new,c+d+1e4]
+        return lambda t:np.interp(t,old,new)
+    return line(X,x,u,U,dx),line(Y,y,v,V,dy)
+
+def align(b):
+    """同一口井在各层图上常差几十厘米。以层数最多的平面为准，其他平面内部跟着井位走，井才上下贯通。"""
+    import shapely as sh,rescue
+    from collections import Counter
+    count=Counter(l['template'] for l in b.levels)
+    order=sorted((k for k in count if k in b.plans and b.plans[k].get('c')),key=lambda k:-count[k])
+    def group(p):
+        return [(core_use(r),q) for r,q in p['core'].values() if q is not None and core_use(r) in ('lift','stairwell')]
+    refs=[]
+    for k in order:
+        p=b.plans[k]
+        own=group(p)
+        if len(own)<2:continue
+        found=max(((*move,name) for name,old in refs for move in [offset(own,old)] if move),key=lambda t:t[3],default=None)
+        if found and found[:2]!=(0,0):
+            dx,dy,n,_,name=found
+            box=overlay.union_all([q for _,q in own]).bounds
+            fx,fy=warp(p['out'],box,dx,dy)
+            def shift(a):return np.column_stack([fx(a[:,0]),fy(a[:,1])]).round(6)
+            for field in ('core','rooms'):
+                for n2,(role,q) in list(p[field].items()):
+                    if q is None:continue
+                    moved=sh.transform(q,shift)
+                    if not moved.is_valid:moved=sh.make_valid(moved)
+                    moved=max(sh.get_parts(moved),key=lambda t:t.area)
+                    if moved.geom_type=='Polygon' and moved.area>.3*q.area:p[field][n2]=(role,rescue.grid(moved))
+            c=dict(p['c'])
+            affine=np.array(c['affine'],float)
+            affine[:,2]+=dx,dy
+            c['affine']=affine.tolist()
+            if c.get('to_world') is not None:
+                t=np.array(c['to_world'],float)
+                t[:2,2]+=dx,dy
+                c['to_world']=t.tolist()
+            for key in ('walls','strokes'):
+                if key in c:
+                    c[key]=[[d,float((fx,fy)[d](v)),*sorted(map(float,(fy,fx)[d](np.array([lo,hi]))))] for d,v,lo,hi in c[key]]
+            p['c']=c
+            b.stats.setdefault('aligned',{})[k]=[round(dx,3),round(dy,3),n]
+            b.review.append(f'{k} 内部已按 {name} 的井位平移 ({dx:+.2f}, {dy:+.2f})m，{n} 口井对齐，外墙未动')
+        refs.append((k,group(p)))
+
 def missing(b,floors):
     # 逐井向下追踪，不能因下层另有一组梯井就把中断当成正常起点。
     def shafts(l):

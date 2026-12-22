@@ -1,7 +1,7 @@
 """Short D declarations -> SDK source_polygon_v1 templates."""
 import overlay
 import difflib, re, math
-from collections import defaultdict
+from collections import Counter,defaultdict
 import shapely as sh
 from shapely.geometry.polygon import orient
 import check,syntax,rescue
@@ -56,11 +56,25 @@ def pieces(p):
 def same_core(a,b):
     return role_name(a[0])==role_name(b[0]) and a[1].equals(b[1])
 
+def between(value,levels,part):
+    """B1-RF、M-F3 这类两端前缀不同的范围，按楼层实际上下顺序取。"""
+    names=[l['id'] for l in sorted(levels,key=lambda l:l['z']) if part is None or l['part']==part]
+    found=set()
+    for s in value if isinstance(value,list) else re.split('[,，、]',str(value)):
+        ends=[fid(x) for x in re.split('[-~至–—]',str(s))]
+        if len(ends)==2 and set(ends)<=set(names):
+            a,b=sorted(map(names.index,ends))
+            found.update(names[a:b+1])
+        else:found.update(ids(s))
+    return found
+
 def selected_levels(value,levels,review=None,path='levels',part=None):
     valid={l['id'] for l in levels if part is None or l['part']==part}
     try:
         selected=valid if value=='*' else set(ids(value))
-    except Exception: raise InputError('levels 请写层号或范围，如 G-F2')
+    except Exception:
+        try:selected=between(value,levels,part)
+        except Exception:raise InputError('levels 请写层号或范围，如 G-F2')
     if review is not None:
         if not valid and part is not None:
             review.append(f'{path}：未找到分部 {part}，已跳过')
@@ -269,8 +283,12 @@ class Building:
                 if h<=0: raise InputError('请填正层高 h')
                 part=row.get('part','主体')
                 if not isinstance(part,str) or not part.strip(): raise InputError('part 请填分部名')
+                names=list(ids(row['id']))
+                if 'z' not in row and part not in tops:
+                    # 新分部没写标高，就和已有的同号层平齐。
+                    z=next((l['z'] for l in self.levels if l['id']==names[0]),z)
                 z=num(row.get('z',tops.get(part,z)))
-                for k in ids(row['id']):
+                for k in names:
                     label=row.get('label')
                     if any(l['id']==k and l['part']!=part for l in self.levels):
                         # 裙楼、附楼各自从 G、F1 编号很自然，内部加分部名区分，图上仍显示原层号。
@@ -400,11 +418,14 @@ class Building:
         rescue.atria(self)
         for l in self.levels:
             if l['template'] not in data.get('plans',{}): self.errors.append(f"levels[{l['index']}].plan 找不到模板，请补 plans.{l['template']}")
+        rescue.nest(self)
         available={d['id'] for d in self.pack['drawings']}
         if available and self.plans and not any(p['c'] for p in self.plans.values()):
             self.review.append('未引用备料平面，请核对 image 和朝向 '+', '.join(sorted(available)))
             if any(c.get('ambiguous') for d in self.pack['drawings'] for c in d['candidates']) and not data.get('frame',{}).get('why'):
                 self.review.append('frame.why 图纸存在正反180°近似候选，请补 frame.why 说明方向或未使用原因')
+        import core_match
+        core_match.align(self)
         for k,p in self.plans.items():
             ref=p['raw'].get('core')
             if isinstance(ref,str) and ref not in self.plans: self.errors.append('plans.'+k+'.core 找不到 '+ref+'，请核引用模板名')
@@ -471,7 +492,10 @@ class Building:
     def register_cores(self):
         groups={}
         self.car_names=defaultdict(set)
-        for k,p in self.plans.items():
+        # 层数多、有图的平面先立井位，其他平面往它上面归。
+        floors=Counter(l['template'] for l in self.levels)
+        for k,p in sorted(self.plans.items(),key=lambda r:(not r[1]['c'],-floors[r[0]])):
+            taken=defaultdict(float)
             for n,(role,q) in p['core'].items():
                 use=core_use(role)
                 spec=p['specs'].get(n,{})
@@ -479,14 +503,28 @@ class Building:
                 if spec.get('levels','*')!='*' or 'part' in spec:
                     scope=rescue.core_scope(self,k,n,spec)
                 matches=[]
+                if use in ('lift','stairwell'):
+                    # 本层画成一大口，别层分成几口的，几口都到本层。
+                    inside=[name for name,(r,v,_) in self.cores.items() if core_use(r)==use and k not in self.core_plans[name]
+                            and v.area<.75*q.area and overlay.intersection(q,v).area>=.7*v.area]
+                    if len(inside)>1 and overlay.intersection(q,overlay.union_all([self.cores[name][1] for name in inside])).area>=.55*q.area:
+                        for name in inside:
+                            groups[name].append((k,n,scope))
+                            self.core_plans[name].add(k)
+                            self.aliases[k,name]=n
+                        self.review.append(f"plans.{k}.core.{n} 在别层分为 {'、'.join(inside)}，按几口井贯通")
+                        continue
                 for name,(r,v,origin) in self.cores.items():
                     if core_use(r)!=use or (use not in ('shaft','lift','stairwell','atrium') and n!=name): continue
                     raw=self.plans[origin]['original_core'][self.aliases[origin,name]][1]
                     overlap=max(overlay.intersection(q,v).area/max(q.area,v.area),
                                 float(p['original_core'][n][1].equals(raw)))
-                    if overlap>=.65: matches.append((overlap,name))
+                    # 井梯对齐后仍差一点是画法粗细，同位置不会并排有两口。
+                    # 两口电梯不会只重叠一半。同位置画法有粗细，仍是一口。
+                    if overlap>=(.3 if use in ('lift','stairwell') and taken[name]<overlap else .65): matches.append((overlap,name))
                 if matches:
-                    name=max(matches)[1]
+                    overlap,name=max(matches)
+                    taken[name]=max(taken[name],overlap)
                     old=self.cores[name]
                     if name!=n or not self.plans[old[2]]['original_core'][self.aliases[old[2],name]][1].equals(p['original_core'][n][1]):
                         self.review.append(f'plans.{k}.core.{n}：与 {old[2]}.{name} 同轴，已合并，优先采用有图边界')
@@ -808,6 +846,9 @@ class Building:
             # rescue.soft 汇总同一模板各层的空余区。
         out=rescue.partition(self,k,cells,out)
         strips.tidy(self,k,cells)
+        import shells
+        try:strips.infer(plan,cells,out,all(shells.is_roof(l) for l in self.levels if l['template']==k))
+        except sh.errors.GEOSException:pass
         return self.layout_cells(k,dict(plan,out=out),cells,removed)
 
     def layout_cells(self,k,plan,cells,removed):
@@ -827,7 +868,8 @@ class Building:
                 scope=self.limits.get(r['base'])
                 reason+='，限定于 '+check.ranges(l['id'] for l in self.levels if l['id'] in scope) if scope else '，同轴延伸至可容纳层'
             if r['rest']: reason+='，外框扣除已划空间'
-            ev=evidence(ref,reason,'中' if raw.get('image') else '低')
+            if r.get('guess'):reason='图上无字，按位置推断'
+            ev=evidence(ref,reason,'中' if raw.get('image') and not r.get('guess') else '低')
             role=role_name(r['role'])
             if r.get('over'):
                 role='unknown'

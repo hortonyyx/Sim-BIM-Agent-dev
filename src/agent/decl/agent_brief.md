@@ -48,10 +48,10 @@
 **levels** 从低到高。`id` 写层号或范围，首层 `G`，屋面 `RF`，地下 `B1`。`h` 层高。首层的 `z` 写街面标高（网格最低点常常埋在地下），其余自动往上接。裙楼和塔楼并排时，各层写 `part` 分部名和自己的 `z`。`parking` 填本层车位数，合计用 `counts.parking`。图有、网格缺的附楼和地下室也建，写 `outline`、`part`、`levels`。
 
 **plans** 先核图框，逐排数单元，核字和井梯。每种平面写一次，只改差别。
-- 一行用整图 `"std":{"image":"page1+1","up":"E","draft":"industrial.general"}`。单元用 draft，别的按建议，井梯进 core。相邻的走廊、楼梯段、厕所隔间自动并成一间，走廊和大堂之间图上没墙就敞开。? 的大块要认，小块不写会归给旁边的走廊或厕所。蓝块是单元，红虚线自动算虚边。`1单230/13` 是块 1，单元 230㎡，房号 13。按块号改。
+- 一行用整图 `"std":{"image":"page1+1","up":"E","draft":"industrial.general"}`。单元用 draft，别的按建议，井梯进 core。相邻的走廊、楼梯段、厕所隔间自动并成一间，走廊和大堂之间图上没墙就敞开。? 的块只认 15㎡ 以上的，小的不写，代码按位置补。各层图纸的井位差一两米会自动对齐，不用手挪。蓝块是单元，红虚线自动算虚边。`1单230/13` 是块 1，单元 230㎡，房号 13。按块号改。
 - 换用途 `"use":{"5":"service.toilet","a":"shaft.lift"}`，删错块 `"drop":[3,"8-15","b-f"]`，合共边块 `"join":[[6,7]]` 取首号用途。切开 `"split":{"16":{"axis":"x","at":[12.4]}}`。自动房名 B5，切后 B16_1、B16_2。
 - `up` 是图上边朝向，模板优先，方向反了只改它。图框左下为零，右 x 上 y，转向不改坐标。没图随引用的核心筒，否则用楼轴。
-- 漏房用 `"rooms":{"厕":["service.toilet",2,3,6,7],"余":["circulation.general","rest"]}`。手画优先，可写角点数组。一排写 role、box、axis、split（坐标数组或等分数）。整层可写 `"rooms":"office.general"`。只选几块仍可写 `"办公":{"role":"office.general","blocks":"1-4"}`，合并加 merge:true。
+- 漏房用 `"rooms":{"厕":["service.toilet",2,3,6,7],"余":["circulation.general","rest"]}`。余下的一大片要写明是什么：标准层多是走廊，首层看是店铺、停车还是机房。手画优先，可写角点数组。一排写 role、box、axis、split（坐标数组或等分数）。整层可写 `"rooms":"office.general"`。只选几块仍可写 `"办公":{"role":"office.general","blocks":"1-4"}`，合并加 merge:true。
 - `core` 同样写房，井梯可加 levels、cars。别层用 `"core":"std"`，沿用它的井梯。通高厅写 `{"role":"circulation.atrium","box":[0,0,6,8],"levels":"G-F2"}`。模板用 `"$ref":"std"` 继承，null 删项。
 - `outline` 默认取网格，可写 mesh@高度、楼轴矩形或角点。setbacks 扣入口。doors 写 [房,房,[共墙点],宽]，省略自动补。dashed 写房名对或线段。
 
@@ -64,7 +64,7 @@
 **facts** 把材料里写明的数都抄下来：层数、层高、总高、面积、单元数、电梯数、车位数。`from` 写文件名、PDF文件名#页码或原话 Q 号。`check` 里能核的有 `floors`、`basements`、`height`、`floor_height`、`area`、`rooms`、`lifts`、`parking`，范围用 `levels`、`part`、`role`。rooms 指定 levels 时逐层核。用户提的要求加 `"want":true`，必须做到。
 **guesses** 一句一条，写关键的推断和理由。**conflicts** 每条用 say 说明冲突和取舍，facts 填从 0 开始的序号数组。用户要求不能豁免。
 
-**用途代码** office.general 办公｜office.duty 值班管理处｜meeting.general 会议·.hall 多功能厅｜education.general 教室｜retail.general 店铺·.mall 商场内街·.supermarket 超市｜dining.general 餐厅｜kitchen.general 厨房｜hotel.general 客房｜residential.general 住宅｜healthcare.general 诊室·.ward 病房｜culture.exhibition 展厅·.library 阅览·.audience 观众席｜sports.general 健身球场·.pool 泳池｜industrial.general 车间｜laboratory.general 实验｜storage.general 仓库｜parking.general 停车｜parking.loading 装卸｜circulation.general 走廊·.lobby 大堂｜circulation.lift_lobby 电梯厅｜circulation.vestibule 前室｜circulation.refuge 避难层·.atrium 中庭｜stair.general 楼梯｜shaft.lift 电梯井·.general 管井｜plant.general 机房｜plant.electrical 电房｜service.toilet 厕所｜service.general 休息室、茶水间｜service.utility 清洁、垃圾及不明后勤｜unknown.general 未知。详见`engine/room_types.json`。
+**用途代码** office.general 办公｜office.duty 值班管理处｜meeting.general 会议·.hall 多功能厅｜education.general 教室｜retail.general 店铺·.mall 商场内街·.supermarket 超市｜dining.general 餐厅｜kitchen.general 厨房｜hotel.general 客房｜residential.general 住宅｜healthcare.general 诊室·.ward 病房｜culture.exhibition 展厅·.library 阅览·.audience 观众席｜sports.general 健身球场·.pool 泳池｜industrial.general 车间｜laboratory.general 实验｜storage.general 仓库｜parking.general 停车｜parking.loading 装卸｜circulation.general 走廊·.lobby 大堂｜circulation.lift_lobby 电梯厅｜circulation.vestibule 前室｜circulation.refuge 避难层·.atrium 中庭｜stair.general 楼梯｜shaft.lift 电梯井·.general 管井｜plant.general 机房｜plant.electrical 电房｜service.toilet 厕所｜service.general 休息室、茶水间｜service.utility 清洁间、垃圾房｜unknown.general 未知。详见`engine/room_types.json`。
 
 ## 3　核平面
 
