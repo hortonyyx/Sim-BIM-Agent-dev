@@ -4,6 +4,8 @@ Sim-BIM Agent 将建筑图纸或带贴图的三维网格转换为结构化 Sim-B
 
 本仓库维护产品源码、测试和发布工具。用户安装和操作说明见 [产品说明](product/README.md)，公开使用版见 [Sim-BIM Agent](https://github.com/CRIBE-Lab/Sim-BIM-Agent)。
 
+开发机的三个项目分别管理。开发源码位于 `Sim-BIM Agent dev/repo`，跟踪 [开发分支](https://github.com/hortonyyx/Sim-BIM-Agent-dev/tree/codex/unified-orchestrator)。同级项目 `Sim BIM Agent` 从成品仓按正式标签安装，`香港九龙湾地块` 由 Seafile 双向同步。各机可选不同的上级目录，详见[双机工作流程](AI_agent/workflow/two_pc_migration.md)。
+
 ## 代码导航
 
 | 位置 | 职责 |
@@ -22,23 +24,25 @@ Sim-BIM Agent 将建筑图纸或带贴图的三维网格转换为结构化 Sim-B
 
 ## 开发与检查
 
+在 `repo` 目录打开 PowerShell。首次检出或移动目录后，按[环境说明](AI_agent/workflow/session_setup.md)建立本机虚拟环境。
+
 ```powershell
 . ./scripts/activate_windows.ps1
-python scripts/dev/check.py
-python scripts/dev/check.py --help
-python scripts/dev/agent_versions.py verify
+python -B -m scripts.dev.check
+python -B -m scripts.dev.check --help
+python -B -m scripts.dev.agent_versions verify
 ```
 
 检查按 [开发方式](AI_agent/workflow/development.md) 选择。普通测试禁止访问真实模型服务；真实模型验收按指定案例、模型与线路单独运行。历史程序和退役测试通过 Git 提交追溯，不留在当前执行路径。
 
 ## 发布
 
-个人账号下的开发库是唯一代码修改来源。构建后更新固定桌面安装，在桌面自身环境验收，再将已验收的同一份文件发布到 CRIBE-Lab 的成品仓库。`product/` 是模板，发布暂存和 Git 缓存不作为另一套安装。
+产品代码只在开发仓修改。发布工具将候选安装到 `repo` 旁的 `acceptance/Sim BIM Agent`，用候选自身的 Python 验收。正式发布前，先确认受测源码提交已纳入开发仓 `origin/main`。发布工具将验收过的同一份文件提交到 CRIBE-Lab 成品仓。正式安装另按标签更新。
 
 ```powershell
-python scripts/release/desktop_release.py stage
-python scripts/release/desktop_release.py status
-python scripts/release/desktop_release.py publish --tag <tag> --notes-file <说明文件>
+python -B -m scripts.release.desktop_release status
+python -B -m scripts.release.desktop_release stage
+python -B -m scripts.release.desktop_release status
 ```
 
-详见 [桌面验收与发布](AI_agent/workflow/product_repository.md)。输入、个人配置、授权与运行结果保存在安装目录之外；发布包只包含使用程序所需的代码和资源。
+准备好发布标签和说明后，按[候选验收与成品发布](AI_agent/workflow/product_repository.md)执行 `publish`。输入、个人配置、授权与运行结果保存在安装目录之外，发布包只包含使用程序所需的代码和资源。

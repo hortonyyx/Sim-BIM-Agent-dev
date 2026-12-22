@@ -32,7 +32,7 @@ mesh 入口由主模型组织建模，必要时委派只读观察任务。原始
 在 Windows 上，把 `SIM_BIM_REPO` 设为带有项目 `.venv` 的开发库绝对路径，`SIM_BIM_RUN` 设为已生成 `inputs.json` 的运行目录绝对路径。配置默认只开放 BIM 观察工具，显式设置 `SIM_BIM_WRITER=1` 可开放建模和交付工具。这里的权限只覆盖 BIM 服务，宿主自带的文件、shell 和分工工具另行配置。以下命令可检查配置组合，其他机器按实际 CLI 安装位置调整 `$dsh`。
 
 ```powershell
-$dsh = 'D:/Program_AI/deepseek harness/resources/runtime/cli/bin/dsh.cmd'
+$dsh = python -B -c "from src.dsh_runtime.product import installed_executable; print(installed_executable(None).parent / 'resources/runtime/cli/bin/dsh.cmd')"
 $patch = Join-Path $env:SIM_BIM_REPO 'AI_agent/workflow/configs/deepseek_harness.yml'
 & $dsh --profile headless --patch $patch --dump-config
 ```
@@ -49,4 +49,4 @@ $patch = Join-Path $env:SIM_BIM_REPO 'AI_agent/workflow/configs/deepseek_harness
 
 SDK 和独立评价属于开发集成能力，复用产品内核，但不进入普通使用包。退役程序及其旧测试由 Git 历史追溯。开发记录保留当时事实，不作为当前接口说明。
 
-实际运行安装固定在桌面。日常按开发提交、桌面验收、云端发布的顺序更新，发布直接使用桌面已验收文件。产品验收覆盖安装配置、输入、模型与工具循环、保存恢复、交付和查看；建筑结果质量可按验收任务另行评价。
+开发机在 `repo` 旁的 `acceptance/Sim BIM Agent` 独立验收候选，发布时复用同一份已验收文件。各机从成品仓按标签更新正式安装。产品验收覆盖安装配置、输入、模型与工具循环、保存恢复、交付和查看。建筑结果质量按验收任务另行评价。

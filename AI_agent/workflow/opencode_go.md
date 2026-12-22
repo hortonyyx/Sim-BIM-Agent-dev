@@ -1,6 +1,6 @@
 # OpenCode Go 接入
 
-Go 使用独立 provider `opencode-go`。凭据文件提供 `OPENCODE_GO_BASE_URL=https://opencode.ai/inference/go/v1` 和 `OPENCODE_GO_API_KEY`，可选 `OPENCODE_GO_DNS_BOOTSTRAP_IPV4`。本机凭据位于 `D:/Sim-BIM-Agent/local-connections/opencode-go/credentials.env`，不进入 Git 或发布包。
+Go 使用独立 provider `opencode-go`。凭据文件提供 `OPENCODE_GO_BASE_URL=https://opencode.ai/inference/go/v1` 和 `OPENCODE_GO_API_KEY`，可选 `OPENCODE_GO_DNS_BOOTSTRAP_IPV4`。每台机器单独指定本机私有凭据文件，避免进入 Git、发布包或地块同步目录。
 
 ## 模型与协议
 

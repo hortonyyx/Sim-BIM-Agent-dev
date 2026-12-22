@@ -18,10 +18,11 @@ provider 名称固定为 `chatgpt-subscription`。这条通道不读取 `OPENAI_
 默认凭据目录是 `%LOCALAPPDATA%/Sim-BIM-Agent/openai-subscription`。需要隔离测试账号或运行目录时，`--directory` 必须放在子命令前：
 
 ```powershell
-.venv/Scripts/python.exe -m src.agent_runtime.openai_subscription --directory D:/private/energyplus-chatgpt login
-.venv/Scripts/python.exe -m src.agent_runtime.openai_subscription --directory D:/private/energyplus-chatgpt status
-.venv/Scripts/python.exe -m src.agent_runtime.openai_subscription --directory D:/private/energyplus-chatgpt models
-.venv/Scripts/python.exe -m src.agent_runtime.openai_subscription --directory D:/private/energyplus-chatgpt logout
+$authDir = Join-Path $env:LOCALAPPDATA 'Sim-BIM-Agent/subscription-test'
+.venv/Scripts/python.exe -m src.agent_runtime.openai_subscription --directory $authDir login
+.venv/Scripts/python.exe -m src.agent_runtime.openai_subscription --directory $authDir status
+.venv/Scripts/python.exe -m src.agent_runtime.openai_subscription --directory $authDir models
+.venv/Scripts/python.exe -m src.agent_runtime.openai_subscription --directory $authDir logout
 ```
 
 `login` 先在 `127.0.0.1` 的动态端口启动 `/auth/callback`，再打开系统浏览器完成独立授权。它使用动态客户端注册、PKCE、state 和 nonce；收到 token 后校验 OpenAI JWKS 签名、issuer、audience、到期时间和 nonce。Windows 上 token 由当前用户的 DPAPI 保护，更新采用原子写入；刷新由跨进程锁串行化，并把旋转后的 refresh token 与 access token 一起替换。token 不进入仓库、命令行、运行日志或版本证据。
@@ -43,12 +44,13 @@ provider 名称固定为 `chatgpt-subscription`。这条通道不读取 `OPENAI_
 产品入口也支持显式凭据目录，`--directory` 可放在动作前或后。例如：
 
 ```powershell
-.\Start.cmd auth --directory "D:/private/sim-bim-chatgpt" login --new-account
-.\Start.cmd auth --directory "D:/private/sim-bim-chatgpt" status
-.\Start.cmd auth --directory "D:/private/sim-bim-chatgpt" models
+$authDir = Join-Path $env:LOCALAPPDATA 'Sim-BIM-Agent/subscription-test'
+.\Start.cmd auth --directory $authDir login --new-account
+.\Start.cmd auth --directory $authDir status
+.\Start.cmd auth --directory $authDir models
 ```
 
-开发仓库的对应命令是 `.venv/Scripts/python.exe -m src.agent_runtime.openai_subscription --directory "D:/private/sim-bim-chatgpt" login --new-account`；这个底层认证 CLI 的 `--directory` 仍须放在动作前。后续模型运行应将 `chatgpt_auth_dir` 设为同一目录；省略目录则继续使用默认存储。目录参数只选择本应用凭据的位置，不会迁移旧版凭据或转换其加密格式。
+开发仓库的对应命令是 `.venv/Scripts/python.exe -m src.agent_runtime.openai_subscription --directory $authDir login --new-account`。底层认证 CLI 的 `--directory` 仍须放在动作前。后续模型运行应将 `chatgpt_auth_dir` 设为同一目录的实际路径。省略目录则继续使用默认存储。目录参数只选择本应用凭据的位置，不会迁移旧版凭据或转换其加密格式。
 
 `status` 仅检查本地保存状态；`models` 会在线核验当前账号目录，必要时刷新会话，但不发推理请求。目录成功后仍需单独验证 Responses 推理和工具循环，不能据此判定完整建模运行已通过。
 
@@ -78,7 +80,9 @@ SIWC 的 ChatGPT plan usage 仍是 preview 能力。能否授权取决于账号�
 
 ## 单模型与角色分工配置
 
-单模型入口使用：
+下面两份示例使用默认凭据目录。使用独立目录时，在 JSON 顶层添加 `chatgpt_auth_dir`，填写上文 `$authDir` 展开后的绝对路径，反斜杠需转义。
+
+### 单模型
 
 ```json
 {
@@ -87,14 +91,15 @@ SIWC 的 ChatGPT plan usage 仍是 preview 能力。能否授权取决于账号�
   "model": "gpt-6.1-sol",
   "reasoning_history": "all",
   "reasoning_effort": "low",
-  "output_tokens": 32000,
-  "chatgpt_auth_dir": "D:/private/energyplus-chatgpt"
+  "output_tokens": 32000
 }
 ```
 
 `chatgpt_auth_dir` 可省略；省略时使用默认凭据目录。它对应认证 CLI 的 `--directory`，运行入口会把它传为 `--chatgpt-auth-dir`。纯 ChatGPT 订阅配置不需要 `credentials_file`。不要为这条通道填写 API key 文件。
 
-角色分工入口的固定角色是 `coordinator`、`plan_reader` 和 `elevation_reader`。每个角色都要显式配置 provider、model、reasoning effort 和本地输出预留，例如：
+### 角色分工
+
+固定角色是 `coordinator`、`plan_reader` 和 `elevation_reader`。每个角色都要显式配置 provider、model、reasoning effort 和本地输出预留。
 
 ```json
 {
@@ -104,7 +109,6 @@ SIWC 的 ChatGPT plan usage 仍是 preview 能力。能否授权取决于账号�
   "reasoning_history": "all",
   "reasoning_effort": "low",
   "output_tokens": 32000,
-  "chatgpt_auth_dir": "D:/private/energyplus-chatgpt",
   "roles": {
     "coordinator": {
       "provider": "chatgpt-subscription",
@@ -151,21 +155,17 @@ smoke 脚本默认完全离线，`--out` 必须是尚不存在的新目录，`--
 
 ```powershell
 .venv/Scripts/python.exe scripts/dev/smoke_chatgpt_runtime.py `
-  --out AI_agent/logs/experiments/chatgpt-runtime-offline-01 `
+  --out ../cache/chatgpt-runtime-offline-01 `
   --model gpt-6.1-sol
 ```
 
-离线路径使用固定 SSE fixture，不读取订阅 token，模型请求数为零。指定非默认认证目录时增加：
-
-```powershell
---chatgpt-auth-dir D:/private/energyplus-chatgpt
-```
+离线路径使用固定 SSE fixture，不读取订阅 token，模型请求数为零。使用上文的独立认证目录时，在命令末尾追加参数 `--chatgpt-auth-dir $authDir`。
 
 只有用户完成本应用的独立 SIWC 登录并明确开始真实验证后，才加 `--live`：
 
 ```powershell
 .venv/Scripts/python.exe scripts/dev/smoke_chatgpt_runtime.py `
-  --out AI_agent/logs/experiments/chatgpt-runtime-live-01 `
+  --out ../cache/chatgpt-runtime-live-01 `
   --model gpt-6.1-sol `
   --live
 ```

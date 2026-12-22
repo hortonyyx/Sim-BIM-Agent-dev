@@ -1,33 +1,26 @@
 # Offline checks
 
-`python scripts/dev/check.py` runs the classified fast checks with zero pytest
-workers. `--list` prints the static selection without collecting tests.
+Run from the repository root with the development environment active.
+Append `--list` to inspect the selection without collecting tests.
 
-- `targeted tests/test_name.py`: current checks for a specific change; explicitly
-  selected current node files are also allowed.
-- `targeted --changed src/agent_runtime/budget.py`: import/path-based selection.
-  An uncertain mapping falls back to current node checks, not archived evidence.
-- `node`: fast checks plus explicitly classified current integration acceptance.
-  Optional module checks remain targeted; this does not cover every historical or
-  legacy feature. Add relevant targeted files when their interfaces change.
-- `historical --archive-root D:/Sim-BIM-Agent/repo --cases-root D:/Sim-BIM-Agent/repo/case_tests`:
-  optional archived experiments and case compatibility. This is not a promise that
-  every superseded experiment remains compatible with today's implementation.
+| Command | Coverage |
+| --- | --- |
+| `python -B -m scripts.dev.check` | Fast checks by default. |
+| `python -B -m scripts.dev.check targeted tests/test_release_paths.py` | Explicit registered modules or pytest node IDs. |
+| `python -B -m scripts.dev.check targeted --changed src/agent_runtime/budget.py` | Import and path mapping, falling back to the node suite for uncertain mappings. |
+| `python -B -m scripts.dev.check node` | Fast and integration checks. Optional targeted modules remain separate. |
+| `python -B -m scripts.dev.check all --workers 2` | Every registered module, including targeted checks and node mutation matrices. |
 
-The small `check_groups.json` inventory classifies every test module by its
-contract/dependencies. Do not classify by filename date or old project label.
-Add new modules to it; default discovery reports missing classifications rather
-than silently omitting them. Explicit new-file selection is permitted during
-implementation. Some files retain targeted checks for optional legacy features.
+Register new test modules in [check_groups.json](check_groups.json) by contract
+and dependencies before selecting them. The full run rejects missing or stale
+entries, an empty inventory, and filters such as paths or `--changed`.
+Every scope loads `no_billed_gate` before collection. Live-model checks require
+separate explicit authorization and stay disabled with these commands.
 
-The early `ep_no_billed_gate` remains installed in every scope. Live-model
-checks still require separate explicit authorization; the check command does not
-enable them. Mutation matrices belong to node/historical scopes.
-
-Outputs go to `D:/Sim-BIM-Agent/cache/pytest/test-slim` by default, in a fresh
-subdirectory per invocation. `TEMP`, `TMP`, basetemp and JUnit output share that
-development cache; bytecode and pytest's repository cache are disabled. At most
-two workers may be selected explicitly.
+Each run creates a directory in `../cache/pytest` beside the repository.
+It contains `results.xml` and temporary files. Use `--cache-root` with an
+absolute development cache path to override the location. Bytecode and the
+repository pytest cache are disabled. `--workers` accepts 0 (default), 1 or 2.
 
 `fixtures/role_current` contains only the selected 17 original images and validated
 plan/elevation artifacts needed for local geometry, orchestration and recovery.

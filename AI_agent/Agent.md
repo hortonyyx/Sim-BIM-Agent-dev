@@ -2,13 +2,21 @@
 
 产品名为 **Sim-BIM Agent**，开发仓库为 **Sim-BIM Agent dev**。主助手负责需求拆解、实现协调、独立审阅、验收、文档和正常提交发布。
 
-## 当前任务
+## 开始工作
 
-桌面成品已发布到 CRIBE-Lab/Sim-BIM-Agent 的 `main`，提交 `41d46d37`。发布核验已确认云端与桌面安装的 280 个发行文件一致，Release ZIP 的大小和 SHA-256 均通过校验。[桌面发行版 release-2026-11-27.1](https://github.com/CRIBE-Lab/Sim-BIM-Agent/releases/tag/release-2026-11-27.1)
+1. 在 `Sim-BIM Agent dev/repo` 核对 Git 状态、分支与近期提交，保留用户未提交的修改。开发线为 `codex/unified-orchestrator`。
+2. 阅读[当前任务](project/roadmap.md)、[架构](design/architecture.md)和[开发方式](workflow/development.md)。开发机目录、环境和验证命令见[会话与环境](workflow/session_setup.md)。
+3. 按任务查阅 `AI_agent/reports`。历史记录中的版本和绝对路径只描述当时的工作。核对正式版本时以成品仓发布标签和本机安装清单为准。
+
+## 性能目标
 
 下一轮性能优化保留两个验收口径。对已有成品做数值类几何微调，例如抬高单窗窗台或统一降低一批外窗的窗顶，从用户确认到可打开修订结果的目标是 1 分钟以内。整栋首建耗时继续按 P0 单独跟踪，两者后续一起讨论优化方案。
 
-2026-11-27，桌面独立安装已更新到 `8ec028e9`（开发版 domain-v207 / runtime-v74）。双击桌面的「Sim-BIM 工作台」即可选择工作区、上传资料、设置模型、运行和查看结果。从历史成品进入 Edit，点选构件或填写整体说明，确认后生成独立子版本。工作台显示修订来源，可从子版本继续修改。下载的 HTML 支持离线查看和本地批注。[使用说明](../product/README.md) · [当前桌面安装核验](D:/Sim-BIM-Agent/cache/product-publish/verification/d0b6450384d041a99ef87c78ada45cc2/report.json)
+## 2026-11-27 桌面验收记录
+
+当日成品已发布到 CRIBE-Lab/Sim-BIM-Agent 的 `main`，提交 `41d46d37`。发布核验已确认云端与桌面安装的 280 个发行文件一致，Release ZIP 的大小和 SHA-256 均通过校验。[桌面发行版 release-2026-11-27.1](https://github.com/CRIBE-Lab/Sim-BIM-Agent/releases/tag/release-2026-11-27.1)
+
+2026-11-27，桌面独立安装已更新到 `8ec028e9`（开发版 domain-v207 / runtime-v74）。双击桌面的「Sim-BIM 工作台」即可选择工作区、上传资料、设置模型、运行和查看结果。从历史成品进入 Edit，点选构件或填写整体说明，确认后生成独立子版本。工作台显示修订来源，可从子版本继续修改。下载的 HTML 支持离线查看和本地批注。[使用说明](../product/README.md) · [当日桌面安装核验](D:/Sim-BIM-Agent/cache/product-publish/verification/d0b6450384d041a99ef87c78ada45cc2/report.json)
 
 幸福中心在[独立验收工作区（已归档）](<D:/Sim-BIM-Agent/archive/desktop-acceptance/20261127/幸福中心工作区>)用原始 GLB、5–12 楼平面和建筑声明完成一次真实前端提交。主控与一名协作模型均为 GPT-6.1-Sol。期间自动恢复一次上游过载，63 分 08 秒后完成整栋交付并自动打开模型。从工作台下载的 HTML 与最终候选逐字节一致，断网打开、模型切换与运行历史已验证。建筑几何尚待人工评阅。[浏览器核验](D:/Sim-BIM-Agent/cache/desktop-workbench-20261127/browser-verified.json) · [交付核验](D:/Sim-BIM-Agent/cache/desktop-workbench-20261127/verified-delivery.json)
 
@@ -42,12 +50,6 @@
 
 原失败案例 `D:/Sim-BIM-Agent/cases/lee-garden-six-full-dsh-sol61-cold-20261106` 保持封存：第 22 请求部分 SSE 后传输中断，只保存 C01，pending 用量未知、未 finish，见[原冷启动记录](reports/2026-11-06_dsh_sol61_cold_start.md)。新成功案例不改写旧失败；原[冷启动交接](reports/2026-11-06_handoff_cold_start.md)保留条件来源，此前四次人工恢复后的完成也不能当作一次冷启动通过。runtime 选型继续开放。
 
-## 开始工作
-
-1. 核对 Git 状态与近期提交，保留用户未提交的修改。
-2. 阅读当前任务、[架构](design/architecture.md)和[开发方式](workflow/development.md)。
-3. 根据任务查阅 `AI_agent/reports` 的相关记录；历史结论不自动变成当前要求。
-
 ## 产品与质量
 
 - 输入资料最终统一输出 Sim-BIM JSON 和 HTML 查看器。空间划分、开口宿主、连通、几何与依据应有明确数据边界。
@@ -65,8 +67,8 @@
 
 ## 位置与收尾
 
-开发主库：`D:/Sim-BIM-Agent/repo`。短期工作树：`D:/Sim-BIM-Agent/worktrees`。案例、运行、缓存分别放同级 `cases`、`runs`、`cache`；不复制回产品安装。
+`repo` 的父目录是开发根目录。案例、运行、缓存、历史归档分别放在其下的 `cases`、`runs`、`cache`、`archive`。输入和开发记录留在产品安装之外。
 
-唯一运行安装：`C:/Users/Horton/Desktop/Sim BIM Agent`。按[桌面发布流程](workflow/product_repository.md)更新，发布同一份已验收文件。`product/` 是模板，发布缓存不安装运行环境。
+按[发布流程](workflow/product_repository.md)在开发根目录下的 `acceptance/Sim BIM Agent` 验收候选。开发根目录旁的正式安装 `Sim BIM Agent` 按成品标签独立更新。Seafile 只同步 `香港九龙湾地块`，开发测试使用独立的输入副本。`repo/product/` 存放发布模板。
 
 完成后保存简短交接和验收边界，核对用户文件未变、提交推送及云端一致性，收回本轮已完成工作树。最终独立审阅必须在实现完成后另启代理；修复问题后由其复核。

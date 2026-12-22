@@ -4,15 +4,14 @@
 
 ## 准备
 
-图纸使用 `product/config.example.json`；mesh 使用 `product/config.mesh.example.json`。设置输入、输出、案例名、模型和调用保护线。图纸修改模型时同步三个角色配置；凭据由明确的私有文件提供。
+图纸使用 `product/config.example.json`，mesh 使用 `product/config.mesh.example.json`。将配置副本放在仓外，设置输入、输出、案例名、模型和调用保护线。图纸修改模型时同步三个角色配置，凭据由指定的私有文件提供。以下示例从开发仓根目录运行，按实际位置替换配置路径。
 
 ```powershell
 python sim_bim.py doctor
-python sim_bim.py check D:/Sim-BIM-Agent/configs/my-run.json
-python sim_bim.py run D:/Sim-BIM-Agent/configs/my-run.json --case my-building
+python sim_bim.py check "../cases/my-building/my-run.json" --case my-building
 ```
 
-`doctor` 与 `check` 不发送推理请求。`run` 使用配置中的服务进行实际建模。产品验收从桌面安装启动，不借用开发库模块。
+`doctor` 与 `check` 不发送推理请求。获得本次建模授权后，用 `python sim_bim.py run "../cases/my-building/my-run.json" --case my-building` 调用配置中的服务。产品验收从独立安装启动。
 
 ## 恢复与排障
 
