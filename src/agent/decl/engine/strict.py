@@ -1,4 +1,5 @@
 """定稿核对补项。只读成品，和编译器不共享几何数据。"""
+import overlay
 from pathlib import Path,PurePosixPath
 from datetime import datetime
 from collections import defaultdict,Counter
@@ -171,7 +172,7 @@ def geometry(B,M):
     def overlaps(shapes,union):
         if sum(q.area for q in shapes)-union.area<=1e-9:return False
         pairs=sh.STRtree(shapes).query(shapes,predicate='intersects').T
-        return any(not residual(shapes[i].intersection(shapes[j])) for i,j in pairs if i<j)
+        return any(not residual(overlay.intersection(shapes[i],shapes[j])) for i,j in pairs if i<j)
     z={l['id']:l['z'] for l in B['levels']}
     floors={f['id']:f for f in B['floors']}
     floor_shapes=defaultdict(list)
@@ -191,10 +192,10 @@ def geometry(B,M):
             require(relevant,'截面与所在层不相交 '+s['id'])
     for f in B['floors']:
         shapes=floor_shapes[f['id']]
-        profile=sh.union_all([shape(p) for p in f['outline']])
-        union=sh.union_all(shapes)
+        profile=overlay.union_all([shape(p) for p in f['outline']])
+        union=overlay.union_all(shapes)
         require(f['height']>0 and not overlaps(shapes,union),'层内重叠 '+f['id'])
-        require(profile.equals(union) or residual(profile.symmetric_difference(union)),'楼层外框 '+f['id'])
+        require(profile.equals(union) or residual(overlay.symmetric_difference(profile,union)),'楼层外框 '+f['id'])
     plane=projection()
     regions={r['id']:r.get('polygon',f['polygon']) for f in B['faces'] for r in f['regions']}
     extra=defaultdict(list)
@@ -214,19 +215,19 @@ def geometry(B,M):
                 qs.append(q)
                 if 'adjacent' in r and i<r['adjacent']:
                     peer=project(regions[r['adjacent']])
-                    require(q.equals(peer) or residual(q.symmetric_difference(peer)),'两侧形状 '+i)
+                    require(q.equals(peer) or residual(overlay.symmetric_difference(q,peer)),'两侧形状 '+i)
                 patches=defaultdict(list)
                 for o in extra[i]:
                     cut=project(o['polygon'])
                     require(q.covers(cut) or q.buffer(.002).covers(cut),'开口或局部区域越界 '+o['id'])
                     if 'slot' in o:
                         prior=patches[o['slot']]
-                        require(all(cut.intersection(t).area<1e-8 for t in prior),'局部换料重叠')
+                        require(all(overlay.intersection(cut,t).area<1e-8 for t in prior),'局部换料重叠')
                         prior.append(cut)
             if len(qs)>1:
-                union=sh.union_all(qs)
-                if not (face.equals(union) or residual(face.symmetric_difference(union))):
-                    raise ValueError(f'区域覆盖 多 {union.difference(face).area:.5f}㎡ 少 {face.difference(union).area:.5f}㎡')
+                union=overlay.union_all(qs)
+                if not (face.equals(union) or residual(overlay.symmetric_difference(face,union))):
+                    raise ValueError(f'区域覆盖 多 {overlay.difference(union,face).area:.5f}㎡ 少 {overlay.difference(face,union).area:.5f}㎡')
                 require(not overlaps(qs,union),'区域重叠')
         except ValueError as e:raise ValueError(f['id']+' '+str(e)) from e
 
@@ -256,4 +257,9 @@ def check(path):
     pending=checks(B,M,E,P,T)
     geometry(B,M)
     return dict(空间=len(B['spaces']),电梯井=sum(s['function']=='shaft.lift' for s in B['spaces']),管井=sum(s['function']=='shaft.general' for s in B['spaces']),面=len(B['faces']),开口=len(B['openings']),依据=len(E['records']),需内部报数=pending)
+
+if __name__=='__main__':
+    import sys
+    root=Path(sys.argv[1])
+    geometry(*(json.loads((root/(key+'.json')).read_bytes()) for key in ('building','materials')))
 

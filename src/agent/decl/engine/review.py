@@ -1,4 +1,5 @@
 """Audit the compiled geometry and draw the actual post-snap and post-cut apertures."""
+import overlay
 import re,math
 from pathlib import Path
 import numpy as np
@@ -45,7 +46,10 @@ def audit(b,m,root):
         must.append('源模型摘要不匹配，请重新构建')
     starts={(name,l['z']) for name,scope in b.scope.items() for i,l in enumerate(b.levels)
             if l['id'] in scope and (not i or b.levels[i-1]['id'] not in scope)}
-    levels=check.level_data(m,must,review,{sid for l in b.levels for sid in l.get('isolated',[])},starts)
+    extensions={l['owners'][s]+':'+s for l in b.levels for s,r in l['layout']['cells'].items() if r.get('over')}
+    levels=check.level_data(m,must,review,{sid for l in b.levels for sid in l.get('isolated',[])},starts,extensions)
+    import vertical
+    vertical.inspect(b,m)
     if b.pack['mesh_frame']:
         height=b.pack['bounds'][1][2]
         top=max(s['z_floor']+s['height'] for s in m['spaces'])
@@ -175,7 +179,7 @@ def floor_scene(l):
     data=dict(c=c,box=list(out.bounds),level=l['id'],edges=[],cells=[],template=l['template'])
     if c:
         # 外挑的门廊、首层车道同样留在图幅内。
-        data['box']=list(out.union(sh.box(*c['sheet']['box'])).bounds)
+        data['box']=list(overlay.union(out,sh.box(*c['sheet']['box'])).bounds)
     for name,r in l['layout']['cells'].items():
         g=paper.geometry(inv,r['p'])
         data['edges'].extend(check.segments(g))
@@ -226,6 +230,9 @@ def scene(b):
     r['details']=details
     return r
 
+from functools import cache
+
+@cache
 def chinese(size):
     for name in ('msyh.ttc','simhei.ttf','NotoSansCJK-Regular.ttc','simsun.ttc'):
         try:return ImageFont.truetype(name,size)
@@ -292,24 +299,32 @@ def plan(root,r,box=None):
 def core_board(root,records,file):
     # 分离的核心筒分别放大，不把两组之间的整层空白塞进裁框。
     pairs=[]
-    for r in records:
+    # 没有原图的层只能看出一片空白，占掉清晰度，有图时只放有图的层。
+    for r in [r for r in records if r['c']] or records:
         c=r['c']
         cells=[(sh.geometry.shape(v['shape']),v) for v in r['cells']]
-        clusters=sh.union_all([g.buffer(3) for g,v in cells if v['core']])
+        clusters=overlay.union_all([g.buffer(3,quad_segs=4) for g,v in cells if v['core']])
+        src=None
         for cluster in sh.get_parts(clusters):
             x,y,X,Y=cluster.bounds
             box=[x,y,X,Y]
-            scale=1350/max(X-x,Y-y)
+            # 小井组无需放大到整页宽，保持图纸可读的像素密度，原图每层只解码一次。
+            span=max(X-x,Y-y)
+            size=min(1350,max(600,round(48*span)))
+            scale=size/span
             if c:
-                with Image.open(root/c['file']) as src:
-                    left=prepare.plot(src,c['sheet'],box,limit=1440)
+                if src is None:
+                    with Image.open(root/c['file']) as page:src=page.convert('RGB')
+                left=prepare.plot(src,c['sheet'],box,limit=size+90)
             else:
                 left=Image.new('RGB',(round((X-x)*scale)+90,round((Y-y)*scale)+90),'white')
                 prepare.grid(left,box,scale)
             right=left.copy()
             draw=ImageDraw.Draw(right,'RGBA')
+            frame=sh.box(*box)
             for g,v in cells:
-                q=g.intersection(sh.box(*box))
+                if not g.intersects(frame):continue
+                q=overlay.intersection(g,frame)
                 if q.area<=.02:continue
                 color='#b83123' if v['core'] else '#004bad'
                 for a,b in check.segments(g):
@@ -334,7 +349,7 @@ def core_board(root,records,file):
             pen.text((x+16,y+5),title+('  原图' if not i else '  用途和边界'),font=chinese(23),fill='#163852')
             board.paste(im,(x+(width-im.width)//2,y+40))
         y+=a.height+44
-    board.save(file,compress_level=2)
+    board.save(file,compress_level=1)
 
 def elevation(root,bounds,r,s,zoom=None):
     name=SIDES[s]
@@ -388,7 +403,7 @@ def pictures(ws,pack,r):
     root=ws/'pack'
     if (root/'rows.json').is_file():
         r=dict(r,ground=ground_rows(root))
-    plan(root,r).save(ws/'plan.png')
+    plan(root,r).save(ws/'plan.png',compress_level=1)
     board=Image.new('RGB',(2000,1800),'white')
     for i,s in enumerate('SNEW'):
         im=elevation(root,pack['bounds'],r,s)

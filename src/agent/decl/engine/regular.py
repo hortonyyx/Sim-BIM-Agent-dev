@@ -645,7 +645,8 @@ def regularize(pack,results):
         boxes=reconcile(boxes)
         relabel(info,boxes)
         walls[side]=compact(side,boxes or suggest(side,info))
-    return walls
+    from infill import refine
+    return refine(pack,infos,walls)
 
 
 def intervals(rows):
@@ -710,7 +711,7 @@ def level_hints(pack,rows):
     top=pack['bounds'][1][2]
     main=(roof(pack) or [top])[0]
     # 半层小窗保留在底稿和切窗检查中，但不能让它抹掉整栋的楼面。
-    main_rows=[dict(r,boxes=[b for b in r['boxes'] if not b.get('offset')]) if 'boxes' in r else r for r in rows]
+    main_rows=[dict(r,boxes=[b for b in r['boxes'] if not b.get('offset') and not b.get('inferred')]) if 'boxes' in r else r for r in rows]
     bands=list(intervals(main_rows))
     clusters=[]
     for a,b,key,w in sorted(bands,key=lambda x:x[0]+x[1]):
@@ -780,6 +781,8 @@ def level_hints(pack,rows):
         v=clear_line(t,all_bands,left,right)
         if v is not None and min(v-left,right-v)>2.2 and abs(v-t)<.36*d:
             lines[i]=(v,'避开窄窗')
+    import heights
+    lines=heights.draft(lines,d,all_bands)
     marks=[round(float(t),3) for t,_ in lines]
     return dict(z=marks,why=[r for _,r in lines],rise=round(float(d),3),cuts=check_lines(rows,marks))
 

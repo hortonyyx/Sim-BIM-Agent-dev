@@ -153,6 +153,49 @@ def protect(im,original):
     mask=original.convert('L').point(lambda x:255 if x<196 else 0)
     im.paste(original,mask=mask)
 
+USES={'unit':('单',(41,148,219)), 'shaft.general':('井',(135,68,189)),
+      'shaft.lift':('电',(186,66,156)), 'stair.general':('梯',(241,128,21)),
+      'circulation.corridor':('廊',(11,177,128)), 'circulation.lobby':('厅',(197,155,38)),
+      'plant.general':('机',(150,103,78)), 'service.toilet':('厕',(13,180,198)),
+      '?':('?',(137,143,149))}
+
+
+def summary(d,compact=False):
+    from itertools import groupby
+    def use(b):
+        return USES.get(b.get('suggestion'),('井' if b.get('hint')=='shaft' else '梯' if b.get('hint') else '?',))[0]
+    def single(b):
+        name=b.get('label','').replace(' ','')
+        return b['id']+('/'+name if name else '')+use(b)+str(round(b['area']))
+    cells=d.get('blocks',[])
+    if not cells:return '未分块，手画'
+    if not compact:return ' '.join(map(single,cells))
+    # 同一类连续编号共用用途，面积和识别字仍能逐项对回图上。
+    def cell(b):
+        label=b.get('label','').replace(' ','')
+        return str(round(b['area']))+('/'+label if label else '')
+    entries=[]
+    for kind in (True,False):
+        ordered=[b for b in cells if b['id'].isdigit()==kind]
+        for role,group in groupby(ordered,use):
+            row=list(group)
+            ids=row[0]['id']+('-'+row[-1]['id'] if len(row)>1 else '')
+            items=[]
+            for value,run in groupby(map(cell,row)):
+                n=sum(1 for _ in run)
+                if n>2 and '/' not in value:items.append(f'{value}×{n}')
+                else:items.extend([value]*n)
+            entries.append(ids+role+','.join(items))
+    return ' '.join(entries)
+
+
+def font_for(size):
+    for face in ('msyh.ttc','simsun.ttc','meiryo.ttc'):
+        try:return ImageFont.truetype(face,size)
+        except OSError:pass
+    return ImageFont.load_default(size)
+
+
 def paint(pic,c,d):
     x,y,X,Y=c['box']
     scale=(max(pic.size)-90)/max(X-x,Y-y)
@@ -160,51 +203,312 @@ def paint(pic,c,d):
         return (np.array(project(matrix(c),points))-[x,Y])*[scale,-scale]+45
     original=pic.copy()
     pen=ImageDraw.Draw(pic,'RGBA')
+    cells=[]
     for b in d.get('blocks',[]):
-        for ring in [b['outer'],*b['holes']]:
-            pen.line(list(map(tuple,xy(ring+[ring[0]]))),fill=(206,25,66,175),width=3)
+        color=USES.get(b.get('suggestion'),USES['?'])[1]
+        rings=[list(map(tuple,xy(ring))) for ring in [b['outer'],*b['holes']]]
+        cells.append((b,rings,color))
+        if len(rings)==1:pen.polygon(rings[0],fill=(*color,43))
+        else:
+            tint=Image.new('L',pic.size)
+            draw=ImageDraw.Draw(tint)
+            for j,r in enumerate(rings):draw.polygon(r,fill=43 if not j else 0)
+            pic.paste(color,(0,0,*pic.size),tint)
+    for b,rings,color in cells:
+        for ring in rings:pen.line(ring+[ring[0]],fill=(*color,190),width=5)
     for e in d.get('virtual',[]):
         a,b=xy(e['xy'])
         n=np.linalg.norm(b-a)
         for i in range(0,round(n),12):
-            pen.line([tuple(a+(b-a)*j/n) for j in (i,min(i+7,n))],fill='#009f92',width=4)
-    protect(pic,original)
-    blocked=np.asarray(pic.convert('L'))<196
-    for b in d.get('blocks',[]):
+            pen.line([tuple(a+(b-a)*j/n) for j in (i,min(i+7,n))],fill='#e11a58',width=5)
+    # 深色的印刷线与文字原样保留。彩色底上的浅色边界也要可读。
+    dark=np.asarray(original.convert('L'))
+    pic.paste(original,mask=Image.fromarray(((dark<70)|(nd.maximum_filter(dark,5)-dark>85)).astype('uint8')*255))
+    blocked=(dark<72)|(nd.maximum_filter(dark,5)-dark>56)
+    fonts={}
+    for b,rings,color in reversed(cells):
         center=xy(b['center'])
-        poly=sh.Polygon(xy(b['outer']),[xy(h) for h in b['holes']])
-        a,v,A,V=np.rint(poly.bounds).astype(int)
-        a,v=max(0,a),max(0,v)
-        A,V=min(pic.width,A+1),min(pic.height,V+1)
+        l,t,r,u=sh.Polygon(rings[0]).bounds
+        low=np.maximum(0,np.floor([l,t]).astype(int))
+        high=np.minimum(pic.size,np.ceil([r,u]).astype(int))
+        a,v=low
+        A,V=high
         if A<=a or V<=v:continue
-        yy,xx=np.mgrid[v:V,a:A]
-        inside=sh.contains_xy(poly,xx,yy)
-        dist=nd.distance_transform_edt(np.pad(inside & ~blocked[v:V,a:A],1))[1:-1,1:-1]
-        radius=max(1,dist.max())
-        size=int(np.clip(1.55*radius/max(1,.7*len(b['id'])),12,29))
-        font=ImageFont.load_default(size)
-        w=int(pen.textlength(b['id'],font=font)/2)+3
-        h=size//2+3
-        # 拥挤的井内找不到空位时，向最近的空白处引出编号。
-        valid=~nd.maximum_filter(blocked[v:V,a:A],size=(2*h+1,2*w+1))
-        if (valid&inside).any():
-            j,i=np.unravel_index(np.where(valid&inside,(xx-center[0])**2+(yy-center[1])**2,np.inf).argmin(),inside.shape)
-            point=(a+i,v+j)
-        else:
-            low=np.maximum(0,np.floor(center-95).astype(int))
-            u,t=low
-            ok=~nd.maximum_filter(blocked[t:t+190,u:u+190],size=(2*h+1,2*w+1),mode='constant',cval=True)
-            ys,xs=np.nonzero(ok)
-            if not len(xs):
-                u=t=0
-                ok=~nd.maximum_filter(blocked,size=(2*h+1,2*w+1),mode='constant',cval=True)
-                ys,xs=np.nonzero(ok)
-                if not len(xs):continue
-            i=((xs+u-center[0])**2+(ys+t-center[1])**2).argmin()
-            point=(u+xs[i],t+ys[i])
-            pen.line([tuple(center),point],fill='#933469',width=2)
+        inside=Image.new('L',(A-a,V-v))
+        draw=ImageDraw.Draw(inside)
+        for j,ring in enumerate(rings):
+            draw.polygon(list(map(tuple,np.array(ring)-low)),fill=0 if j else 1)
+        inside=np.asarray(inside).astype(bool)
+        label=b.get('label','')
+        size=int(np.clip(min(A-a,V-v)*.26,14,24))
+        point=None
+        for text,sz in [(b['id']+'·'+label,size) if label else (b['id'],size),(b['id'],15)]:
+            if sz not in fonts:fonts[sz]=font_for(sz)
+            font=fonts[sz]
+            w=int(pen.textlength(text,font=font)/2)+4
+            h=sz//2+4
+            ok=~nd.maximum_filter(blocked[v:V,a:A]|~inside,size=(2*h+1,2*w+1),mode='constant',cval=True)
+            yy,xx=np.nonzero(ok)
+            if len(xx):
+                pos=np.argmin((xx+a-center[0])**2+(yy+v-center[1])**2)
+                point=(a+xx[pos],v+yy[pos])
+                break
+        if point is None:
+            # 邻近空处引线标注，不覆盖轿厢、踏步和图中文字。
+            margin=max(60,2*w)
+            while point is None:
+                left,top=np.maximum(0,np.floor(center-margin).astype(int))
+                ok=~nd.maximum_filter(blocked[top:top+2*margin,left:left+2*margin],size=(2*h+1,2*w+1),mode='constant',cval=True)
+                yy,xx=np.nonzero(ok)
+                if len(xx):
+                    pos=np.argmin((xx+left-center[0])**2+(yy+top-center[1])**2)
+                    point=(left+xx[pos],top+yy[pos])
+                    pen.line([tuple(center),point],fill='#813453',width=1)
+                elif margin>max(pic.size):break
+                margin*=2
+        if point is None:continue
         i,j=point
         blocked[max(0,j-h):j+h+1,max(0,i-w):i+w+1]=True
-        pen.text(point,b['id'],anchor='mm',font=font,fill='white',stroke_width=3,
-                 stroke_fill='#733061' if b['hint'] else '#003566')
-    protect(pic,original)
+        pen.text(point,text,anchor='mm',font=font,fill='white',stroke_width=2,
+                 stroke_fill='#733061' if b.get('hint') else '#003566')
+    if d.get('frame_review'):
+        pen.text((45,24),'框待核 · '+d['frame_review'],font=font_for(15),fill='#ad2b25',stroke_width=2,stroke_fill='white')
+
+
+
+def panel_bounds(g):
+    """深色海报中夹着浅底平面。用贯通墙束定位，排除标题和广告栏。"""
+    m=(g>213).mean(1)>.22
+    half=max(3,round(.012*len(g)))
+    regions=nd.find_objects(nd.label(nd.maximum_filter1d(m,1+2*half))[0])
+    if not regions:return
+    y=max((r[0] for r in regions),key=lambda s:s.stop-s.start)
+    t,b=y.start+2*half,y.stop-2*half
+    if b-t<.31*len(g) or t<.08*len(g) or b>.92*len(g):return
+    a=g[t:b]
+    ink=(a<209)&(nd.maximum_filter(a,11)-a>26)
+    def broad(mask,gap):
+        thick=nd.maximum_filter1d(mask,3,axis=0)
+        return nd.minimum_filter1d(nd.maximum_filter1d(thick,gap),gap)
+    h=broad(ink,13)
+    v=broad(ink.T,9)
+    rows=np.flatnonzero((h.mean(1)>.65)&(ink.mean(1)>.06))
+    if not len(rows) or np.ptp(rows)<.41*len(a):return
+    top,bottom=rows[0],rows[-1]
+    if (a[top:bottom]>225).mean()<.52 or ((a[top:bottom]>220).mean(0)>.3).mean()<.84:return
+    col=v[:,top:bottom].mean(1)
+    xs=np.flatnonzero((col>.82)&(np.arange(len(col))>.045*len(col))&(np.arange(len(col))<.955*len(col)))
+    if len(xs)<2 or np.ptp(xs)<.56*len(col) or abs(xs[0]+xs[-1]-len(col))>.105*len(col):return
+    return [int(xs[0]),int(top+t),int(xs[-1]),int(bottom+t)]
+
+
+def extend_colors(rgb,rect):
+    """浅色图上相隔一条车道的着色分区，应同框。排除单个标志和图签。"""
+    x,y,X,Y=rect
+    h,w=rgb.shape[:2]
+    if X-x<.4*w or Y-y>.4*h:return
+    mask=(np.ptp(rgb,axis=2)>27)&(rgb.min(2)>108)
+    zone=mask[y:Y,x:X].mean()
+    if zone<.045:return
+    # 同一宽度内要有多条分离色带，且跨幅超过原框一半。
+    for axis in (1,3):
+        delta=round(.57*(Y-y))
+        if axis==1:part=mask[max(0,y-delta):y,x:X][::-1]
+        else:part=mask[Y:Y+delta,x:X]
+        if not part.size:continue
+        indices=np.flatnonzero(part.mean(1)>.065)
+        if len(indices)<.12*(Y-y):continue
+        profile=part[indices].mean(0)>.3
+        loc=np.flatnonzero(profile)
+        if nd.label(profile)[1]<4 or not loc.size or np.ptp(loc)<.52*(X-x):continue
+        rect[axis]+=int(indices[-1])*(axis-2)
+        yl,yr=rect[1::2]
+        xs=np.flatnonzero(mask[yl:yr].mean(0)>.085)
+        xs=xs[(xs>x-.22*(X-x))&(xs<X+.22*(X-x))]
+        if len(xs):
+            rect[0]=min(x,int(xs[0]))
+            rect[2]=max(X,int(xs[-1]))
+
+
+
+def find_plans(im,skew):
+    """收集深浅两组墙线连通域及平涂区。按正交长线、交点和空腔复核。"""
+    small=im.copy()
+    small.thumbnail((1320,1320))
+    scale=np.tile(np.divide(im.size,small.size),2)
+    rgb=np.asarray(small)
+    g=np.asarray(small.convert('L'))
+    # 局部对比度可消除图纸底色、大片平涂和大多数水印。
+    high=nd.maximum_filter(g,13)
+    delta=high-g
+    ink=(delta>28)&(g<222)
+    dark=(delta>67)&(g<171)
+    color=(np.ptp(rgb,axis=2)>40)&(g>85)
+    boxes=[]
+    tables=[]
+    def candidates(src,spread,kind):
+        lab,_=nd.label(nd.maximum_filter(src,spread),np.ones((3,3)))
+        for j,(yy,xx) in enumerate(nd.find_objects(lab),1):
+            w,h=xx.stop-xx.start,yy.stop-yy.start
+            if w*h<g.size*.032 or min(w,h)<.118*min(g.shape):continue
+            group=(lab[yy,xx]==j)&src[yy,xx]
+            if kind=='color' and group.mean()<.21:continue
+            if kind=='color' and (w>.96*g.shape[1] or h>.96*g.shape[0]):continue
+            if kind!='color':
+                # 外图框常只连着底栏。排除中部空、仅一圈线的框。
+                if group[h//6:-h//6,w//6:-w//6].mean()<.001 and w*h>.72*g.size:continue
+            v,u=np.where(group)
+            box=[xx.start+int(u.min()),yy.start+int(v.min()),xx.start+int(u.max()),yy.start+int(v.max())]
+            fraction=group.sum()/max(1,src[yy,xx].sum())
+            boxes.append((box,kind,fraction))
+    candidates(dark,3,'dark')
+    candidates((delta>99)&(g<128),5,'strong')
+    candidates(ink,3,'line')
+    candidates(ink,9,'linked')
+    if color.mean()>.02:candidates(color,13,'color')
+    # 大块深灰页眉页脚包着的浅底营销图。
+    if (g.std(axis=1)<4).mean()>.17 and (g<180).mean()>.36:
+        panel=panel_bounds(g)
+        if panel:
+            outer=np.rint(np.multiply(panel,scale)).astype(int).tolist()
+            return [(outer,0.,outer.copy())],[]
+        bright=g>185
+        for rows,cols in nd.find_objects(nd.label(nd.maximum_filter(bright,11))[0]):
+            if (rows.stop-rows.start)*(cols.stop-cols.start)<g.size*.16:continue
+            if bright[rows,cols].mean()>.42:
+                boxes.insert(0,([cols.start,rows.start,cols.stop-1,rows.stop-1],'panel',1.))
+    # 扫描图的整圈细页框与内墙断开时，联合框内彼此相交的深色分区。
+    for box,kind,fraction in list(boxes):
+        x,y,X,Y=box
+        if kind!='dark':continue
+        nested=[]
+        for (l,t,r,b),k,f in boxes:
+            if k=='dark' and max(l,x)<min(r,X) and max(t,y)<min(b,Y) and min(X-x,r-l)>.42*max(X-x,r-l):
+                nested.append([l,t,r,b])
+        if len(nested)>=3:
+            ll,tt=np.min(nested,0)[:2]
+            rr,bb=np.max(nested,0)[2:]
+            if (rr-ll)*(bb-tt)<.68*g.size:
+                boxes.insert(0,([int(ll),int(tt),int(rr),int(bb)],'united',1.))
+    if not boxes:return [],[]
+    # 只用墙线估转角，标题和纸边不参与计分。
+    wall=np.where(ink,g,255).astype('uint8')
+    angle=skew(wall)
+    if angle:
+        def rotate(a):
+            return np.asarray(Image.fromarray(a).rotate(angle,resample=Image.Resampling.NEAREST))
+        ink,dark=map(rotate,(ink,dark))
+    rot=np.deg2rad(angle)
+    center=np.asarray(small.size)/2
+    mat=np.array([[np.cos(rot),-np.sin(rot)],[np.sin(rot),np.cos(rot)]])
+    def transform(box,m):
+        x,y,X,Y=box
+        xy=(np.array([[x,y],[x,Y],[X,y],[X,Y]])-center)@m+center
+        return np.rint(np.clip([*xy.min(0),*xy.max(0)],0,np.tile(small.size,2)-1)).astype(int).tolist()
+    def runs(a):
+        # 压低正文、图签和照片。至少要能找到两组相交的墙。
+        a=nd.maximum_filter1d(a,3,axis=0)
+        a=nd.minimum_filter1d(nd.maximum_filter1d(a,5),5)
+        return nd.maximum_filter1d(nd.minimum_filter1d(a,19),19)
+    hx,vy=runs(ink),runs(ink.T).T
+    result=[]
+    seen=[]
+    for raw,kind,fraction in boxes:
+        box=transform(raw,mat)
+        if any(max(abs(np.subtract(b,box)))<5 for b in seen):continue
+        seen.append(box)
+        x,y,X,Y=box
+        if X-x<4 or Y-y<4:continue
+        weights=(hx[y:Y+1,x:X+1].astype(float)+vy[y:Y+1,x:X+1])*(1+dark[y:Y+1,x:X+1])
+        if weights.mean()<.008:continue
+        # 找外侧有足够连续墨线的墙束，去掉通过尺寸延线接上的标注。
+        refined=box.copy()
+        for axis,s in enumerate((weights.T,weights)):
+            profile=s.sum(1)/s.shape[1]
+            good=np.flatnonzero(profile>max(.12,profile.max()*.12))
+            if len(good)<2:continue
+            for k,offset in ((axis,good[0]),(axis+2,good[-1]-len(profile)+1)):
+                if abs(offset)<.16*len(profile) and kind!='color':refined[k]+=int(offset)
+        x,y,X,Y=refined
+        w,h=X-x+1,Y-y+1
+        patch=ink[y:Y+1,x:X+1]
+        horizontal,vertical=hx[y:Y+1,x:X+1],vy[y:Y+1,x:X+1]
+        smooth=(delta[y:Y+1,x:X+1]<9).mean()
+        if kind!='panel' and (patch.mean()>.38 or min(horizontal.mean(),vertical.mean())<.001 or smooth<.22):continue
+        cross=horizontal&vertical
+        _,junctions=nd.label(cross)
+        if junctions<5 and not (junctions>=3 and patch.mean()<.10):continue
+        # 表格横纵线贯穿全幅，平面中的轴网不能把整张图判成表格。
+        full=[]
+        for a in (horizontal,vertical.T):
+            _,n=nd.label(a.mean(1)>.82)
+            full.append(n)
+        if kind!='panel' and max(full)>=8 and min(full)>=4 and junctions<1.75*np.prod(full) and color[y:Y+1,x:X+1].mean()<.15:
+            tables.append(np.rint(np.multiply(raw,scale)).astype(int).tolist())
+            continue
+        # 孤立矩形包围着大幅内图且四周无墙时，优先内图。
+        edge=[]
+        for a in (cross,cross.T):
+            n=max(2,round(len(a)*.13))
+            edge.extend([nd.label(q)[1] for q in (a[:n],a[-n:])])
+        score=(w*h)**.55*(min(junctions,80)**.35)*(.55+.45*min(1,min(edge)/3))
+        score*=.50+.50*min(1,(horizontal.mean()+vertical.mean())/.09)
+        # 图框、广告和大面积摄影纹理。
+        if patch.mean()>.18:score*=.18/patch.mean()
+        if kind=='color':score*=1.25
+        if kind=='united':score*=1.45
+        if kind=='panel':score*=2.5
+        if kind=='dark':score*=1.12
+        score*=.28+.72*fraction**.55
+        if (x<.02*g.shape[1] or X>.98*g.shape[1] or y<.02*g.shape[0] or Y>.98*g.shape[0]):score*=.55
+        if kind=='linked':score*=.63
+        if w*h>.74*g.size:score*=.28
+        if w*h>.85*g.size and min(edge)<5:continue
+        if min(w,h)/max(w,h)<.17:score*=.35
+        if kind!='panel' and patch.mean()>.12 and (g[y:Y+1,x:X+1]<165).mean()>.45 and smooth<.36:continue
+        # 营销图整幅照片色阶连续，几乎没有空白。
+        if kind!='panel' and (g[y:Y+1,x:X+1]>232).mean()<.08 and patch.mean()>.12 and smooth<.44:continue
+        if w*h<.09*g.size:score*=.55
+        if min(w,h)/max(w,h)<.16:continue
+        result.append((score,refined,raw))
+    selected=[]
+    for score,box,raw in sorted(result,reverse=True):
+        x,y,X,Y=box
+        if selected and (score<selected[0][0]*.36 or (X-x)*(Y-y)<.27*max((r-l)*(b-t) for _,(l,t,r,b) in selected) or any(
+                max(0,min(X,r)-max(x,l))*max(0,min(Y,b)-max(y,t))>.12*min((X-x)*(Y-y),(r-l)*(b-t))
+                for _,(l,t,r,b) in selected)):continue
+        selected.append((score,box))
+    plans=[]
+    for score,box in selected:
+        # 给 emit 的 source 仍用原图像素。单独保存已转正的紧框，避免旋转两次扩大。
+        if not angle and len(selected)==1:extend_colors(rgb,box)
+        source=np.rint(np.multiply(transform(box,mat.T),scale)).astype(int).tolist()
+        flat=np.rint(np.multiply(box,scale)).astype(int).tolist()
+        plans.append((source,angle,flat))
+    return plans,tables
+
+
+def wall_bounds(gray,box):
+    """细尺寸链或空白页边之外有一条更厚、更连续的墙。"""
+    x,y,X,Y=box
+    crop=gray[y:Y,x:X]
+    result=list(box)
+    for axis,img in enumerate((crop.T,crop)):
+        # 不对大块着色区、灰底广告条做黑白线宽判断。
+        band=round(.155*len(img))
+        if band<10:continue
+        for i,edge in enumerate((img[:band],img[::-1][:band])):
+            strength=(edge<165).mean(1)
+            if strength.mean()>.22:continue
+            groups=nd.find_objects(nd.label(strength>.36)[0])
+            walls=[s for s, in groups if strength[s].max()>.58 and
+                   max(4,.003*len(img))<=s.stop-s.start<.025*len(img)]
+            if not walls:continue
+            best=max(walls,key=lambda s:(s.stop-s.start)*strength[s].mean())
+            center=(best.stop+best.start)//2
+            if center<.025*len(img):continue
+            if any(s.start<best.start and (s.stop-s.start)>.61*(best.stop-best.start) for s, in groups):continue
+            if strength[:best.start].mean()>.16:continue
+            result[axis+2*i]+=center*(1-2*i)
+    return result
+

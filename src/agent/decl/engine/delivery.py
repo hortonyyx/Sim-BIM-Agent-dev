@@ -1,4 +1,5 @@
 """Sim-BIM/1 打包。旧内核模型仅在进程内部使用。"""
+import overlay
 from collections import defaultdict,Counter
 from pathlib import Path
 import json,uuid,os,shutil,sys,math
@@ -208,8 +209,18 @@ def building(ws,b,m,c,B,ev,refs):
     ids={}
     names=Counter()
     drawings=b.drawings
+    extensions=[]
+    b.rest_ids=set()
+    b.open_stacks={}
     for s in m['spaces']:
         name=s['id']
+        target=cells.get(name,{}).get('over')
+        if target:
+            target=getattr(b,'spanning',{}).get(target,target)
+            if not getattr(b,'separate_stacks',False):
+                extensions.append((s,target))
+                continue
+            b.open_stacks[name]=target
         sid=ids[name]=seq('S',ids)
         floors=membership[name] or [blocks[s['floor_id']]]
         floors.sort(key=lambda v:int(v[1:]))
@@ -251,6 +262,17 @@ def building(ws,b,m,c,B,ev,refs):
         else:
             ev.record(sid,'geometry',note='按声明分区和贯通关系推断')
             ev.record(sid,'function',note='按声明用途和空间关系推断')
+    if extensions:
+        spaces={s['id']:s for s in B['spaces']}
+        for s,target in extensions:
+            if target not in ids:raise ValueError('通高房间缺下层 '+target)
+            sid=ids[s['id']]=ids[target]
+            space=spaces[sid]
+            fid=blocks[s['floor_id']]
+            if fid not in space['floors']:space['floors'].append(fid)
+            space['sections'].append(dict(z=mm(s['z_floor']),height=mm(s['height']),
+                outline=poly(sh.Polygon(s['polygon'],s.get('holes',[])))))
+            space['sections'].sort(key=lambda v:v['z'])
     if not mesh and not c.get('scale_known') and not b.data.get('frame',{}).get('scale'):
         ev.summary('assumptions',text='缺少可靠尺度，尺寸按建筑常识估计',targets=list(part_ids.values()))
     return ids,mesh
@@ -348,7 +370,7 @@ def materials(b,c,B,M,ev,regions,outer,filled,source,mesh):
                 raise ValueError('没有可用材料')
             _,_,pl,region=regions[rid]
             cut=local_polygon(p['polygon'],pl,region)
-            if any(cut.intersection(q).area>1e-8 for q in patches[rid,slot]):
+            if any(overlay.intersection(cut,q).area>1e-8 for q in patches[rid,slot]):
                 raise ValueError('同一面上的换料区域重叠')
             patches[rid,slot].append(cut)
         except (KeyError,ValueError,TypeError,IndexError,sh.errors.GEOSException) as exc:
@@ -475,13 +497,6 @@ def build(ws,b,m,out):
         if target is None:return
         target.parent.mkdir(exist_ok=True)
         shutil.copyfile(p,target)
-    with ThreadPoolExecutor() as pool:
-
-        files=[pool.submit(copy_original,row) for row in b.originals]
-        validate.validate(out)
-        strict.checks(B,M,E,P,T)
-        strict.geometry(B,M)
-        for f in files:f.result()
     from viewer import render
     texture=None
     compressed=ws/'pack/texture.json.gz'
@@ -489,8 +504,26 @@ def build(ws,b,m,out):
         import gzip
         texture=json.loads(gzip.decompress(compressed.read_bytes()) if compressed.exists() else (ws/'pack/texture.json').read_bytes())
         if any(texture['mesh_frame'][k]!=b.pack['mesh_frame'][k] for k in ('mesh_sha256','yaw_degrees','translation_m')):raise ValueError('原模型配准不符')
-    render(out,texture,(B,M,E))
-    strict.package(out,P)
+    # 成品已写完。几何复核独立读成品，与清单、查看器并行，全部通过才换目录。
+    def geometry():
+        import sys,subprocess
+        try:
+            result=subprocess.run([sys.executable,'-B','-X','utf8',strict.__file__,str(out.resolve())],
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            if not result.returncode:return
+        except OSError:pass
+        # 无法起进程或有不合格项，沿用本进程的完整诊断和修复路径。
+        strict.geometry(B,M)
+    with ThreadPoolExecutor() as pool:
+        verify=pool.submit(geometry)
+        files=[pool.submit(copy_original,row) for row in b.originals]
+        validate.validate(out)
+        strict.checks(B,M,E,P,T)
+        render(out,texture,(B,M,E))
+        for f in files:f.result()
+        strict.package(out,P)
+        verify.result()
 
 def publish(ws,b,m):
     import rescue,go,review
@@ -500,6 +533,12 @@ def publish(ws,b,m):
     while True:
         try:return publish_once(ws,b,m)
         except ValueError as exc:
+            if b.stats.get('voids') and not getattr(b,'separate_stacks',False) and any(
+                    s in str(exc) for s in ('边短于','空间没封闭','面围出的体积','区域覆盖','自交或退化')):
+                b.separate_stacks=True
+                b.review.append('通高空间截面交界有极短边，改用上下两个空间、接触面全开敞，不设楼板')
+                b.data['delivery']=deepcopy(original)
+                continue
             if not rescue.delivery_issue(b,str(exc),original):raise
             b.stats.setdefault('rescue',{}).setdefault('delivery_retries',[]).append(str(exc))
             b.data['delivery']=deepcopy(original)

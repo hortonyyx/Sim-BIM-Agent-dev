@@ -1,4 +1,5 @@
 """局部修复只改内存副本，不改原稿或备料。"""
+import overlay
 import math,re
 from collections import defaultdict,Counter
 import shapely as sh
@@ -52,7 +53,7 @@ def split_holes(p):
         x,y=sh.Polygon(h).representative_point().coords[0]
         a,b,c,d=p.bounds
         for mask in (sh.box(a-1,b-1,mm(x),d+1),sh.box(a-1,b-1,c+1,mm(y))):
-            pieces=[*parts(p.intersection(mask)),*parts(p.difference(mask))]
+            pieces=[*parts(overlay.intersection(p,mask)),*parts(overlay.difference(p,mask))]
             if pieces and all(len(t.interiors)<len(p.interiors) for t in pieces):
                 for t in pieces:yield from split_holes(t)
                 return
@@ -92,7 +93,7 @@ def partition(b,k,cells,out):
     if not new:return out
     # 共线拼接处不能只移一侧端点。按毫米网格统一打断，面片归给原占用者。
     shapes=[r['p'] for r in new.values()]
-    union=sh.union_all(shapes)
+    union=overlay.union_all(shapes)
     if mapping or sum(p.area for p in shapes)-union.area>1e-8 or not union.equals(out) and not sh.coverage_is_valid(shapes):
         new=network(new,out)
     short_edges(new)
@@ -106,7 +107,7 @@ def partition(b,k,cells,out):
     if not new:return out
     cells.clear()
     cells.update(new)
-    taken=sh.union_all([r['p'] for r in cells.values()],grid_size=GRID)
+    taken=overlay.union_all([r['p'] for r in cells.values()],grid_size=GRID)
     if taken.equals(out):return out
     blocks=list(parts(taken))
     if len(blocks)==1:return grid(blocks[0])
@@ -115,6 +116,7 @@ def partition(b,k,cells,out):
     return sh.MultiPolygon([grid(q) for q in blocks])
 
 def drop(b,kind,where,why,side='',area=0):
+    if not re.search('[一-龥]',why) or re.search('Exception|Traceback|Error:|^\\{',why):why='边界、尺寸或字段格式无效，请核对该项'
     # 成品重试时相同的附加洞口只计一次。
     seen=b.__dict__.setdefault('_removed',set())
     key=(kind,where,why)
@@ -166,13 +168,18 @@ def inherit(b,plans):
                 key=plans[key]['$ref']
             else:
                 clean[k]={n:v for n,v in p.items() if n!='$ref'}
-                b.review.append(f'plans.{k} 引用不存在或循环，已保留本层字段')
+                b.review.append(f"plans.{k} 引用不存在或循环的模板 {p['$ref']}，已保留本层字段")
         return shells.inherit(clean)
 
 def core_scope(b,k,n,spec):
-    from declare import selected_levels
+    from declare import selected_levels,fid
+    value=spec.get('levels','*')
+    if spec.get('through') and isinstance(value,str) and value.count('-')==1:
+        start,end=map(fid,value.split('-'))
+        levels=[v['id'] for v in sorted(b.levels,key=lambda l:l['z']) if v['part']==spec.get('part')]
+        if start in levels and end in levels:value=levels[levels.index(start):levels.index(end)+1]
     try:
-        return selected_levels(spec.get('levels','*'),b.levels,b.review,
+        return selected_levels(value,b.levels,b.review,
                                f'plans.{k}.core.{n}.levels',spec.get('part'))
     except (ValueError,TypeError):
         b.review.append(f'plans.{k}.core.{n} 层号范围无效，暂限于本模板')
@@ -204,7 +211,7 @@ def defaults(data,pack):
         name=row['plan']
         if not isinstance(plans.get(name),dict):
             plans[name]={}
-            notes.append('缺模板 '+name+'，按备料补外框')
+            notes.append(f'levels[{i}].plan 找不到模板 {name}，暂按备料补外框，请补 plans.{name} 或改 plan')
     for name,p in plans.items():
         if not isinstance(p,dict):continue
         if 'image' in p and not isinstance(p['image'],str):
@@ -226,7 +233,7 @@ def defaults(data,pack):
                     bounds.append(declare.poly(raw))
                 except Exception:pass
         box=pack.get('bounds')
-        p['outline']=list(sh.union_all(bounds).bounds) if bounds else [*box[0][:2],*box[1][:2]] if box else [0,0,1,1]
+        p['outline']=list(overlay.union_all(bounds).bounds) if bounds else [*box[0][:2],*box[1][:2]] if box else [0,0,1,1]
         notes.append(f'{name} 缺外框，暂按 {p["outline"]} 示意，请补 outline')
     return notes
 
@@ -270,7 +277,7 @@ def fit(b,l):
             p=layout['cells'][key[0]]['p']
             other=layout['cells'][key[1]]['p'] if key[1] else layout['plan']['out']
             from facade import parts as lines
-            segments[key]=list(lines(p.boundary.intersection(other.boundary)))
+            segments[key]=list(lines(overlay.intersection(p.boundary,other.boundary)))
         line=sh.LineString([a,c])
         candidates=[wall for wall in segments[key] if wall.distance(line.centroid)<.002
                     and wall.buffer(.002).covers(line)]
@@ -292,6 +299,9 @@ def fit(b,l):
             width=min(max(GRID,mm(hi-lo)),wall.length-2*margin)
             u=max(margin,min(lo,wall.length-margin-width))
             v=u+width
+        if v-u<.01 and o['other_space'] is None:
+            remove_opening(b,l,o,'斜墙端点收边后不足一厘米')
+            continue
         # 只在内核内保留墙参数的精确投影，XYZ 发布时统一上毫米格。
         pts=[list(wall.interpolate(t).coords[0]) for t in (u,v)]
         o['p1'],o['p2']=pts if x<y else pts[::-1]
@@ -361,7 +371,7 @@ def compile_building(b,plan,ws):
             code=issue.get('code')
             raw=issue.get('reason','')
             why=next((v.split('，')[0] for k,v in kernel.REASONS.items() if k in raw),
-                     kernel.HINTS.get(code,raw).split('，')[0])
+                     kernel.HINTS.get(code,'边界或开口几何无效').split('，')[0])
             refs=issue.get('opening_ids') or issue.get('space_ids') or [issue.get('opening_id') or issue.get('space_id') or issue.get('floor_id')]
             ref=refs[-1]
             if not ref:
@@ -398,7 +408,7 @@ def repair_floor(b,bid):
     fresh=network(group,shell)
     if fresh.keys()!=group.keys():return False
     shapes=[r['p'] for r in fresh.values()]
-    if not residual(shell.symmetric_difference(sh.union_all(shapes))):return False
+    if not residual(overlay.symmetric_difference(shell,overlay.union_all(shapes))):return False
     spaces=[dict(s,**declare.shape(fresh[s['id']]['p'])) for s in block['spaces']]
     blocks[bid]=dict(block,spaces=spaces)
     l['layout']=dict(layout,cells={**layout['cells'],**fresh},blocks=list(blocks.values()),
@@ -414,7 +424,7 @@ def network(cells,out):
     names=list(cells)
     shapes=[cells[n]['p'] for n in names]
     tree=sh.STRtree(shapes)
-    lines=sh.union_all([p.boundary for p in shapes]+[out.boundary],grid_size=GRID)
+    lines=overlay.union_all([p.boundary for p in shapes]+[out.boundary],grid_size=GRID)
     seen=set()
     while True:
         nodes={}
@@ -431,7 +441,7 @@ def network(cells,out):
             if isinstance(x,tuple):raise TypeError
             while (x,y) in nodes:x,y=nodes[x,y]
             return x,y
-        lines=sh.union_all(sh.get_parts(transform(move,lines)),grid_size=GRID)
+        lines=overlay.union_all(sh.get_parts(transform(move,lines)),grid_size=GRID)
     owned=defaultdict(list)
     for q in faces:
         pt=q.representative_point()
@@ -445,7 +455,7 @@ def network(cells,out):
     result={}
     for n in names:
         if not owned[n]:continue
-        p=sh.union_all(owned[n],grid_size=GRID)
+        p=overlay.union_all(owned[n],grid_size=GRID)
         group=sorted((t for q in parts(p) for t in split_holes(q)),key=lambda t:-t.area)
         for j,g in enumerate(group):
             k=n if not j else n+'_'+str(j+1)
@@ -467,7 +477,7 @@ def atria(b):
             if role_name(role)=='atrium' and p is not None:uses[k,n].append((l,p))
     for (k,n),items in uses.items():
         if any(abs(first['z']+first['height']-other['z'])<GRID and
-               p.symmetric_difference(q).area<=AREA for values in uses.values()
+               overlay.symmetric_difference(p,q).area<=AREA for values in uses.values()
                for l,p in items for m,q in values for first,other in ((l,m),(m,l))):
             plan=b.plans[k]
             plan['core'][n]=plan['rooms'].pop(n)
@@ -515,20 +525,20 @@ def retry_space(b,ref,reason,other=None):
     victim=None
     if ref not in done:
         done.add(ref)
-        mask=sh.union_all([cells[i]['p'] for i in peers])
+        mask=overlay.union_all([cells[i]['p'] for i in peers])
         if other:
             level,key=local(b,other)
             if level:mask=mask.union(level['layout']['cells'][key]['p'])
-        box=sh.box(*bad.bounds).intersection(shell).difference(mask)
-        choices=sorted(parts(box),key=lambda p:-p.intersection(bad).area)
-        if choices and not choices[0].equals(bad) and (other or residual(bad.difference(choices[0]))):
+        box=overlay.difference(overlay.intersection(sh.box(*bad.bounds),shell),mask)
+        choices=sorted(parts(box),key=lambda p:-overlay.intersection(p,bad).area)
+        if choices and not choices[0].equals(bad) and (other or residual(overlay.difference(bad,choices[0]))):
             cells[n]['p']=grid(choices[0])
             b.review.append(f'{ref} {reason}，已按外接矩形和相邻边裁剪')
         else:
             pieces=list(split_holes(bad))
             if len(pieces)==1:
                 q=grid(bad.simplify(.01))
-                if q.equals(bad) or not residual(q.symmetric_difference(bad)):
+                if q.equals(bad) or not residual(overlay.symmetric_difference(q,bad)):
                     return retry_space(b,ref,reason,other)
                 cells[n]['p']=q
             else:return retry_space(b,ref,reason,other)
@@ -536,9 +546,9 @@ def retry_space(b,ref,reason,other=None):
         candidates=[]
         for i in peers:
             p=cells[i]['p']
-            q=p.union(bad)
+            q=overlay.union(p,bad)
             if q.geom_type=='Polygon' and q.is_valid:
-                candidates.append((not cells[i]['core'],p.intersection(bad).length,i,q))
+                candidates.append((not cells[i]['core'],overlay.intersection(p,bad).length,i,q))
         if not candidates:return False
         _,_,neighbor,q=max(candidates)
         victim=cells.pop(n)
@@ -619,10 +629,10 @@ def separate(b):
         for prev,shape in known:
             if prev['part']==l['part']:continue
             if min(prev['z']+prev['height'],l['z']+l['height'])<=max(prev['z'],l['z'])+.001:continue
-            if out.intersection(shape).area>1e-9:cuts.append(shape)
+            if overlay.intersection(out,shape).area>1e-9:cuts.append(shape)
         if cuts:
-            mask=sh.union_all(cuts)
-            fresh=sh.difference(out,mask,grid_size=GRID)
+            mask=overlay.union_all(cuts)
+            fresh=overlay.difference(out,mask,grid_size=GRID)
             if fresh.area>.001 and fresh.geom_type in ('Polygon','MultiPolygon'):
                 ident=k,mask
                 if ident not in clipped:
@@ -670,7 +680,8 @@ def fallback_outline(b,k,p,err):
             p.pop('$ref',None)
             defaults(dict(plans={k:p},levels=[dict(id='G',plan=k,h=1)]),b.pack)
         out=b.outline(p['outline'])
-    b.review.append(f'plans.{k} 外框已取备用轮廓，原因 {err}')
+    from syntax import readable
+    b.review.append(f'plans.{k} 外框已取备用轮廓，'+readable(err,'请核角点和截面'))
     return grid(out)
 
 

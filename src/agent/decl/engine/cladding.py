@@ -61,6 +61,39 @@ def subtract(interval,cuts):
     return segments
 
 
+def bind_surfaces(b,l):
+    """按实际宿主匹配墙段。并排塔楼的同一横坐标可以有几条不同深度的墙。"""
+    result={}
+    for side,faces in getattr(b,'surfaces',{}).items():
+        j=int(side in 'EW')
+        low,high=l['z'],l['z']+l['height']
+        mid=(low+high)/2
+        active=[f for f in faces if f['z'][0]<high and low<f['z'][1]]
+        if not active:continue
+        for edge in l['layout']['walls'][side]:
+            x,X,_,p,q=edge
+            choices=[]
+            for f in active:
+                a,c=f['wall']
+                spans=f.get('pieces',[(f['z'][0],f['z'][1],a[j],c[j])])
+                shared=sum(max(0,min(X,v)-max(x,u)) for lo,hi,u,v in spans if lo<=mid<hi)
+                # 层中线偶尔正落在檐口空档。只有一部分层高存在的斜墙须有实际窗排佐证。
+                partial=shared<.45*(X-x)
+                if partial:
+                    if not f.get('boxes'):continue
+                    area=sum(max(0,min(X,v)-max(x,u))*max(0,min(high,hi)-max(low,lo))
+                             for lo,hi,u,v in spans)
+                    if area<.24*(X-x)*(high-low) or not any(
+                            min(high,p['z'][1])>max(low,p['z'][0]) and min(X,p['x'][1])>max(x,p['x'][0])
+                            for p in f['boxes']):continue
+                slope=(c[1-j]-a[1-j])/(c[j]-a[j])
+                if abs((q[1-j]-p[1-j])/(X-x)-slope)>.09:continue
+                distance=max(abs(t[1-j]-a[1-j]-(t[j]-a[j])*slope) for t in (p,q))
+                if distance<(.23 if partial else .55):choices.append((partial,distance,-shared,f['id']))
+            if choices:result[edge]=min(choices)[-1]
+    return result
+
+
 def expand(b,root):
     from prepare import read
     if b.pack.get('version') not in (6,7):
@@ -69,7 +102,9 @@ def expand(b,root):
     records=read(root/'rows.json') if (root/'rows.json').exists() else []
     pending=read(root/'pending.json') if (root/'pending.json').exists() and b.pack.get('mesh_frame') else []
     index={r['id']:r for r in records if 'boxes' in r}
-    boxes=[x for r in index.values() for x in r['boxes']]
+    boxes=[x for r in index.values() if 'wall' not in r for x in r['boxes']]
+    b.surfaces=defaultdict(list)
+    for old in b.pack.get('retired_rows',[]):index.setdefault(old['id'],old)
     snap(b,boxes+pending)
     review=[]
     audit=list(pending)
@@ -96,15 +131,32 @@ def expand(b,root):
         cuts=masks(manual)
         for name,r in index.items():
             if r['side']!=source:continue
-            for box in r['boxes']:
+            surface='wall' in r
+            if surface:
+                if source!=side:continue
+                # 普通直墙沿用四面底稿。仅局部复量或指定墙号时按深度分派。
+                if not (any('parent' not in p for p in r['boxes']) or
+                        any(n==name for n,_ in edits) or r.get('solid') or r.get('angled') and r['boxes']):continue
+                b.surfaces[side].append(r)
+            group=r['boxes']
+            if surface and not group:
+                # 无贴图的空墙也能由墙号启用。高度沿用所选层，绝不默认在灰面开窗。
+                j=int(side in 'EW')
+                x,X=[pt[j] for pt in r['wall']]
+                group=[holes._box(side,'curtain',x,X,*r['z'],.35)]
+                group[0]['default']='none'
+            for box in group:
                 for l,lo,hi in floors(box,b.levels):
                     k=l['id']
-                    token,purpose=edits.get((name,k),(box.get('default',box['kind']),None))
+                    edit=edits.get((name,k),edits.get((box.get('parent'),k)))
+                    token,purpose=edit or (box.get('default',box['kind']),None)
                     if token=='none':continue
                     if token=='band':token='window'
                     spans=subtract(box['x'],cuts[k])
-                    if spans and 'default' in box and (name,k) not in edits:
+                    if spans and 'default' in box and not edit and not surface:
                         review.append(name+'→'+token)
+                    shop=not edit and box.get('shop') and token in ('待认','open')
+                    if shop:token='curtain'
                     if token=='待认':continue
                     for x,X in spans:
                         if X-x<.22:continue
@@ -112,15 +164,24 @@ def expand(b,root):
                         use=purpose or {'open':'开放口','loading':'装卸','louver':'通风'}.get(token)
                         row=dict(side=side,selected={k},key=name,kind=kind,auto=True,confidence=box['confidence'],
                                  aperture='open' if token=='loading' else token,purpose=use)
+                        if surface:row['surface']=name
+                        if edit:row['edited']=True
+                        if shop:
+                            if box['default']=='open':
+                                manual.append(dict(row,kind='door',aperture='open',purpose='开放口',
+                                                   nonshop=True,door=[x,X],height=hi))
+                            row.update(shop=True,inferred='推断：沿街商铺或大堂的落地开口，待核店面')
+                        if box.get('inferred') and not edit:row['inferred']=box['reason']
                         if kind=='door':row.update(door=[x,X],height=hi)
                         else:
                             row.update({'from':x,'to':X})
                             if kind=='window':
+                                if surface and not r['boxes']:lo,hi=.23*l['height'],.77*l['height']
                                 row.update(window=[lo,hi],pitch=X-x,width=X-x,fit=False)
-                            elif not (name,k) in edits:
+                            elif not edit:
                                 row['glass_z']=[lo,hi]
                         manual.append(row)
-                        audit.append(dict(box,side=side,x=[x,X],z=[l['z']+lo,l['z']+hi]))
+                        if not surface:audit.append(dict(box,side=side,x=[x,X],z=[l['z']+lo,l['z']+hi]))
         gray=[]
         for l in b.levels:
             if any(min(c,l['z']+l['height'])-max(a,l['z'])>.48*l['height'] for a,c in b.pack.get('grey',{}).get(side,[])):
@@ -152,5 +213,6 @@ def audit(b,boxes):
     gaps=holes.missed(data,boxes)
     b.stats['missed']=gaps
     for d in gaps:
+        if d['kind']=='curtain':continue  # 与贴图缺口一起在 hints.glass_hints 排序
         item=json.dumps(d['item'],ensure_ascii=False,separators=(',',':'))
         b.review.append(f"未盖洞口 {d['area']:g}㎡，核图后可在 {d['side']} 加 "+item)

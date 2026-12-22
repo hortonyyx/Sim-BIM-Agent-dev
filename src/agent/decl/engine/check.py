@@ -1,4 +1,5 @@
 """Read-only source BIM audit. All coordinates in reports are model metres."""
+import overlay
 import argparse
 import json
 import math
@@ -107,7 +108,7 @@ def segments(p):
 def numbered(fid):
     return bool(re.fullmatch(r'G|F\d+',fid.split('~')[0]))
 
-def level_data(m,must,review,single=(),starts=()):
+def level_data(m,must,review,single=(),starts=(),extensions=()):
     spaces=m['spaces']
     polys={s['id']:sh.Polygon(s['polygon'],s.get('holes',[])) for s in spaces}
     if len(polys)!=len(spaces):
@@ -141,7 +142,7 @@ def level_data(m,must,review,single=(),starts=()):
         if not p.is_valid or p.area<=EPS or s['height']<=0:
             raise ValueError('无效空间 '+s['id'])
         role=s['role'].lower()
-        if role not in SHAFT and s['id'] not in accessible:
+        if role not in SHAFT and s['id'] not in accessible and s['id'] not in extensions:
             if s['id'] in single:
                 review.append(s['id']+' 整层单空间无门，未找到可通行核心筒，请核入口')
             elif s['height']<SHORT_HEAD and ROOF.match(s['floor_id']):
@@ -152,7 +153,7 @@ def level_data(m,must,review,single=(),starts=()):
             below=[q for q in spaces if q['role'].lower() in CORE and
                    (q['role'].lower() in SHAFT)==(role in SHAFT) and
                    abs(q['z_floor']+q['height']-s['z_floor'])<EPS]
-            if not any(p.intersection(polys[q['id']]).area>AREA_EPS for q in below):
+            if not any(overlay.intersection(p,polys[q['id']]).area>AREA_EPS for q in below):
                 must.append(f"{s['id']} 在 z={s['z_floor']:.2f} 以下无衔接")
     if isolated:
         must.append('没有门、洞口或开敞边  '+'，'.join(ranges(v)+':'+k for k,v in isolated.items()))
@@ -163,19 +164,19 @@ def level_data(m,must,review,single=(),starts=()):
         end=z+f['height']
         selected=[s for s in spaces if s['z_floor']<=z+EPS<s['z_floor']+s['height']]
         members=[polys[s['id']] for s in selected]
-        union=sh.union_all(members)
-        footprint=sh.union_all([sh.Polygon(r['footprint'],r.get('footprint_holes',[])) for r in fs])
-        gap=footprint.difference(union)
+        union=overlay.union_all(members)
+        footprint=overlay.union_all([sh.Polygon(r['footprint'],r.get('footprint_holes',[])) for r in fs])
+        gap=overlay.difference(footprint,union)
         if gap.area>AREA_EPS:
             must.append(f"{f['id']} 层内空缺 {gap.area:.2f}㎡，中心 {point(gap)}")
         if sum(p.area for p in members)-union.area>AREA_EPS:
             tree=sh.STRtree(members)
             for i,j in tree.query(members,predicate='intersects').T:
-                if i<j and members[i].intersection(members[j]).area>AREA_EPS:
+                if i<j and overlay.intersection(members[i],members[j]).area>AREA_EPS:
                     must.append(f"重叠 {selected[i]['id']} 与 {selected[j]['id']}")
         mid=[p for p,s in zip(members,selected) if s['z_floor']+s['height']>(z+end)/2]
         name=f['id'].split('~')[0]
-        lev.update(id=name,end=end,shape=sh.union_all(mid) if mid else union,spaces=selected,polys=members,
+        lev.update(id=name,end=end,shape=overlay.union_all(mid) if mid else union,spaces=selected,polys=members,
                    fp=sh.Polygon(f['footprint']),roof=bool(ROOF.match(name)),
                    opens=[o for o in m['openings'] if z-EPS<=min(v[2] for v in o['vertices'])<end-EPS])
     for a,b in zip(levels,levels[1:]):
@@ -214,7 +215,7 @@ def registration(mesh,m,pack,levels,must):
             p=affinity.rotate(prep.polygon(main),yaw,origin=(0,0))
             dx,dy=sample.centroid.x-p.centroid.x,sample.centroid.y-p.centroid.y
             trial=affinity.translate(affinity.rotate(prep.polygon(rows[0]),yaw,origin=(0,0)),dx,dy)
-            candidates.append((trial.intersection(levels[0]['shape']).area,yaw,dx,dy))
+            candidates.append((overlay.intersection(trial,levels[0]['shape']).area,yaw,dx,dy))
         _,angle,dx,dy=max(candidates)
         dz=levels[0]['z']
     else:
@@ -249,15 +250,15 @@ def compare(levels,rows,must):
             continue
         actual=l['shape']
         l['mesh']=ref
-        bad.append(actual.intersection(ref).area/actual.union(ref).area<IOU_BAD and
+        bad.append(overlay.intersection(actual,ref).area/overlay.union(actual,ref).area<IOU_BAD and
                    actual.centroid.distance(ref.centroid)>SHIFT_M)
         for label,a,b in [('模多',actual,ref),('网多',ref,actual)]:
-            diff=a.difference(b)
+            diff=overlay.difference(a,b)
             for core in sh.get_parts(diff.buffer(-DEPTH/2,join_style=2)):
-                part=core.buffer(DEPTH/2,join_style=2).intersection(diff)
+                part=overlay.intersection(core.buffer(DEPTH/2,join_style=2),diff)
                 if part.geom_type!='Polygon':
                     continue
-                if part.area<DIFF_AREA or part.difference(b.buffer(DEPTH)).area<AREA_EPS:
+                if part.area<DIFF_AREA or overlay.difference(part,b.buffer(DEPTH)).area<AREA_EPS:
                     continue
                 # Measure depth normal to the nearest side; width along it.
                 c=part.centroid
@@ -266,7 +267,7 @@ def compare(levels,rows,must):
                 offsets=dict(South=abs(y-v),North=abs(Y-V),East=abs(X-U),West=abs(x-u))
                 side=min(offsets,key=offsets.get)
                 width,depth=(X-x,Y-y) if side in ('North','South') else (Y-y,X-x)
-                old=next((h for h in hits if h['label']==label and h['part'].intersection(part).area>
+                old=next((h for h in hits if h['label']==label and overlay.intersection(h['part'],part).area>
                           MATCH_AREA*max(h['part'].area,part.area)),None)
                 if old:
                     old['ids'].append(l['id'])
@@ -373,7 +374,7 @@ def drawing_review(path,levels):
     pts=sh.get_coordinates(l['fp']) @ basis.T
     lo,hi=pts.min(0),pts.max(0)
     # Resolve rectangular symmetry by comparing model interior lines with image ink.
-    walls=sh.union_all([p.boundary for p in l['polys']]).difference(l['shape'].boundary)
+    walls=overlay.difference(overlay.union_all([p.boundary for p in l['polys']]),l['shape'].boundary)
     samples=sh.get_coordinates(sh.line_interpolate_point(walls,np.arange(0,walls.length,.15)))
     dist=prep.nd.distance_transform_edt(np.asarray(im.convert('L'))>190)
     best=None
@@ -406,7 +407,7 @@ def drawing_review(path,levels):
             plan['openings'].append(dict(id=o['id'],kind=o['kind'],p1=px(a),p2=px(b)))
     report=drawing_differences(Image.open(path),plan)
     supported=walls.buffer(WALL_NEAR)
-    stairs=sh.union_all([p for s,p in zip(l['spaces'],l['polys']) if s['role']=='stairwell'])
+    stairs=overlay.union_all([p for s,p in zip(l['spaces'],l['polys']) if s['role']=='stairwell'])
     hits=[]
     for r in report['items']:
         if r['type'] not in ('undeclared_wall_line','declared_divider_with_little_ink'):
@@ -419,7 +420,7 @@ def drawing_review(path,levels):
             continue
         line=sh.LineString([a,b])
         if r['type']=='undeclared_wall_line':
-            if line.intersection(supported.union(stairs)).length>=SUPPORT*line.length:
+            if overlay.intersection(line,overlay.union(supported,stairs)).length>=SUPPORT*line.length:
                 continue
         else:
             trace=np.linspace(p,q,100)
@@ -442,16 +443,16 @@ def drawing_review(path,levels):
             p,q=[(at,k) if vertical else (k,at) for k in (cols.start,cols.stop-1)]
             a,b=world(*p),world(*q)
             line=sh.LineString([a,b])
-            if line.intersection(l['fp'].buffer(-WALL_NEAR)).length<TRACE_M-WALL_NEAR:
+            if overlay.intersection(line,l['fp'].buffer(-WALL_NEAR)).length<TRACE_M-WALL_NEAR:
                 continue
-            if line.intersection(supported).length>=SUPPORT*line.length:
+            if overlay.intersection(line,supported).length>=SUPPORT*line.length:
                 continue
-            free=line.intersection(l['fp']).difference(supported.union(stairs))
+            free=overlay.difference(overlay.intersection(line,l['fp']),overlay.union(supported,stairs))
             if free.is_empty or max(t.length for t in sh.get_parts(free))<TRACE_M:
                 continue
             if mask[at,cols].mean()<SUPPORT:
                 continue
-            if any(line.intersection(sh.LineString([world(*u),world(*v)]).buffer(WALL_NEAR)).length
+            if any(overlay.intersection(line,sh.LineString([world(*u),world(*v)]).buffer(WALL_NEAR)).length
                    >=SUPPORT*line.length for _,u,v,_ in hits):
                 continue
             hits.append((line.length,p,q,f"{path.name} 对 {l['id']} 图有长线（可含虚线） {a}–{b}"))

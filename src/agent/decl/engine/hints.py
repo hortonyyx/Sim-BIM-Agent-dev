@@ -1,4 +1,5 @@
 """Advisory only. All comparisons use final geometry in metres."""
+import overlay
 from pathlib import Path
 import numpy as np
 from rows import raster
@@ -34,7 +35,7 @@ def compare(strokes,edges,outline,ink=None,details=(),margin=.65):
             for i,j in intervals:
                 if j-i<1.3: continue
                 seg=sh.LineString([[x,t][::1-2*d] for t in (i,j)])
-                for part in sh.get_parts(seg.intersection(interior)):
+                for part in sh.get_parts(overlay.intersection(seg,interior)):
                     if part.length>=1.3: leftover.append(part)
         return leftover
     def rank(parts,reverse=False):
@@ -130,6 +131,30 @@ def uncovered(glass,bright,apertures):
             wrong.append((sum(a.size for a in samples)*STEP**2,min(spans)[0]*STEP,max(spans)[1]*STEP,u*STEP,v*STEP))
     return gaps,wrong
 
+def glass_hints(b,found):
+    """合并洞口审查和贴图提示。每个区间只给一次操作，保留全部原始统计。"""
+    import json
+    candidates=[]
+    for gap in b.stats.get('missed',[]):
+        if gap['kind']!='curtain':continue
+        item=gap['item']
+        candidates.append((gap['area'],gap['side'],item['from'],item['to'],*gap['z'],item))
+    for area,x,X,z,Z,side in found:
+        floors=[l['id'] for l in b.levels if min(Z,l['z']+l['height'])-max(z,l['z'])>.38*l['height']]
+        if not floors:continue
+        candidates.append((area,side,x,X,z,Z,{'levels':floors,'curtain':True,'from':x,'to':X}))
+    suggestions=[]
+    accepted=[]
+    for area,s,x,X,z,Z,item in sorted(candidates,key=lambda t:-t[0]):
+        if any(s==side and min(X,r)-max(x,l)>.65*(X-x) and min(Z,v)-max(z,u)>.65*(Z-z)
+               for side,l,r,u,v in accepted):continue
+        code=json.dumps(item,ensure_ascii=False,separators=(',',':'))
+        accepted.append((s,x,X,z,Z))
+        suggestions.append(f"{s}-G{len(accepted)} 约{area:g}㎡ Z{z:g}–{Z:g} 核图后在 {s} 加 {code}")
+        if len(suggestions)==3:break
+    if suggestions:b.review.insert(0,'疑似漏玻璃 '+' / '.join(suggestions))
+
+
 def facades(b,root,scene,sides):
     hits=[[],[]]
     # A chamfer has two visible projections. Do not report its return as missing.
@@ -157,8 +182,10 @@ def facades(b,root,scene,sides):
         if not group: continue
         top=sorted(group,reverse=True)
         b.stats[label]=top
+        if label=='疑似漏玻璃':continue
         b.review.insert(0,label+' '+'，'.join(f"{s} {'Y' if s in 'EW' else 'X'}{x:g}–{X:g} Z{z:g}–{Z:g} 约{area:.0f}㎡"
                                       for area,x,X,z,Z,s in top))
+    glass_hints(b,hits[0])
 
 
 def edge_fit(root,bounds,side,face,opening,z,images):

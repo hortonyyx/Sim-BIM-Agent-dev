@@ -1,4 +1,5 @@
 """按实际楼面取截面，保留声明的模板名和出处。"""
+import overlay
 from collections import defaultdict
 import shapely as sh
 import prepare
@@ -45,7 +46,7 @@ def regularize(out,trim=False):
         if not inside.is_empty:
             simple=inside.buffer(.15,join_style=2).simplify(.008)
             if (len(sh.get_parts(simple))==len(sh.get_parts(out))
-                and simple.symmetric_difference(out).area<.01*out.area
+                and overlay.symmetric_difference(simple,out).area<.01*out.area
                 and sh.hausdorff_distance(simple,out)>1):
                 out=sh.set_precision(simple,.001)
     if out.minimum_clearance>=.01:return out
@@ -65,7 +66,7 @@ def clean(out,keep_islands=False):
         if core.is_empty or (p.interiors and 2*p.area<p.length and core.area<.1*p.area):continue
         kept.append(p)
     if len(kept)==len(sh.get_parts(out)):return out
-    return sh.union_all(kept)
+    return overlay.union_all(kept)
 
 def assign(b):
     import check
@@ -129,13 +130,13 @@ def assign(b):
                 # 手绘附楼、地下室保留独立体量。屋面和网格相交时只留实心部分。
                 roof=is_roof(l)
                 # 窄环在大天台上可能连 5% 都不到，内环覆盖范围仍属于有网格依据的屋面。
-                cover=sh.union_all([sh.Polygon(a.exterior) for a in sh.get_parts(raw)]) if roof else raw
-                if cover.intersection(manual).area<.05*manual.area:
+                cover=overlay.union_all([sh.Polygon(a.exterior) for a in sh.get_parts(raw)]) if roof else raw
+                if overlay.intersection(cover,manual).area<.05*manual.area:
                     inferred[k].append(l['id'])
                     continue
                 if roof:
                     other=[a for a in sh.get_parts(manual) if a.disjoint(cover)]
-                    solid=sh.union_all([a for a in sh.get_parts(manual.intersection(q)) if a.area>1e-6]+other)
+                    solid=overlay.union_all([a for a in sh.get_parts(overlay.intersection(manual,q)) if a.area>1e-6]+other)
                     if solid.is_empty:
                         omit.append(l)
                         thin.add(k)
@@ -151,7 +152,7 @@ def assign(b):
                         b.review.append(f"外形 {key} 屋面按实心截面收边，露天 {manual.area-solid.area:.1f}㎡ 不作房间")
                         continue
                 if q.is_empty:continue
-                diff=manual.symmetric_difference(q).area/q.area
+                diff=overlay.symmetric_difference(manual,q).area/q.area
                 drift=sh.hausdorff_distance(manual.boundary,q.boundary,densify=.25)
                 if diff>.05 or drift>1.5:
                     errors[k,tuple(row['z']),round(diff,3),round(drift,2)].append((l['id'],z))
@@ -167,7 +168,7 @@ def assign(b):
                 z=sum(other['z'])/2
                 q=section(other)[1]
                 b.review.append(f"外形 {l['id']} 中部仅余窄条，借用相邻闭合截面 mesh@{z:g}，请看立面核实")
-            if variants and q.symmetric_difference(variants[-1][0]).area<=.015*q.area and sh.hausdorff_distance(
+            if variants and overlay.symmetric_difference(q,variants[-1][0]).area<=.015*q.area and sh.hausdorff_distance(
                     q.boundary,variants[-1][0].boundary,densify=.25)<.45:
                 l['template']=variants[-1][1]
                 continue
@@ -211,10 +212,10 @@ def filter_parts(b):
         ref=p['raw'].get('core')
         if isinstance(ref,str):explicit.extend(q for _,q in b.plans.get(ref,{}).get('core',{}).values())
         for a in parts[1:]:
-            if a.area>20 or any(a.intersection(q).area>.01 for q in explicit):
+            if a.area>20 or any(overlay.intersection(a,q).area>.01 for q in explicit):
                 keep.append(a)
             else:removed.append((k,a.area))
-        if len(keep)<len(parts):p['out']=sh.union_all(keep)
+        if len(keep)<len(parts):p['out']=overlay.union_all(keep)
     if removed:
         b.review.append(f"外形已去掉 {len(removed)} 个离开主体的独立小块（≤20㎡），涉及 "+
             '、'.join(dict.fromkeys(k for k,_ in removed))+'，需要时用房间点名或显式 outline')

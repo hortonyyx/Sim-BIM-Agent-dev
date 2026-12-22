@@ -1,4 +1,5 @@
 """在实际共墙上找单元门，并从首层入口核对通路。"""
+import overlay
 from collections import defaultdict
 import heapq
 import numpy as np
@@ -44,12 +45,106 @@ def swing(gray,inv,wall):
                     best=float(score[i]),wall.interpolate(middle[valid][i]),float(radius)
     return best
 
+def unit(c):
+    return c['role'].split('.')[0] in UNIT or role_name(c['role']) in OLD
+
+def upper(c):
+    return c.get('over') or c.get('above')
+
+def routes(layout):
+    """从梯井向公共空间作广度搜索。记录实际可装门的共墙，不借道单元。"""
+    if 'routes' in layout:return layout['routes']
+    from declare import core_use
+    from facade import parts
+    cells=layout['cells']
+    halls=[s for s,c in cells.items() if not upper(c) and role_name(c['role']) in HALL]
+    hubs=[s for s,c in cells.items() if not upper(c) and core_use(c['role']) in ('stairwell','lift')]
+    layout['has_halls']=bool(halls)
+    walkable=[s for s in halls if not cells[s]['p'].buffer(-.39).is_empty]
+    paths={}
+    # 单层无井梯的旧稿仍可走地面大厅。楼内漏画井梯时不能据此认定走廊可达。
+    if not hubs and not layout.get('require_hub'):
+        paths={s:None for s in walkable}
+    queue=sorted(hubs,key=lambda s:core_use(cells[s]['role'])=='lift')
+    for t in queue:
+        q=cells[t]['p']
+        for s in walkable:
+            if s in paths:continue
+            p=cells[s]['p']
+            if not p.intersects(q):continue
+            edge=sh.line_merge(overlay.intersection(p,q)).simplify(.0001)
+            w=max(parts(edge),key=lambda e:e.length,default=None)
+            if w is None or w.length<.8-1e-7:continue
+            paths[s]=(t,w)
+            queue.append(s)
+    layout['routes']=paths
+    layout['isolated']=set(halls)-paths.keys()
+    return paths
+
+def open_halls(layout,pairs,root,cache):
+    """走廊、大堂、电梯厅相邻，图上没画墙的那一段就是敞开的。写明有门的不动。"""
+    from facade import parts
+    cells=layout['cells']
+    plan=layout['plan']
+    doors=[set(r[:2]) for r in plan['raw'].get('doors',[]) if isinstance(r,list) and len(r)>2 and all(isinstance(v,str) for v in r[:2])]
+    halls=[s for s,c in cells.items() if not upper(c) and role_name(c['role']) in HALL
+           and c['role'] not in ('circulation.vestibule','circulation.refuge')]
+    c=plan.get('c')
+    source=None
+    if c and (root/c['file']).is_file():
+        import paper
+        if c['file'] not in cache:
+            with Image.open(root/c['file']) as pic:cache[c['file']]=np.asarray(pic.convert('L'))
+        source=cache[c['file']],np.linalg.inv(paper.matrix(c))
+    def gaps(line):
+        """沿线每 8 厘米看一次，两侧 20 厘米内没有深色笔画的连续段。"""
+        n=max(2,round(line.length/.08))
+        pts=np.array([line.interpolate(t).coords[0] for t in np.linspace(0,line.length,n)])
+        if source is None:return [line]
+        gray,inv=source
+        u=pts[-1]-pts[0]
+        side=np.array([-u[1],u[0]])/max(np.hypot(*u),1e-9)
+        xy=pts[:,None,:]+side*np.linspace(-.2,.2,9)[:,None]
+        px=np.rint(xy@inv[:2,:2].T+inv[:2,2]).astype(int)
+        ink=(gray[px[...,1].clip(0,len(gray)-1),px[...,0].clip(0,gray.shape[1]-1)]<140).any(1)
+        found=[]
+        i=0
+        while i<n:
+            j=i
+            while j<n and not ink[j]:j+=1
+            a,b=line.length*i/(n-1),line.length*max(i,j-1)/(n-1)
+            # 两端碰到墙角的笔画不算隔断。
+            if a<.35:a=0
+            if line.length-b<.35:b=line.length
+            if j>i and b-a>=.9:found.append(sh.LineString([line.interpolate(a),line.interpolate(b)]))
+            i=j+1
+        return found
+    for i,s in enumerate(halls):
+        for t in halls[i+1:]:
+            if (s,t) in pairs or (t,s) in pairs:continue
+            names=[{cells[v]['base'],cells[v].get('local')} for v in (s,t)]
+            if any(d&names[0] and d&names[1] for d in doors):continue
+            try:edge=overlay.intersection(cells[s]['p'],cells[t]['p'])
+            except sh.errors.GEOSException:continue
+            if edge.length<.9:continue
+            found=[g for w in parts(sh.line_merge(edge).simplify(.0001)) if w.length>=.9-1e-7 for g in gaps(w)]
+            if found:pairs[s,t]=found
+
+def connect_halls(layout,opens,door):
+    paths=routes(layout)
+    existing={frozenset((o['space'],o['other_space'])) for o in opens if o['kind'] in ('door','open')}
+    for s,via in paths.items():
+        if not via:continue
+        t,w=via
+        if role_name(layout['cells'][t]['role'])=='shaft':continue
+        if frozenset((s,t)) not in existing:door(s,t,w)
+
 def unit_doors(layout,opens,door,root,cache):
     from facade import parts
     cells=layout['cells']
     if 'unit_doors' not in layout:
         proposals=layout['unit_doors']={}
-        halls=[t for t,u in cells.items() if role_name(u['role']) in HALL]
+        halls=routes(layout)
         c=layout['plan'].get('c')
         source=None
         if c and (root/c['file']).is_file():
@@ -58,11 +153,11 @@ def unit_doors(layout,opens,door,root,cache):
                 with Image.open(root/c['file']) as pic:cache[c['file']]=np.asarray(pic.convert('L'))
             source=cache[c['file']],np.linalg.inv(paper.matrix(c))
         for s,u in cells.items():
-            if u['role'].split('.')[0] not in UNIT and role_name(u['role']) not in OLD:continue
+            if upper(u) or not unit(u):continue
             choices=[]
             for t in halls:
                 if t==s:continue
-                shared=u['p'].intersection(cells[t]['p'])
+                shared=overlay.intersection(u['p'],cells[t]['p'])
                 if shared.length<.9-1e-7:continue
                 for wall in parts(sh.line_merge(shared).simplify(.0001)):
                     if wall.length<.9-1e-7:continue
@@ -77,8 +172,8 @@ def unit_doors(layout,opens,door,root,cache):
     for o in opens:
         s,t=o['space'],o['other_space']
         if t is None or o['kind'] not in ('open','door'):continue
-        if role_name(cells[t]['role']) in HALL:linked.add(s)
-        if role_name(cells[s]['role']) in HALL:linked.add(t)
+        if t in layout['routes']:linked.add(s)
+        if s in layout['routes']:linked.add(t)
     for s,(_,_,t,wall,arc) in layout['unit_doors'].items():
         if s not in linked:
             if arc:door(s,t,wall,arc[1],arc[2],arc=True)
@@ -105,13 +200,14 @@ def connect(b,level,door,note):
         else:walls[s][t]=walls[t][s]=None
     if not entry:return
     start=max(doors or entry,key=lambda s:(roles[s]=='lobby',roles[s]=='corridor',cells[s]['p'].area,s))
-    keys=[s for s in cells if roles[s] not in ('shaft','atrium','plenum','attic')]
+    keys=[s for s in cells if not upper(cells[s]) and roles[s] not in ('shaft','atrium','plenum','attic')]
     polygons=[cells[s]['p'] for s in keys]
     for i,j in zip(*sh.STRtree(polygons).query(polygons)):
         if i>=j:continue
         s,t=keys[i],keys[j]
-        if t in walls[s]:continue
-        wall=max(parts(polygons[i].intersection(polygons[j])),key=lambda w:w.length,default=None)
+        if t in walls[s] or s in level['layout']['isolated'] or t in level['layout']['isolated']:continue
+        if level['layout']['has_halls'] and (unit(cells[s]) or unit(cells[t])) and roles[s] not in HALL and roles[t] not in HALL:continue
+        wall=max(parts(overlay.intersection(polygons[i],polygons[j])),key=lambda w:w.length,default=None)
         if wall and wall.length>=.8:walls[s][t]=walls[t][s]=wall
     queue=[(0,start)]
     dist={start:0}

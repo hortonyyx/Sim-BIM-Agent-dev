@@ -1,4 +1,5 @@
 """Facade coordinates always increase with world X (S,N) or Y (E,W)."""
+import overlay
 import math
 from collections import defaultdict
 import numpy as np
@@ -251,7 +252,7 @@ def walls(layout,robust=False):
     exterior=out.exterior if out.geom_type=='Polygon' else sh.MultiLineString([p.exterior for p in out.geoms])
     result={s:[] for s in SIDES}
     for sid,r in layout['cells'].items():
-        edges=list(parts(r['p'].boundary.intersection(exterior)))
+        edges=list(parts(overlay.intersection(r['p'].boundary,exterior)))
         if robust:
             # 斜边被房间切开后共线判断偶尔只返回交点。直墙保留原分段。
             for line in parts(r['p'].boundary):
@@ -259,7 +260,7 @@ def walls(layout,robust=False):
                 if min(abs(x-y) for x,y in zip(a,c))<1e-7:continue
                 if any(exterior.distance(sh.Point(p))>1e-7 for p in (a,c)) or exterior.distance(line.centroid)>1e-7:continue
                 if not any(e.distance(line.centroid)<1e-7 for e in edges):
-                    edges.extend(parts(line.difference(sh.union_all(edges))) if edges else [line])
+                    edges.extend(parts(overlay.difference(line,overlay.union_all(edges))) if edges else [line])
         for line in edges:
             a,b=line.coords
             s=check.wall_side(a,b,out)[0]
@@ -334,6 +335,63 @@ def directed(layout,wall):
                 result.append((x,y,name,on_wall(x),on_wall(y)))
     return result
 
+def commercial(cell):
+    role=cell['role']
+    return role.split('.')[0] in ('retail','dining') or role_name(role) in ('retail','lobby','restaurant')
+
+
+def storefronts(cells,opens,ranking):
+    """按房间切玻璃，转角择宽面。沿街多店共用一个房间时，分开处理隔墙两侧。"""
+    served={o['space'] for o in opens if o['other_space'] is None and (o['kind']=='door'
+            or o['kind']=='open' and ranking.get(o['id'],{}).get('purpose') not in ('装卸','通风'))}
+    choices=defaultdict(list)
+    for o in opens:
+        sid=o['space']
+        if sid in served or o['other_space'] is not None:continue
+        r=ranking.get(o['id'],{})
+        explicit=any(word in (r.get('purpose') or '') for word in ('店','铺','舖','大堂','门厅','門廳'))
+        if not commercial(cells[sid]) and not r.get('shop') and not (
+                explicit and cells[sid]['role'] in ('unknown','circulation.general')):continue
+        if r.get('aperture') not in ('curtain','window') or o['z'][0]>.35 or o['z'][1]<2.05:continue
+        wall=sh.LineString([o['p1'],o['p2']])
+        if wall.length>=1.28:choices[sid].append((wall,o,r))
+    for sid,items in choices.items():
+        lobby=role_name(cells[sid]['role'])=='lobby'
+        chosen=[]
+        for wall,o,r in sorted(items,key=lambda item:-item[0].length):
+            if chosen and (lobby or wall.length<3 or r['side']!=chosen[0][1] or
+                           any(wall.distance(prev)<1.5 for prev,_ in chosen)):continue
+            chosen.append((wall,r['side']))
+            width=min(1.5 if lobby else 1.1,wall.length-.24)
+            line=sh.LineString([wall.interpolate((wall.length+sign*width)/2) for sign in (-1,1)])
+            yield sid,line,min(2.35,o['z'][1]),r
+
+
+def pillars(layout):
+    """找外突短柱的柱头及两侧短边。凹门斗、房间切段和单个折角不算柱。"""
+    mask=set()
+    outer=layout['plan']['out'].simplify(.01)
+    for poly in sh.get_parts(outer):
+        ring=list(poly.exterior.coords)[:-1]
+        sign=1 if poly.exterior.is_ccw else -1
+        for i,a in enumerate(ring):
+            b=ring[(i+1)%len(ring)]
+            p,q=ring[i-1],ring[(i+2)%len(ring)]
+            w=math.dist(a,b)
+            h=math.dist(p,a)
+            if w>2.65 or not .3<h<3.25 or abs(math.dist(b,q)-h)>.15:continue
+            def turn(u,v):
+                return sign*((a[0]-u[0])*(b[1]-v[1])-(a[1]-u[1])*(b[0]-v[0]))
+            if min(turn(p,a),turn(b,q))<.95*w*h:continue
+            if abs(math.dist(p,q)-w)>.15:continue
+            for start,end in ((p,a),(a,b),(b,q)):
+                side=check.wall_side(start,end,outer)[0]
+                strip=sh.LineString([start,end]).buffer(.025)
+                for edge in layout['walls'][side]:
+                    if strip.covers(sh.LineString(edge[-2:])):mask.add(edge)
+    return mask
+
+
 def openings(b,root):
     resolve_candidates(b,root)
     b.aperture_details={}
@@ -355,6 +413,7 @@ def openings(b,root):
         if 'walls' not in layout:
             layout['walls']=walls(layout,b.pack.get('version') in (6,7))
             layout['projected']=projected(layout['walls'])
+        surfaces=cladding.bind_surfaces(b,l)
         cells=layout['cells']
         opens=l['opens']=[]
         ranking={}
@@ -369,6 +428,7 @@ def openings(b,root):
         outdoor=set()
         numbered=[v for v in b.levels if check.numbered(v['id'])]
         ground=min(numbered or b.levels,key=lambda v:v['z'])
+        posts=pillars(layout) if l is ground and b.pack.get('version') in (6,7) else set()
         if l is ground:
             for side,edges in layout['walls'].items():
                 for x,y,sid,a,c in edges:
@@ -390,7 +450,7 @@ def openings(b,root):
                 height=l['height']
                 key=k+' '+r['key']
                 wall=r.get('wall')
-                doors=door_spans.setdefault(wall,[])
+                doors=door_spans.setdefault(r.get('surface',wall),[])
                 if kind=='door':
                     intervals=[r['door']]
                     z=[0,r.get('height',min(2.4,height))]
@@ -414,6 +474,9 @@ def openings(b,root):
                         if not r.get('exact'):wall=snap_wall(layout,wall)
                         if wall!=r['wall']: note(path+'.wall',f'已吸到最近外墙 {wall}')
                     edges=directed(layout,wall) if wall else row_edges(layout,side,intervals)
+                    if r.get('auto') and (surfaces or r.get('surface')):
+                        edges=[e for e in edges if surfaces.get(e)==r.get('surface')]
+                        if not edges:continue
                 except InputError as e:
                     if not r.get('auto'):rescue.skipped(b,l,r,str(e))
                     continue
@@ -440,6 +503,13 @@ def openings(b,root):
                     pieces=[]
                     avoided=False
                     for x,y,sid,a,c in edges:
+                        if r.get('shop') or r.get('nonshop'):
+                            role=cells[sid]['role']
+                            shop=l is ground and (commercial(cells[sid]) or role.startswith('industrial.')
+                                or (role in ('circulation.general','unknown') and end-start<7
+                                    and any(commercial(cell) for cell in cells.values())))
+                            if shop!=bool(r.get('shop')):continue
+                        if r.get('auto') and kind=='curtain' and not r.get('edited') and (x,y,sid,a,c) in posts:continue
                         if sid in outdoor or (kind=='curtain' and role_name(cells[sid]['role'])=='shaft'): continue
                         intervals2=[(max(x,start),min(y,end),*z)]
                         if kind in ('window','curtain'):
@@ -470,6 +540,8 @@ def openings(b,root):
                                 placed.setdefault(f"{r['key']} 落在{label} {endpoints}",[]).append(k)
                             ev=evidence(('mesh: ' if b.pack['bounds'] else 'inference: ')+face+' '+r['key'],
                                         '按立面标尺投到外墙并按宿主切分','中' if b.pack['bounds'] else '低')
+                            if r.get('inferred'):
+                                ev=evidence('inference: '+face+' '+r['key'],r['inferred'],'低')
                             aperture=r['aperture']
                             # 旧 SDK 只接受三种几何，百叶用不可判通行的洞口核宿主，发布前还原。
                             proxy={'curtain':'window','louver':'open'}.get(aperture,aperture)
@@ -496,7 +568,15 @@ def openings(b,root):
                     if kind=='curtain' and pieces: l['curtains']+=1
                     if len(pieces)>1:
                         b.stats['cuts'].append([key,kind,round(end-start,4),round(total,4),len(pieces)])
-                if kind=='door': doors.extend((i,j,*z,r['aperture']=='open') for i,j in intervals)
+                if kind=='door' and not r.get('nonshop'): doors.extend((i,j,*z,r['aperture']=='open') for i,j in intervals)
+        if l is ground:
+            for sid,line,h,r in storefronts(cells,opens,ranking):
+                side=r['side']
+                add(sid,None,line,[0,h],'door',evidence('inference: '+SIDES[side]+' '+r['key'],
+                    '推断：首层店铺或大堂有落地玻璃，未见对外门','低'))
+                ranking[opens[-1]['id']]=dict(kind='door',key=r['key'],storefront=True)
+                connected.add(sid)
+                note('facades.'+side,f'{sid} 在 {r["key"]} 玻璃内推断对外门，宽 {line.length:g} 米')
         def external(required=None):
             def free(side,start,end):
                 from cladding import subtract
@@ -508,7 +588,8 @@ def openings(b,root):
                      for side,edges in layout['walls'].items() for start,end,s,p,q in edges
                      for left,right in free(side,start,end)
                      for a,c in [[tuple(u+(v-u)*(x-start)/(end-start) for u,v in zip(p,q)) for x in (left,right)]]
-                     if (s==required if required else role_name(cells[s]['role'])!='shaft')]
+                     if not access.upper(cells[s]) and s not in isolated
+                     and (s==required if required else role_name(cells[s]['role'])!='shaft')]
             if not options: return False
             _,_,length,s,a,c,side=max(options)
             wall=sh.LineString([a,c])
@@ -520,9 +601,18 @@ def openings(b,root):
             connected.add(s)
             note('facades.'+side,f'{s} 无可用入口，已在外墙补门，请核门位')
             return True
+        layout['require_hub']=len(b.levels)>1
+        access.routes(layout)
+        isolated=layout['isolated']
         missing_entry=l is ground and not connected
         placements=set()
         def door(s,t,wall,pt=None,width=1,arc=False):
+            if access.upper(cells[s]) or access.upper(cells[t]):
+                note(f"plans.{l['template']}.doors",f'{s} 与 {t} 一侧通高无楼板，已略过此门')
+                return
+            if (s in isolated and access.unit(cells[t])) or (t in isolated and access.unit(cells[s])):
+                note(f"plans.{l['template']}.doors",f'{s} 与 {t} 所接走廊不通井梯，已略过此门')
+                return
             if width<=0:raise InputError('门宽须大于零')
             size=min(width,wall.length*.9)
             pos=wall.project(pt) if pt is not None else wall.length/2
@@ -540,6 +630,9 @@ def openings(b,root):
             connected.update([s,t])
             b.stats['doors'].append([k,s,t,list(line.centroid.coords[0])])
         virtual=dashed(layout,note,l['template'])
+        if 'halls_open' not in layout:
+            layout['halls_open']=True
+            access.open_halls(layout,virtual,root,scans)
         for (s,t),segments in virtual.items():
             for line in segments:
                 add(s,t,line,[0,l['height']],'open',evidence('inference: dashed','按声明设虚边界','中'))
@@ -558,13 +651,13 @@ def openings(b,root):
                     import paper
                     pt=paper.geometry(layout['plan']['transform'],pt)
                 options=[(seg.distance(pt),i,j,seg) for i,u in cells.items() if named(u,s)
-                         for j,v in cells.items() if named(v,t) for seg in parts(u['p'].intersection(v['p']))]
+                         for j,v in cells.items() if named(v,t) for seg in parts(overlay.intersection(u['p'],v['p']))]
                 if not options:
                     shapes=[]
                     for name in (s,t):
                         group=[v['p'] for v in cells.values() if v['base']==name]
                         if not group: raise InputError(f'{name} 不在本层，请核房名和 core.levels')
-                        shapes.append(sh.union_all(group))
+                        shapes.append(overlay.union_all(group))
                     gap=shapes[0].distance(shapes[1])
                     raise InputError(f'两房无共墙，最近相距 {gap:.3f}m，请核吸附后的边界和核心筒位置')
                 dist,i,j,seg=min(options,key=lambda x:x[0])
@@ -576,20 +669,25 @@ def openings(b,root):
                 door(i,j,seg,pt,num(width[0]) if width else 1)
             except Exception as e: note(path,syntax.readable(e,'请写相邻房名和共墙坐标'),True)
         if missing_entry and not external(): note('facades','找不到首层可用外墙，请指定入口房间和 door',True)
+        access.connect_halls(layout,opens,door)
         access.unit_doors(layout,opens,door,root,scans)
         # Shared layouts have identical adjacency. Connectivity still depends on this floor's doors.
         neighbours=layout.setdefault('neighbours',{})
         for s,u in sorted(cells.items(),key=lambda x:x[1]['rest']):
-            if s in connected or role_name(u['role'])=='shaft': continue
+            if s in connected or access.upper(u) or role_name(u['role'])=='shaft': continue
+            if s in isolated:
+                note(f"plans.{l['template']}.rooms",f'{s} 不通井梯，请核走廊边界和用途')
+                continue
             if s not in neighbours:
                 def candidates():
                     for t,v in cells.items():
-                        if t==s: continue
+                        if t==s or t in isolated or access.upper(v): continue
                         role=role_name(v['role'])
                         if role=='shaft':continue
-                        hall=role in ('corridor','lobby')
-                        for seg in parts(u['p'].intersection(v['p'])):
-                            if seg.length<.012: continue
+                        hall=role in access.HALL
+                        if layout['has_halls'] and access.unit(u) and not hall:continue
+                        for seg in parts(overlay.intersection(u['p'],v['p'])):
+                            if seg.length<.012 or hall and seg.length<.8: continue
                             score=(seg.length>=.55,hall,not v['core'],role=='stairwell',
                                    0 if hall else v['p'].area,seg.length)
                             yield score,t,seg
@@ -599,13 +697,22 @@ def openings(b,root):
                 if not score[1]:
                     note(f"plans.{l['template']}.doors",f'{s} 不临走道，已向 {t} 补门，请核通行')
                 door(s,t,wall)
-            elif l['z']>=b.data.get('about',{}).get('zero',b.data.get('delivery',{}).get('zero_level',0)) and external(s):
+            elif role_name(u['role'])=='stairwell' and any(access.upper(v) and
+                    overlay.intersection(u['p'],v['p']).length>.01 for v in cells.values()):
+                note(f"plans.{l['template']}.doors",f'{s} 仅临通高上空或井道，未设本层门，请核停靠')
+            elif layout['has_halls'] and access.unit(u):
+                note(f"plans.{l['template']}.doors",f'{s} 不临可通井梯的走廊，请核对走廊与门位')
+            elif l['z']>=num(b.data.get('about',{}).get('zero',b.data.get('delivery',{}).get('zero_level',0))) and external(s):
                 continue
             else:
                 note(f"plans.{l['template']}.doors",f'{s} 没有可通行共墙，请核外框、井道或补入口',True)
         if l is ground:access.connect(b,l,door,note)
         resolve_overlap(b,l,ranking,images,root,note)
+        shared_facade(b,l,note)
         rescue.fit(b,l)
+        # 斜墙端点退让会让短开口平移，在最终位置再消一次同墙重叠。
+        if any(o['p1'][0]!=o['p2'][0] and o['p1'][1]!=o['p2'][1] for o in opens if o['other_space'] is None):
+            resolve_overlap(b,l,ranking,images,root,note)
     if survey:cladding.audit(b,survey)
     for (path,msg),floors in notices.items(): b.review.append(f'{path}：{check.ranges(floors)} {msg}')
     for (path,msg),floors in misses.items(): b.errors.append(f'{path} {check.ranges(floors)} {msg}')
@@ -625,7 +732,7 @@ def dashed(layout,note,template):
             if role_name(cells[hall]['role']) not in access.HALL:continue
             role=cells[room]['role']
             if role.split('.')[0] not in access.UNIT and role_name(role) not in access.OLD:continue
-            edge=cells[room]['p'].intersection(cells[hall]['p'])
+            edge=overlay.intersection(cells[room]['p'],cells[hall]['p'])
             if any(w.length>=.9-1e-7 for w in parts(sh.line_merge(edge).simplify(.0001))):
                 del pairs[a,b]
                 break
@@ -658,8 +765,8 @@ def declared_dashed(layout,note,template):
             for i,s in enumerate(keys):
                 if not zone.intersects(cells[s]['p']):continue
                 for t in keys[i+1:]:
-                    wall=cells[s]['p'].intersection(cells[t]['p'])
-                    for seg in parts(wall.intersection(zone)):
+                    wall=overlay.intersection(cells[s]['p'],cells[t]['p'])
+                    for seg in parts(overlay.intersection(wall,zone)):
                         a,b=map(line.project,(sh.Point(seg.coords[0]),sh.Point(seg.coords[-1])))
                         if abs(b-a)<.98*seg.length:continue
                         key=(t,s) if (t,s) in pairs else (s,t)
@@ -681,7 +788,7 @@ def declared_dashed(layout,note,template):
             if not matches(u,entry[0]): continue
             for t,v in cells.items():
                 if t==s or not matches(v,entry[-1]): continue
-                segments=list(parts(u['p'].intersection(v['p'])))
+                segments=list(parts(overlay.intersection(u['p'],v['p'])))
                 if segments:
                     found=True
                     if (t,s) not in pairs: pairs[s,t]=segments
@@ -692,7 +799,7 @@ def declared_dashed(layout,note,template):
             if u['base']!=left:continue
             for t,v in cells.items():
                 if v['base']!=right or (t,s) in pairs or (s,t) in pairs:continue
-                edges=[seg for seg in parts(u['p'].intersection(v['p']))
+                edges=[seg for seg in parts(overlay.intersection(u['p'],v['p']))
                        if line.buffer(.35,cap_style=3).covers(seg.centroid)]
                 if edges:pairs[s,t]=edges
     return pairs
@@ -747,7 +854,8 @@ def resolve_overlap(b,l,ranking,images,root,note):
                 if not any(overlap(s,other)>1e-6 and overlap(s[2:],prior['z'])>1e-6 for s in spans): continue
                 reason=('门' if winner.get('kind','door')=='door' else '幕墙' if winner['kind']=='curtain'
                         else '更贴合贴图的候选' if 'candidate' in winner else '手写排')
-                note('facades.'+r.get('key','door'),f"与 {winner.get('key','补门')} 重叠，已优先保留{reason}")
+                if not winner.get('storefront'):
+                    note('facades.'+r.get('key','door'),f"与 {winner.get('key','补门')} 重叠，已优先保留{reason}")
                 windows=winner.get('kind')==r.get('kind')=='window'
                 vertical=overlap(o['z'],prior['z'])
                 if windows and overlap(item,other)>.5*(y-x) and vertical>.5*(o['z'][1]-o['z'][0]):
@@ -759,7 +867,7 @@ def resolve_overlap(b,l,ranking,images,root,note):
                         keep.append((a,c,lo,hi))
                         continue
                     keep.extend(((a,min(c,u),lo,hi),(max(a,v),c,lo,hi)))
-                    if windows and vertical<=.5*(hi-lo):
+                    if winner.get('storefront') or windows and vertical<=.5*(hi-lo):
                         left,right=max(a,u),min(c,v)
                         keep.extend(((left,right,lo,prior['z'][0]),(left,right,prior['z'][1],hi)))
                 spans=[s for s in keep if s[1]-s[0]>=.01 and s[3]-s[2]>=.01]
@@ -772,9 +880,49 @@ def resolve_overlap(b,l,ranking,images,root,note):
                 pieces.append(piece)
                 accepted.append((p,q,piece,r))
             trimmed[o['id']]=pieces
-    if not trimmed: return
+    replace_pieces(b,l,trimmed)
+
+def shared_facade(b,l,note):
+    """连接体紧贴外墙时先扣共墙，避免整片幕墙被内核拒绝、反复重建全楼。"""
+    contacts=[]
+    for other in b.levels:
+        if other['part']==l['part']:continue
+        lo=max(0,other['z']-l['z'])
+        hi=min(l['height'],other['z']+other['height']-l['z'])
+        if hi-lo<.001:continue
+        edge=overlay.intersection(l['layout']['plan']['out'].boundary,other['layout']['plan']['out'].boundary)
+        if edge.length>.001:contacts.append((edge,lo,hi))
+    if not contacts:return
+    trimmed={}
+    for o in l['opens']:
+        if o['other_space'] is not None:continue
+        oid=l['owners'][o['space']]+':door:'+o['id']
+        if b.origins.get(oid,('','','',''))[3]!='curtain':continue
+        line=sh.LineString([o['p1'],o['p2']])
+        spans=[(0,line.length,*o['z'])]
+        for edge,lo,hi in contacts:
+            for segment in parts(overlay.intersection(line,edge)):
+                left,right=sorted(line.project(sh.Point(p)) for p in segment.coords)
+                keep=[]
+                for x,y,z,h in spans:
+                    a,c=max(x,left),min(y,right)
+                    u,v=max(z,lo),min(h,hi)
+                    if a>=c or u>=v:
+                        keep.append((x,y,z,h))
+                        continue
+                    keep.extend([(x,a,z,h),(c,y,z,h),(a,c,z,u),(a,c,v,h)])
+                spans=[t for t in keep if t[1]-t[0]>=.001 and t[3]-t[2]>=.001]
+        if spans==[(0,line.length,*o['z'])]:continue
+        def point(t):return list(line.interpolate(t).coords[0])
+        trimmed[o['id']]=[dict(o,p1=point(x),p2=point(y),z=[z,h]) for x,y,z,h in spans]
+        note('facades',f"{o['space']} 幕墙已扣去与相邻分部的共墙，请核连接处")
+    replace_pieces(b,l,trimmed)
+
+def replace_pieces(b,l,trimmed):
+    if not trimmed:return
+    opens=l['opens']
     result=[]
-    next_id=len(opens)
+    next_id=max((int(o['id'][1:]) for o in opens if o['id'][1:].isdigit()),default=0)
     for o in opens:
         oid=o['id']
         if oid not in trimmed:

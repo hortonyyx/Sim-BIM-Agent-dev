@@ -1,4 +1,5 @@
 """Translate the source kernel at the declaration boundary. Never publish a probe."""
+import overlay
 import re
 from src.agent.execution.source_proposal import compile_source_proposal
 from src.agent.geometry.parametric_proposal import expand_parametric_proposal
@@ -142,6 +143,7 @@ def indexed_compiler():
         shapes=sh.box(a[:,0],a[:,1],a[:,3],a[:,4])
         i,j=sh.STRtree(shapes).query(shapes)
         live=(i<j)&(a[i,2]<a[j,5])&(a[j,2]<a[i,5])
+        live&=(a[i,0]<a[j,3])&(a[j,0]<a[i,3])&(a[i,1]<a[j,4])&(a[j,1]<a[i,4])
         i,j=i[live],j[live]
         return ((items[i[k]],items[j[k]]) for k in np.lexsort((j,i)))
 
@@ -166,22 +168,40 @@ def indexed_compiler():
             return SimpleNamespace(build_public_names=fast_names)
         return __import__(name,globals,locals,fromlist,level)
     wall_bounds={}
+    # 同一扇门验宿主、验两侧接触和验重叠共用投影。
+    projections={}
+    def on_wall(vertices,wall):
+        key=wall.id,tuple(map(tuple,vertices))
+        if key not in projections:projections[key]=sdk._on_wall(vertices,wall)
+        return projections[key]
+    parents={}
     def contained(vertices,wall):
         # 高度及水平包围盒必须相交，先排除明确分离的墙。
         if wall.id not in wall_bounds:
             wall_bounds[wall.id]=[(min(d)-2*sdk.EPS,max(d)+2*sdk.EPS) for d in zip(*wall.vertices)]
         for value,(lo,hi) in zip(vertices[0],wall_bounds[wall.id]):
             if value<lo or value>hi:return False
-        return sdk._contained(vertices,wall)
+        aperture=on_wall(vertices,wall)
+        if aperture is None or not aperture.is_valid or aperture.area<=sdk.EPS**2:return False
+        if wall.id not in parents:parents[wall.id]=sdk._wall_polygon(wall).buffer(sdk.EPS)
+        return parents[wall.id].covers(aperture)
     contacts=bind(sdk._contacts,combinations=candidates)
     from rescue import residual
     def coverage(expected,actual):
         return tuple(sh.Polygon() if residual(p) else p for p in sdk._coverage_regions(expected,actual))
     def overlap(a,b):
         area=sdk._space_overlap_area(a,b)
-        if 0<area<=.05 and residual(a.intersection(b)) and not (a.covers(b) or b.covers(a)):return 0.
+        if 0<area<=.05 and residual(overlay.intersection(a,b)) and not (a.covers(b) or b.covers(a)):return 0.
         return area
-    build=bind(sdk.build_source_bim,_contacts=contacts,_contained=contained,combinations=pairs,
+    # SDK 对同一模板每层重新验证相同的环。只复用成功结果，键包含全部几何和检查参数。
+    checked={}
+    def cell_polygon(cell,**kw):
+        if not cell.polygon:return sdk.cell_polygon(cell,**kw)
+        key=(tuple(cell.x),tuple(cell.y),tuple(map(tuple,cell.polygon)),
+             tuple(tuple(map(tuple,h)) for h in (cell.holes or [])),tuple(sorted(kw.items())))
+        if key not in checked:checked[key]=sdk.cell_polygon(cell,**kw)
+        return checked[key]
+    build=bind(sdk.build_source_bim,cell_polygon=cell_polygon,_contacts=contacts,_contained=contained,_on_wall=on_wall,combinations=pairs,
                __builtins__=dict(vars(__import__('builtins')),__import__=local_import),
                _coverage_regions=coverage,_space_overlap_area=overlap)
     return bind(compile_source_proposal,build_source_bim=build)

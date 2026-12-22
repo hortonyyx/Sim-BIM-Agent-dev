@@ -77,6 +77,8 @@ def run(path):
         pack=prepare.read(ws/'pack/pack.json') if (ws/'pack/pack.json').exists() else dict(drawings=[],bounds=None,facts={},outlines=[],mesh_frame=None)
         data=prepare.read(path)
         if not isinstance(data,dict): raise ValueError('根节点请写为 JSON 对象')
+        import syntax
+        lost=syntax.restore_text(ws,data)
         if not pack.get('project'):
             records=[prepare.read(Path(pack.get('input_dir',ws/'run'))/f) for f in ('building_input.json','project.json','inputs.json') if (Path(pack.get('input_dir',ws/'run'))/f).exists()]
             pack['project']=prepare.site_info.identity(*records)
@@ -85,7 +87,11 @@ def run(path):
         prepare.resolve_north(pack,config,ws)
         import rescue
         notes=rescue.defaults(data,pack)
-        b=declare.Building(data,pack)
+        rows=ws/'pack/rows.json'
+        if rows.is_file():
+            import regular
+            pack['_bands']=list(regular.intervals(prepare.read(rows)))
+        b=declare.Building(data,pack,config.get('facts'))
         b.review.extend(notes)
         b.data['delivery']=config
         copied=examples({k:v for k,v in data.items() if k!='delivery'},pack['project'])
@@ -100,11 +106,17 @@ def run(path):
         mark('parse')
         if b.levels and all(l['template'] in b.plans for l in b.levels):
             b.layout()
+            import room_audit,core_match
+            core_match.audit(b)
+            for layout in {id(l['layout']):l['layout'] for l in b.levels}.values():
+                try:room_audit.inspect(b,layout,ws/'pack')
+                except Exception:review_list.append('请对图核单元块，自动比对未完成')
             mark('partition')
             facade.openings(b,ws/'pack')
             rescue.soft(b)
             # 解析期错误已经分流，保留后续核数结果。
             must=b.errors=list(b.errors)
+            if lost:must.insert(0,f'中文变成了问号，如 {lost[0][:20]}，共 {len(lost)} 处，是经管道改文件丢的。先用 Set-Content -Encoding UTF8 把脚本存成文件再运行，补回这些名字')
             import bands
             bands.assess(b,ws/'pack')
             mark('openings')
@@ -129,47 +141,49 @@ def run(path):
                     mark('geometry')
                     stats['kernel_ok']=rep['source_geometry_ready']
                     if not stats['kernel_ok']:
-                        stats['kernel_issues']=kernel.issues(rep)
-                        must.extend(kernel.translate(b,plan,rep))
+                        stats['kernel_issues']=list(kernel.translate(b,plan,rep))
+                        must.extend(stats['kernel_issues'])
+                if stats['kernel_ok']:
+                    annotate(b,m)
+                    if not must:save(audit/'source_model.json',m)
+                    stats.update(validation=m['validation']['status'],openings_count=len(m['openings']))
+                    try:
+                        review.audit(b,m,ws/'pack')
+                        import hints
+                        hints.facades(b,ws/'pack',r,facade.SIDES)
+                    except Exception as exc:
+                        review_list.append('辅助复核未完成，请核对楼层、图纸与声明数量')
+                        stats['audit_error']='辅助复核未完成'
+                    rescue.advisories(b)
+                    stats.update(b.stats)
+                    mark('check')
+                    if not must:
+                        import delivery
+                        delivery.publish(ws,b,m)
+                        stats['published']=not must
+                        rescue.finish(b,stats)
+                        if stats['published'] and ('retries' in stats['rescue'] or 'delivery_retries' in stats['rescue']):
+                            try:
+                                r=review.scene(b)
+                                save(audit/'scene.json',r)
+                                preview.result()
+                                review.pictures(ws,pack,r)
+                            except Exception:review_list.append('构件修复后叠图更新失败，请查看成品')
+                        mark('write')
                 try:preview.result()
                 except Exception:review_list.append('叠图生成失败，请核对配准及图纸')
-        if stats['kernel_ok']:
-            annotate(b,m)
-            if not must:save(audit/'source_model.json',m)
-            stats.update(validation=m['validation']['status'],openings_count=len(m['openings']))
-            try:
-                review.audit(b,m,ws/'pack')
-                import hints
-                hints.facades(b,ws/'pack',r,facade.SIDES)
-            except Exception as exc:
-                review_list.append('辅助复核未完成，请核对楼层、图纸与声明数量')
-                stats['audit_error']=str(exc)
-            rescue.advisories(b)
-            stats.update(b.stats)
-            mark('check')
-            if not must:
-                import delivery
-                delivery.publish(ws,b,m)
-                stats['published']=not must
-                rescue.finish(b,stats)
-                if stats['published'] and ('retries' in stats['rescue'] or 'delivery_retries' in stats['rescue']):
-                    try:
-                        r=review.scene(b)
-                        save(audit/'scene.json',r)
-                        review.pictures(ws,pack,r)
-                    except Exception:review_list.append('构件修复后叠图更新失败，请查看成品')
-                mark('write')
     except json.JSONDecodeError as e:
         must.append(f'请修正 JSON 第 {e.lineno} 行第 {e.colno} 列的标点或引号')
     except Exception as exc:
         import traceback
         (audit/'exception.txt').write_text(traceback.format_exc(),encoding='utf8')
-        stats['exception']=str(exc)
+        stats['exception']='当前步骤未完成'
         phase=next(reversed(stats['seconds']))
         hint={'startup':'声明字段类型、楼层和备料','parse':'房间和核心筒的坐标','partition':'门窗范围和房名',
               'openings':'图纸及配准坐标','overlays':'房名、核心筒和连续层高','expand':'几何边界和门窗位置',
               'geometry':'楼层、数量和洞口'}.get(phase,'备料、贴图和文件写入')
-        must.append('请检查'+hint+'。'+str(exc))
+        from syntax import InputError
+        must.append(str(exc) if isinstance(exc,InputError) else '请检查'+hint+'，核对本次改动的范围与坐标')
     if 'overlays' not in stats['seconds']:
         # Never leave a stale success preview after a malformed edit.
         from PIL import Image, ImageDraw
@@ -185,7 +199,7 @@ def run(path):
     losses=drafts.compare(stats['content'],best)
     # 同一问题按影响排序后只展示最需要处理的一处，完整明细仍入审计。
     categories=(
-        '无可用共墙通路|没有可通行共墙|已去掉核心筒','切过','总高 .*材料','层高 .*材料','面积 .*材料',
+        '找不到模板|引用不存在','疑有未编号单元','号块没用上','建议改 up|电梯排列方向不合','漏接梯井','网格有实体','中庭只画一层','无可用共墙通路|没有可通行共墙|已去掉核心筒','切过','总高 .*材料','层高 .*材料','面积 .*材料',
         '平面朝向|旋转180°|方向|外框残差|配准|贴合度','主屋面|核层高|层数|楼顶',
         '车道口|入口|对外门|首层开口','少了|已去掉房间|不共边','漏玻璃|整排窗|未盖洞口|未交代窗',
         '外形 |模多|网多|仅取最大块|外框','窗带候选|截面周期候选|横向分格候选',
@@ -236,7 +250,7 @@ def main():
         try:
             d=prepare.fit(*sys.argv[2:])
         except FileNotFoundError: sys.exit('请在有 run 和 pack 的目录运行 fit')
-        except (ValueError,OverflowError) as e: sys.exit('补框失败，核对原图名、像素框和转角。'+str(e))
+        except (ValueError,OverflowError) as e: sys.exit('补框失败，核对原图名、像素框和转角。'+(str(e) if re.match('[一-龥]',str(e)) else ''))
         print(prepare.describe(d))
         print(f"看 pack/{d['id']}-1.jpg，耗时 {perf_counter()-START:.2f} 秒")
     elif len(sys.argv)==4 and sys.argv[1]=='look':
@@ -246,6 +260,6 @@ def main():
             candidate=(current/prepare.read(current/'.last-decl.json')).resolve()
             if candidate.is_relative_to(current): current=candidate
         try: review.look(current,*sys.argv[2:])
-        except (ValueError,KeyError,FileNotFoundError) as exc: sys.exit('请检查备料、图号和范围。'+str(exc))
+        except (ValueError,KeyError,FileNotFoundError) as exc: sys.exit('请检查备料、图号和范围。'+(str(exc) if re.match('[一-龥]',str(exc)) else ''))
     elif len(sys.argv)==2: sys.exit(run(Path(sys.argv[1])))
     else: sys.exit(__doc__)

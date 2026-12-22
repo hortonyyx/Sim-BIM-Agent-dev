@@ -1,10 +1,14 @@
 """从内核的真实接触区计算面、双向区域和分片开口。"""
+import overlay
 import math
 from collections import defaultdict,Counter
 import shapely as sh
 from shapely.geometry.polygon import orient
 
 def mm(v):return round(float(v),3)
+def elevation(v):
+    # 层底+层高与洞口绝对标高可能只差浮点尾数，半毫米处必须同向取整。
+    return mm(round(float(v),9))
 def parts(p):
     if p.is_empty:return
     if p.geom_type=='Polygon':
@@ -28,17 +32,28 @@ class Plane:
             self.length=math.hypot(dx,dy)
             self.dx,self.dy=dx/self.length,dy/self.length
         self.sign=-1 if kind=='floor' else 1
-        self.base=self.flat(vertices,holes)
+        # 内核矩形墙的起点、方向和外法线已经确定，保留原顶点顺序。
+        self.rectangle=(self.wall and len(vertices)==4 and not holes and
+            vertices[0][:2]==vertices[3][:2] and vertices[1][:2]==vertices[2][:2] and
+            vertices[0][2]==vertices[1][2]<vertices[2][2]==vertices[3][2])
+        if self.rectangle:
+            x,hi=self.uv(vertices[2])
+            lo=elevation(self.a[2])
+            self.base=sh.Polygon([(0,lo),(x,lo),(x,hi),(0,hi)])
+            self.outer=[self.xyz(0,lo),self.xyz(x,lo),self.xyz(x,hi),self.xyz(0,hi)]
+        else:self.base=self.flat(vertices,holes)
     def uv(self,p):
         if not self.wall:return [round(x,8) for x in p[:2]]
-        return [round((p[0]-self.a[0])*self.dx+(p[1]-self.a[1])*self.dy,8),mm(p[2])]
+        return [round((p[0]-self.a[0])*self.dx+(p[1]-self.a[1])*self.dy,8),elevation(p[2])]
     def xyz(self,u,v):
-        if not self.wall:return [mm(u),mm(v),mm(self.a[2])]
+        if not self.wall:return [mm(u),mm(v),elevation(self.a[2])]
         return [mm(self.a[0]+u*self.dx),mm(self.a[1]+u*self.dy),mm(v)]
     def flat(self,vertices,holes=()):
         return sh.Polygon(list(map(self.uv,vertices)),[list(map(self.uv,h)) for h in holes])
     def project(self,p):return self.flat(p['outer'],p.get('holes',[]))
-    def lift(self,p):return poly(p,self.xyz,self.sign)
+    def lift(self,p):
+        if self.rectangle and p is self.base:return dict(outer=self.outer)
+        return poly(p,self.xyz,self.sign)
     def distance(self,p):
         if not self.wall:return abs(p[2]-self.a[2])
         return abs((p[0]-self.a[0])*self.dy-(p[1]-self.a[1])*self.dx)
@@ -62,7 +77,7 @@ def attach(ap,planes,byspace):
         if distance<.002 and pl.base.buffer(.002).covers(p):
             exact.append((i,p))
         elif pl.base.buffer(WIDTH).covers(p):
-            cut=pl.base.intersection(p)
+            cut=overlay.intersection(pl.base,p)
             if cut.geom_type=='Polygon' and cut.area>1e-9:close.append((i,cut))
     hits=exact or close
     if len(hits)!=1:raise ValueError('不能唯一定位宿主')
@@ -118,8 +133,8 @@ def surfaces(b,m,B,ids,config):
         if j:openings.extend(pl.project(planes[j].lift(h)) for h in vacant[j])
         areas=[(p,False)]
         if openings:
-            mask=sh.union_all(openings)
-            areas=[(p.intersection(mask),True),(p.difference(mask),False)]
+            mask=overlay.union_all(openings)
+            areas=[(overlay.intersection(p,mask),True),(overlay.difference(p,mask),False)]
         for area,isopen in areas:
             for q in parts(area):
                 if pl.wall and q.area<.05:
@@ -130,24 +145,31 @@ def surfaces(b,m,B,ids,config):
                     other=planes[j].project(pl.lift(q)) if openings else contact[j][-1]
                     peer=add(j,other,kind,isopen)
                     links.append((r,peer))
-                    if isopen and (any(q.intersection(h).area>1e-8 for h in dashed[i]) or
-                                   any(other.intersection(h).area>1e-8 for h in dashed[j])):
+                    if isopen and (any(overlay.intersection(q,h).area>1e-8 for h in dashed[i]) or
+                                   any(overlay.intersection(other,h).area>1e-8 for h in dashed[j])):
                         virtual.update((id(r),id(peer)))
+    internal=set()
+    air={ids[k] for k in getattr(b,'open_stacks',{}) if k in ids}
     for relation in m['boundary_relations']:
         i,j=relation['boundary_ids']
         for region in relation['regions']:
             if region['area_m2']<=1e-9:continue
-            for k in (i,j):
-                p=planes[k].flat(region['vertices'],region.get('holes',[]))
-                if planes[k].wall:contact[k].append(p)
             if planes[i].wall:
+                for k in (i,j):
+                    p=planes[k].flat(region['vertices'],region.get('holes',[]))
+                    contact[k].append(p)
                 split(i,contact[i][-1],'space',j)
             else:
+                p=planes[j].flat(region['vertices'],region.get('holes',[]))
                 # 两面共用同一水平投影。先按发布精度消去折返边，再对称分片。
                 for q in parts(sh.set_precision(p,.001)):
                     contact[i].append(q)
                     contact[j].append(q)
-                    split(i,q,'space',j)
+                    if faces[i]['space']==faces[j]['space']:
+                        internal.update((i,j))
+                    elif faces[i]['kind']=='floor' and faces[i]['space'] in air or faces[j]['kind']=='floor' and faces[j]['space'] in air:
+                        links.append((add(i,q,'space',True),add(j,q,'space',True)))
+                    else:split(i,q,'space',j)
     zero=B['site']['zero_level']
     base=min(l['z'] for l in b.levels)
     ground=config.get('ground',{})
@@ -155,22 +177,35 @@ def surfaces(b,m,B,ids,config):
         f=faces[i]
         left=pl.base
         if pl.wall and contact[i]:
-            left=pl.base.difference(contact[i][0] if len(contact[i])==1 else sh.union_all(contact[i]))
+            left=overlay.difference(pl.base,contact[i][0] if len(contact[i])==1 else overlay.union_all(contact[i]))
         elif contact[i]:
             # 接触区与剩余部分在同一毫米格上求差，避免共线点舍入产生自交。
-            mask=sh.union_all(contact[i],grid_size=.001)
-            left=sh.difference(pl.base,mask,grid_size=.001)
+            mask=overlay.union_all(contact[i],grid_size=.001)
+            left=overlay.difference(pl.base,mask,grid_size=.001)
         if pl.wall:
             line=ground.get(f['id'],[[0,zero],[pl.length,zero]])
             if not left.is_empty and max(v for u,v in line)>left.bounds[1]:
                 low=min(base,min(v for u,v in line))-1
                 mask=sh.Polygon([*line,[line[-1][0],low],[line[0][0],low]])
-                split(i,left.intersection(mask),'ground')
-                left=left.difference(mask)
+                split(i,overlay.intersection(left,mask),'ground')
+                left=overlay.difference(left,mask)
         soil=f['kind']=='floor' and pl.a[2]<=min(zero,base)+.002
         split(i,left,'ground' if soil else 'outdoor')
         rs=f['regions']
         if len(rs)>1:rs.sort(key=lambda r:(geom[id(r)].bounds,r['boundary'],bool(r.get('open'))))
+        if i in internal:
+            # 同一空间在夹层上下相接。移除内部楼板，剩下的每块接触面单独成面。
+            B['faces'].remove(f)
+            kept=overlay.union_all([geom[id(r)] for r in rs],grid_size=.001)
+            for j,piece in enumerate(parts(kept),1):
+                members=[r for r in rs if piece.covers(geom[id(r)].representative_point())]
+                cut=dict(f,id=f"{f['id']}_{j}",regions=members,polygon=pl.lift(piece.simplify(0)))
+                B['faces'].append(cut)
+                for n,r in enumerate(members,1):
+                    r['id']=rid=cut['id']+'.'+str(n)
+                    regions[rid]=(r,cut,pl,geom[id(r)])
+                    if len(members)>1:r['polygon']=pl.lift(geom[id(r)])
+            continue
         for j,r in enumerate(rs,1):
             r['id']=rid=f"{f['id']}.{j}"
             regions[rid]=(r,f,pl,geom[id(r)])
@@ -186,7 +221,7 @@ def surfaces(b,m,B,ids,config):
         pl=planes[i]
         total=0
         for r in faces[i]['regions']:
-            for q in parts(geom[id(r)].intersection(p)):
+            for q in parts(overlay.intersection(geom[id(r)],p)):
                 rid=r['id']
                 if r['boundary']=='ground':
                     if q.area<1e-8:continue

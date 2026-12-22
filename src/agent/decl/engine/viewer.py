@@ -1,4 +1,5 @@
 """离线查看器直接由三份 sim-bim/1 和可选贴图构建。沿用产品模板。"""
+import overlay
 from pathlib import Path
 from collections import defaultdict
 import json,re,sys,hashlib
@@ -120,7 +121,7 @@ def render(out,texture=None,models=None):
         polygons=[p]
         if cuts[i]:
             pl=Plane(kind,p['outer'],p.get('holes',[]))
-            polygons=[pl.lift(q) for q in parts(pl.base.difference(sh.union_all([pl.project(x) for x in cuts[i]])))]
+            polygons=[pl.lift(q) for q in parts(overlay.difference(pl.base,overlay.union_all([pl.project(x) for x in cuts[i]])))]
         for item in polygons:
             pieces.append(dict((geometry(item,label) if item is not p else base_geometry),duplicate_at_rest=bool(peer and i>peer),occluded_by=[hosts[peer][0]['space']] if peer else []))
     for i,(f,r) in hosts.items():

@@ -6,4 +6,4 @@ if __name__=='__main__':
         from go import main
         main()
     except Exception as error:
-        sys.exit(f'执行失败，请核对输入和环境。{type(error).__name__} {error}')
+        sys.exit('执行失败，请核对输入文件、图号和运行环境')

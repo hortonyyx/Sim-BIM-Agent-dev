@@ -416,3 +416,27 @@ def test_non_retryable_request(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="401"):
         session.next_calls()
     assert len(session.usage) == 1
+
+
+@pytest.mark.parametrize("words,expected", [
+    ("4到19楼把6号和7号办公打通", (4, 19, 16)), ("F5-F9 加一间会议室", (5, 9, 5)), ("12层改成机房", (12, 12, 1)),
+    ("3/F 走廊加宽", (3, 3, 1)), ("6号和7号办公打通", None), ("窗高改成 1.5 米", None), ("首层层高改成 4.5 米", None)])
+def test_edit_understands_storeys(words, expected):
+    found = scaffold.storeys(words)
+    assert (min(found), max(found), len(found)) == expected if expected else not found
+
+
+def test_edit_attaches_the_drawing_of_named_storeys(tmp_path):
+    (tmp_path / "pack").mkdir()
+    for name in ("plan.png", "facades.jpg", "pack/std-1.jpg", "pack/shop-1.jpg"):
+        Image.new("RGB", (20, 20), "white").save(tmp_path / name)
+    mcp.save(tmp_path / "pack/pack.json", {"drawings": [{"id": "std"}, {"id": "shop"}]})
+    mcp.save(tmp_path / "building.json", {"levels": [{"id": "G", "plan": "a"}, {"id": "F3-F19", "plan": "b"}],
+                                          "plans": {"a": {"image": "shop"}, "b": {"image": "std"}}})
+
+    def names(words):
+        return [name for name, _ in scaffold.edit_images(tmp_path, words)]
+
+    assert names("4到19楼把6号和7号办公打通") == ["父版 plan.png", "父版 pack/std-1.jpg"]
+    assert names("标准层的走廊加宽") == ["父版 plan.png", "父版 pack/std-1.jpg"]
+    assert names("首层大堂改小一点") == ["父版 plan.png", "父版 pack/shop-1.jpg"]

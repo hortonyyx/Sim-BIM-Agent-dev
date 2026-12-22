@@ -26,10 +26,11 @@ def sync(source: Path):
                 shutil.copytree(path, new / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             else:
                 shutil.copy2(path, new / name)
-        # The repository stores text with LF and release fingerprints hash raw bytes.
+        # Match .gitattributes, since release fingerprints hash raw bytes.
         for path in new.rglob("*"):
-            if path.is_file() and path.suffix in TEXT:
-                path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+            if path.is_file() and path.suffix in TEXT | {".ps1"}:
+                data = path.read_bytes().replace(b"\r\n", b"\n")
+                path.write_bytes(data.replace(b"\n", b"\r\n") if path.suffix == ".ps1" else data)
         for name in ("go.py", "strict.py", "intake.py", "room_types.json"):
             if not (new / "engine" / name).is_file():
                 raise ValueError(f"引擎缺件 {name}")

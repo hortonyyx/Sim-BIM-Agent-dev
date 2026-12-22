@@ -1,4 +1,5 @@
 """Short D declarations -> SDK source_polygon_v1 templates."""
+import overlay
 import difflib, re, math
 from collections import defaultdict
 import shapely as sh
@@ -135,7 +136,9 @@ def role_name(v):
     v=canonical(v)
     if v in ('shaft.lift','shaft.general'):return 'shaft'
     if v=='parking.general':return 'interior parking'
-    if v=='office.general':return 'office'
+    if v in ('office.general','office.duty'):return 'office'
+    if v in ('circulation.lift_lobby','circulation.vestibule'):return 'lobby'
+    if v in ('circulation.general','circulation.refuge'):return 'corridor'
     if v=='pantry': v='service.general'
     if v in TYPES:
         return next((k for k,t in CAT['old_codes'].items() if t==v),
@@ -152,7 +155,8 @@ import paper
 import numpy as np
 
 class Building:
-    def __init__(self,data,pack):
+    def __init__(self,data,pack,facts=None):
+        self.facts=facts if facts is not None else data.get('facts',[])
         self.data,self.pack=dict(data),pack
         self.review=[]
         self.stats=dict(snap=[],fit=[],cuts=[],doors=[],stops=[],walls={},windows={})
@@ -162,6 +166,7 @@ class Building:
         self.cores={}
         self.scope={}
         self.cars={}
+        self.stated_cars=set()
         self.aliases={}
         self.core_plans=defaultdict(set)
         self.rows=defaultdict(list)
@@ -224,7 +229,7 @@ class Building:
                 return poly(s)
             blocks=[poly(v) for v in s]
             out=sh.MultiPolygon(blocks)
-            if not out.is_valid: return sh.union_all(blocks,grid_size=.001)
+            if not out.is_valid: return overlay.union_all(blocks,grid_size=.001)
             return out if len(blocks)>1 else blocks[0]
         arg=s.lower().removeprefix('mesh@').split('+')
         z=num(arg[0])
@@ -266,19 +271,25 @@ class Building:
                 if not isinstance(part,str) or not part.strip(): raise InputError('part 请填分部名')
                 z=num(row.get('z',tops.get(part,z)))
                 for k in ids(row['id']):
+                    label=row.get('label')
+                    if any(l['id']==k and l['part']!=part for l in self.levels):
+                        # 裙楼、附楼各自从 G、F1 编号很自然，内部加分部名区分，图上仍显示原层号。
+                        label,k=label or k,k+'_'+part
                     if any(l['id']==k for l in self.levels): self.errors.append(f'levels[{i}].id {k} 层号重复，请合并或按分部区分层号')
-                    self.levels.append(dict(id=k,z=z,height=h,template=row['plan'],parking=row.get('parking'),part=part,index=i,label=row.get('label')))
+                    self.levels.append(dict(id=k,z=z,height=h,template=row['plan'],parking=row.get('parking'),part=part,index=i,label=label))
                     z=tops[part]=num(z+h)
             except Exception as e: self.errors.append(f'levels[{i}] '+syntax.readable(e,'请核层号、层高和层底数字'))
         if not self.levels: self.errors.append('levels 请写至少一层 id、h、plan')
-        import shells
+        import shells,heights,vertical
+        vertical.tuck(self)
+        heights.regularize(self,self.facts)
         originals=data.get('plans',{})
         data['plans']=rescue.inherit(self,originals)
         borrowed={k for k,p in originals.items() if isinstance(p,dict) and not p.get('image')
                   and '$ref' not in p and data['plans'][k].get('image')}
         shells.assign(self)
         for k,p in (data.get('plans') or {}).items():
-            if not self.keys('plans.'+k,p,'image outline setbacks core rooms doors dashed up pick why anchors'): continue
+            if not self.keys('plans.'+k,p,'image outline setbacks core rooms doors dashed up pick why anchors draft use drop join split'): continue
             c=basis=t=None
             try:
                 out=self.outline(p['outline'])
@@ -298,16 +309,16 @@ class Building:
                         isinstance(v,dict) and 'blocks' in v for field in ('rooms','core')
                         if isinstance(p.get(field),dict) for v in p[field].values()):c=None
                 except Exception as exc:
-                    self.review.append(f'plans.{k} 已略过无效配准 {exc}')
+                    self.review.append(f'plans.{k} 已略过无效配准 '+syntax.readable(exc,'请核图号、方向与控制点'))
                 t=np.asarray(basis['to_world']) if basis and basis.get('local') else None
                 cuts=p.get('setbacks',[])
                 if cuts and isinstance(cuts[0],(int,float)):cuts=[cuts]
                 for cut in cuts:
                     strip=poly(cut)
                     if t is not None:strip=paper.geometry(t,strip)
-                    if not out.boundary.intersects(strip) or out.intersection(strip).area<.001:
+                    if not out.boundary.intersects(strip) or overlay.intersection(out,strip).area<.001:
                         raise InputError('setbacks 退进区要横跨外框边')
-                    out=out.difference(strip)
+                    out=overlay.difference(out,strip)
                     if out.is_empty or out.geom_type not in ('Polygon','MultiPolygon'):
                         raise InputError('退进后没有有效的建筑外框')
                 out=rescue.grid(out)
@@ -326,6 +337,9 @@ class Building:
                 loose={}
                 for name,v in group.items():
                     try:
+                        if field=='rooms' and isinstance(v,dict) and 'levels' in v:
+                            plan['specs'][name]=dict(v,through=True,part=next((l['part'] for l in self.levels if l['template']==k),'主体'))
+                            v=[v['role'],v['box']]
                         if field=='core' and isinstance(v,dict):
                             if type(v.get('cars',1))!=int or v.get('cars',1)<1:
                                 self.review.append(f'plans.{k}.core.{name}.cars：轿厢数不是正整数，按 1 台')
@@ -344,6 +358,7 @@ class Building:
                         raw=coords[0] if len(coords)==1 else coords
                         if raw=='rest' and field=='core': raise InputError('core 需要角点')
                         target='core' if role_name(role) in ('shaft','stairwell') and raw!='rest' else field
+                        if plan['specs'].get(name,{}).get('through'):target='core'
                         if target=='core' and raw=='rest': raise InputError('请给井道或楼梯写角点')
                         if isinstance(raw,sh.Polygon) and target=='core' and field=='rooms':
                             plan['specs'][name]=plan['block_specs'][name]
@@ -362,6 +377,13 @@ class Building:
                         rooms[dest]=(loose[name],None)
                         plan['implicit_rest']=True
                     self.review.append(f'{k} 未给位置，合并到余区 '+ '、'.join(n+'('+v+')' for n,v in loose.items()))
+            if 'draft' in p:
+                import blocks
+                try:blocks.draft(plan,self.pack['drawings'])
+                except (ValueError,TypeError,KeyError,sh.errors.GEOSException) as e:
+                    self.errors.append('plans.'+k+'.draft '+syntax.readable(e,'请核用途、块号和切分坐标'))
+            elif {'use','drop','join','split'} & p.keys():
+                self.errors.append('plans.'+k+' 按块修改请先写 draft 单元用途')
             self.review.extend(f'{k} {msg}' for msg in plan.get('notices',[]))
             if plan.get('block_names') and k in self.auto_shells:
                 plan['out']=blocks.clean_outline(plan['out'])
@@ -416,7 +438,7 @@ class Building:
                     if other['template'] not in self.plans or other['part']==part: continue
                     offset=abs(num(b['z']-other['z']-other['height']))
                     if offset>.2 or a and other['z']<=a['z']: continue
-                    overlap=out.intersection(self.plans[other['template']]['out']).area
+                    overlap=overlay.intersection(out,self.plans[other['template']]['out']).area
                     if overlap>1e-7: candidates.append((offset,-overlap,other))
                 if candidates: a=min(candidates,key=lambda t:t[:2])[2]
             previous[part]=b
@@ -434,6 +456,11 @@ class Building:
                     source=field,gap,desc,top
                 corrections[b['id']]=source
                 notices[source].append(b['id'])
+            elif a['part']==part and -.45*a['height']<=gap<=max(2,.6*a['height']) and a['height']+gap>=2:
+                # 写明的层底优先，空出来或压住的一截由下面那层的层高让。
+                old=a['height']
+                a['height']=num(b['z']-a['z'])
+                self.review.append(f"{a['id']} 层高由 {old:g} 改为 {a['height']:g}，接到 {b['id']} 的 z {b['z']:g}，请核")
             elif a['part']==part:
                 self.errors.append(f'{field}：{desc}。改法：把 {b["id"]} 的 z 改为 {top}，或核对 {a["id"]} 的层高 h')
 
@@ -455,7 +482,7 @@ class Building:
                 for name,(r,v,origin) in self.cores.items():
                     if core_use(r)!=use or (use not in ('shaft','lift','stairwell','atrium') and n!=name): continue
                     raw=self.plans[origin]['original_core'][self.aliases[origin,name]][1]
-                    overlap=max(q.intersection(v).area/max(q.area,v.area),
+                    overlap=max(overlay.intersection(q,v).area/max(q.area,v.area),
                                 float(p['original_core'][n][1].equals(raw)))
                     if overlap>=.65: matches.append((overlap,name))
                 if matches:
@@ -475,6 +502,7 @@ class Building:
                 if use=='lift':
                     self.car_names[name].add(n)
                     self.cars[name]=max(self.cars.get(name,1),spec.get('cars',1))
+                    if 'cars' in spec:self.stated_cars.add(name)
         for name,items in groups.items():
             scopes=[s for k,n,s in items if s is not None]
             if scopes:
@@ -482,6 +510,26 @@ class Building:
                 self.scope[name]=set.union(*scopes) | {l['id'] for l in self.levels if l['template'] in unbounded}
         self.stats['cars']=self.cars
         self.limits=self.scope.copy()
+
+    def lift_size(self,name):
+        x,y=sh.get_coordinates(self.cores[name][1].minimum_rotated_rectangle)[:4].T
+        a,b=sorted(float(np.hypot(x[i+1]-x[i],y[i+1]-y[i])) for i in (0,1))
+        return a,b,max(1,round(b/2.6)) if a<=3.4 else max(1,round(a/2.8)*round(b/2.6))
+
+    def estimate_cars(self):
+        """材料写明总部数，而井块没写 cars 时，按井的大小估；合计正好对上才采用。"""
+        for row in self.facts or []:
+            check=row.get('check') if isinstance(row,dict) else None
+            if not isinstance(check,dict) or type(check.get('lifts'))!=int or 'levels' in check:continue
+            part=check.get('part')
+            names=[n for n in self.car_names if n in self.cores and (part is None or part in
+                   {l['part'] for l in self.levels if l['template'] in self.core_plans[n]})]
+            if not names or sum(self.cars.get(n,1) for n in names)==check['lifts']:continue
+            guess={n:self.cars[n] if n in self.stated_cars else self.lift_size(n)[2] for n in names}
+            if sum(guess.values())!=check['lifts']:continue
+            self.cars.update(guess)
+            self.review.append('电梯井按大小估部数，'+'、'.join(f'{n} {v}' for n,v in guess.items())+f"，合计 {check['lifts']} 与材料一致，请核图")
+            return
 
     def layout(self):
         # 账本在解析后才挂入。先按原名取数，再按归并后实际井名交给核数。
@@ -491,6 +539,7 @@ class Building:
             for name,aliases in self.car_names.items():
                 values=[cars.get(n) for n in aliases]
                 self.cars[name]=max([self.cars[name]]+[v for v in values if type(v)==int and v>0])
+            self.estimate_cars()
             cars.update(self.cars)
         active=defaultdict(dict)
         ordered=sorted(self.levels,key=lambda l:l['z'])
@@ -515,8 +564,9 @@ class Building:
                     ranges[name,'不同位置，分段贯通'].append(l['id'])
                     continue
                 part=q
-                if not p['out'].covers(q):
-                    cuts=pieces(q.intersection(p['out']))
+                through=self.plans[origin]['specs'].get(self.aliases[origin,name],{}).get('through')
+                if not p['out'].covers(q) and not (through and not local):
+                    cuts=pieces(overlay.intersection(q,p['out']))
                     above=any(t['template'] in self.core_plans[name] and t['z']<l['z'] for t in ordered)
                     if not cuts or (not local and scope is None and (cuts[0].area<q.area*.5 or above)):
                         if local or scope is not None: ranges[name,'超出外框，已停止贯通'].append(l['id'])
@@ -551,13 +601,32 @@ class Building:
             self.stats['stops'].append(line)
             self.review.append(line)
         cache={}
+        through={name for name,(_,_,origin) in self.cores.items()
+                 if core_use(self.cores[name][0])=='atrium' or self.plans[origin]['specs'].get(self.aliases[origin,name],{}).get('through')}
+        upper={}
+        prior={}
+        for l in ordered:
+            part=l['part']
+            z,prev=prior.get(part,(l['z'],set()))
+            here=through.intersection(active[l['id']])
+            upper[l['id']]=frozenset(prev&here if abs(z-l['z'])<.001 else ())
+            prior[part]=(l['z']+l['height'],here)
         for l in self.levels:
             names=active[l['id']]
-            key=l['template'],tuple(names.items())
+            high=upper[l['id']]
+            key=l['template'],tuple(names.items()),high
             if key not in cache:
                 cache[key]=self.partition(l['template'],names)
+                for cell in cache[key]['cells'].values():
+                    if cell['base'] in high:cell['above']=True
             l['layout']=cache[key]
             l['owners']={s['id']:bid for bid,block in self.blocks(l) for s in block['spaces']}
+        import vertical
+        parts=defaultdict(list)
+        for l in ordered:parts[l['part']].append(l)
+        for group in parts.values():
+            vertical.extend(self,group)
+            vertical.atria(self,group)
         # 复核器据此区分新井段起点和漏掉的下层。
         for name in self.cores:
             self.scope[name]={l['id'] for l in ordered if name in active[l['id']]}
@@ -576,7 +645,7 @@ class Building:
                     last[name]=j
                     if j<=start+1:continue
                     lower=active[levels[start]['id']][name][1]
-                    overlap=pieces(q.intersection(lower))
+                    overlap=pieces(overlay.intersection(q,lower))
                     if not overlap:continue
                     for mid in levels[start+1:j]:
                         key=mid['id']
@@ -624,10 +693,10 @@ class Building:
     def partition(self,k,names):
         plan=self.plans[k]
         out=plan['out']
-        extra=[q for _,q in names.values() if not out.covers(q) and q.difference(out).area>1e-6]
+        extra=[q for _,q in names.values() if not out.covers(q) and overlay.difference(q,out).area>1e-6]
         if extra:
             # 过渡层截面可能只含局部实体，外形仅补井梯本身。
-            out=rescue.grid(sh.union_all([out,*extra]))
+            out=rescue.grid(overlay.union_all([out,*extra]))
             plan=dict(plan,out=out)
         cells={}
         removed=set()
@@ -655,7 +724,7 @@ class Building:
         if self.pack.get('version') in (6,7):
             import blocks as measured
             rooms=measured.align(rooms,names,out)
-        auto=set(plan.get('block_names',{}).values())
+        auto=set(plan.get('block_names',{}).values()) | plan.get('draft_names',set())
         priority=sorted(((q.area,n,q) for n,(_,q) in rooms.items() if q is not None),key=lambda v:v[0])
         # 先扣更小的房间，成品空间编号仍按原声明顺序发放。
         smaller={}
@@ -665,8 +734,12 @@ class Building:
             for j in sorted(index.query(q)):
                 a,other,v=priority[j]
                 if other in auto and n not in auto:continue
-                if (a<area or n in auto and other not in auto) and v.intersection(q).area>1e-7: hits.append(v)
-            if hits: smaller[n]=sh.union_all(hits)
+                if a<area or n in auto and other not in auto:
+                    try:
+                        if overlay.intersection(v,q).area>1e-7:hits.append(v)
+                    except sh.errors.GEOSException:
+                        self.review.append(f'plans.{k}.rooms.{n} 与 {other} 边界复杂，按声明顺序裁剪')
+            if hits: smaller[n]=hits
         # A broad service block on a schematic level can contain the detailed
         # stair/lift/toilet group propagated from the drawing. Keep the latter.
         blocks={}
@@ -675,7 +748,10 @@ class Building:
             detailed=[v for n,(_,v) in names.items() if self.cores[n][2]!=self.cores[name][2]
                       and v.area<q.area and q.covers(v)]
             if len(detailed)>=2:
-                blocks[name]=q.difference(sh.union_all(detailed))
+                try:blocks[name]=overlay.difference(q,overlay.union_all(detailed))
+                except sh.errors.GEOSException:
+                    self.review.append(f'plans.{k}.core.{name} 设备区边界复杂，请拆分后再细分')
+                    continue
                 self.review.append(f'{k}.{name} 按其他层的核心筒细分，设备区只取剩余部分')
         for name,(role,q) in [*names.items(),*sorted(rooms.items(),key=lambda item:item[0] in auto)]:
             if name in blocks:
@@ -688,9 +764,16 @@ class Building:
                 self.errors.append('plans.'+k+'.rooms.'+name+' 与贯通核心或其他房间重名，请改名')
                 continue
             area=q.area
-            if name in smaller: q=q.difference(smaller[name])
-            part=q.intersection(out).difference(used)
             path=f"plans.{k}."+('core.' if name in names else 'rooms.')+for_core.get(name,name)
+            try:
+                if name in smaller:q=overlay.difference(q,overlay.union_all(smaller[name]))
+                part=overlay.surfaces(overlay.intersection(q,out))
+                part=overlay.surfaces(overlay.difference(part,used))
+                if part.area>1e-7:combined=overlay.union(used,part)
+            except sh.errors.GEOSException:
+                removed.add(for_core.get(name,name))
+                self.review.append(path+' 边界无法裁剪，已跳过，请简化角点或拆成几间')
+                continue
             if part.area<=1e-7:
                 removed.add(for_core.get(name,name))
                 if name in names:self.review.append(path+'：无剩余面积，已去掉，请核位置')
@@ -698,38 +781,37 @@ class Building:
             if part.area<=.7*area+1e-7:
                 self.review.append(f'{path}：按外框和优先空间已扣 {area-part.area:.2f}㎡（{1-part.area/area:.0%}），请核边界')
             add(name,role,part)
-            used=used.union(part)
-        remainder=out.difference(used)
-        # Strip thin attached orthogonal slivers before processing disconnected components.
-        if not any(abs(a[0]-b[0])>1e-6 and abs(a[1]-b[1])>1e-6 for a,b in check.segments(remainder)):
-            main=remainder.buffer(-.125,join_style=2).buffer(.125,join_style=2)
-            for g in pieces(remainder.difference(main)):
-                adj=[(r['p'].intersection(g).length,n) for n,r in cells.items() if not r['core']]
-                if g.area<=5 and adj and max(adj)[0]>0:
-                    r=cells[max(adj)[1]]
-                    new=r['p'].union(g)
-                    if new.geom_type=='Polygon':
-                        r['p']=new.simplify(0)
-                        used=used.union(g)
-        gaps=pieces(out.difference(used))
-        large=[]
-        for g in gaps:
-            if g.area<.12 or (g.area<5 and g.buffer(-.125).is_empty):
-                adj=[(r['p'].intersection(g).length,n) for n,r in cells.items() if not r['core']]
-                if adj and max(adj)[0]>0:
-                    r=cells[max(adj)[1]]
-                    r['p']=r['p'].union(g).simplify(0)
-                    continue
-            large.append(g)
+            used=combined
+        remainder=overlay.difference(out,used)
+        import strips
+        revised={n:dict(c) for n,c in cells.items()}
+        try:
+            large=strips.absorb(self,k,revised,out,remainder,rest)
+            cells=revised
+        except sh.errors.GEOSException:
+            large=pieces(remainder)
+            self.review.append(f'plans.{k} 余区边界复杂，暂保留窄缝，请核单元外墙')
+        if large and not rest and cells:
+            large=strips.settle(cells,large)
+        if large and not rest and cells:
+            import vertical
+            # 夹层图上没画房间的地方不是楼板，留给下层做通高。
+            if all(vertical.MEZZ.match(l['id']) for l in self.levels if l['template']==k):
+                out=overlay.surfaces(overlay.difference(out,overlay.union_all(large),grid_size=.001))
+                large=[]
         if large and not rest:
             rest=('unassigned','unknown')
             self.review.append(f'{k} 未划分 {sum(g.area for g in large):.1f}㎡，暂列 unknown，请核用途')
-        if large and rest: add(*rest,sh.union_all(large),True)
+        if large and rest: add(*rest,overlay.union_all(large),True)
         if rest and not large and not plan.get('implicit_rest'):
             removed.add(rest[0])
             # rescue.soft 汇总同一模板各层的空余区。
         out=rescue.partition(self,k,cells,out)
-        plan=dict(plan,out=out)
+        strips.tidy(self,k,cells)
+        return self.layout_cells(k,dict(plan,out=out),cells,removed)
+
+    def layout_cells(self,k,plan,cells,removed):
+        out=plan['out']
         spaces=[]
         for sid,r in cells.items():
             src=self.plans[self.cores[r['base']][2]] if r['core'] else plan
@@ -737,7 +819,7 @@ class Building:
             origin=self.cores[r['base']][2] if r['core'] else k
             ref='drawing: '+raw['image'] if raw.get('image') else 'inference: '+origin+' '+r['role']
             if r['core']:
-                r['local']=for_core[r['base']]
+                r['local']=self.aliases.get((k,r['base']),r['base'])
                 if r['base'] in self.cars: r['cars']=self.cars[r['base']]
             if r['core']: ref+=' / '+r['role']+' '+sid
             reason='按图面位置推定用途' if raw.get('image') else '按楼层用途和空间关系推定'
@@ -747,6 +829,9 @@ class Building:
             if r['rest']: reason+='，外框扣除已划空间'
             ev=evidence(ref,reason,'中' if raw.get('image') else '低')
             role=role_name(r['role'])
+            if r.get('over'):
+                role='unknown'
+                ev=evidence('inference: '+r['over'],'夹层以上延续下层房间','中')
             spaces.append(dict(id=sid,role=role,**shape(r['p']),**ev,
                 role_evidence=dict(role=role,basis='unknown' if role=='unknown' else 'inferred',**ev)))
         # The SDK accepts a single polygon per instance. Keep one layout until export.
@@ -780,6 +865,7 @@ class Building:
                 plan['instances'].append(dict(id=bid,template=bid,z=l['z'],height=l['height'],
                     source_refs=['mesh: '+ref+' 截面，外框置信度高' if isinstance(ref,str) else 'inference: 手绘轮廓，置信度中']))
         ordered=sorted(self.levels,key=lambda l:l['z'])
+        self.spanning={}
         for name in self.cores:
             runs=[]
             top=None
@@ -795,7 +881,8 @@ class Building:
             for i,members in enumerate(runs):
                 if len(members)>1:
                     plan['continuous_spaces'].append(dict(id='Stack_'+name+('_'+str(i) if i else ''),space=name,instance_ids=members,
-                        **evidence('inference: '+name,'同轴等截面井道贯通','中')))
+                        **evidence('inference: '+name,'同轴等截面空间贯通','中')))
+                    self.spanning.update({v+':'+name:plan['continuous_spaces'][-1]['id']+':'+name for v in members})
         return plan
 
     def proposal(self):

@@ -1,5 +1,6 @@
 """基础检查改自 io-1221/format/trial/claude_check.py，新增整包和几何检查见下。"""
 def validate(D):
+    import overlay
     from pathlib import Path
     import json, os, re, collections
     TOL = 0.002
@@ -266,7 +267,7 @@ def validate(D):
         n = pvec(poly(i)); A = ln(n); u = [x / A for x in n] if A > 1e-9 else [0, 0, 1]; q = [(o['id'], *flat(o['polygon'], u)) for o in at[i]]
         for a in range(len(q)):
             for b in range(a):
-                if q[a][1].intersection(q[b][1]).area * q[a][2] > 0.001: no('开口重叠', (i, q[b][0], q[a][0]))
+                if overlay.intersection(q[a][1],q[b][1]).area * q[a][2] > 0.001: no('开口重叠', (i, q[b][0], q[a][0]))
         if r.get('open'): continue
         full = at[i] and A - sum(x.area * k for _, x, k in q) <= max(0.01, A * 1e-3); body = 'body' in M['regions'].get(i, {})
         if not full and not body: no('有实体没有主体材料', i)

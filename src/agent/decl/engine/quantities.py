@@ -103,6 +103,14 @@ def expand(b,B,spec,units=False):
             elif role or 'levels' in spec or 'part' in spec:check['where']=group
             yield check,group,None
 
+def storeys(B,c,n):
+    """屋顶机房层、夹层算不算一层，各家口径不同，扣掉后对得上也算数。"""
+    z={l['id']:l['z'] for l in B['levels']}
+    rows=[f for f in selection(B,c)[0] if z[f['level']]+f['height']/2>B['site']['zero_level']]
+    roof,mezz=[len({z[f['level']] for f in rows if re.match(p,str(f['label']),re.I)}) for p in (
+        r'R(?:F.*|P|\d*)?$|ROOF|天台|天面|屋面|屋顶|.*机房',r'M(?:F|\d*)$|MEZZ|COCKLOFT|夹层|閣樓|阁楼')]
+    return {n,n-roof,n-mezz,n-roof-mezz}
+
 def report(b,B,c,ids,prior):
     from syntax import total
     what=c['what']
@@ -183,6 +191,7 @@ def verify(B,T,E,private=None,labels=None,building=None):
         floors=selection(B,c)[0]
         for value in actual if isinstance(actual,list) else [actual]:
             if abs(value-target)<=tolerance+1e-9:continue
+            if what=='floors_above' and target in storeys(B,c,value):continue
             names=[(labels or {}).get(f['id'],f['label']) for f in floors if what!='floor_height' or f['height']==value]
             key=request,what,target,value,r.get('role','')
             errors[key].extend(r.get('levels') if r.get('empty_scope') or what=='rooms' and r.get('levels') else names)
@@ -198,9 +207,9 @@ def verify(B,T,E,private=None,labels=None,building=None):
                 if what=='rooms':action=f'按图调整 {role} 的分间数 {delta:+d}，整排等分可写 "split":{count}'
                 if what=='parking':action=f'按停车层分配 {count} 位，整栋合计写 "counts":{{"parking":{count}}}'
                 if what=='lifts':
-                    cars=building.cars
-                    key=next((k for k,n in cars.items() if n+delta>0),None)
-                    action=(f'若井位正确，{key} 写 "cars":{cars[key]+delta}' if key else f'按图列出 {count} 部，单井写 "role":"shaft.lift","cars":1')
+                    rows=[(n,*building.lift_size(n)) for n in building.car_names if n in building.cores]
+                    action=('现在 '+'、'.join(f'{n}（{x:.1f}×{y:.1f} 米）{building.cars.get(n,1)} 部' for n,x,y,_ in rows[:12])
+                            +'。一块井里画了几部就写 "cars":几，漏的井按图补' if rows else f'按图列出 {count} 部，单井写 "role":"shaft.lift","cars":1')
                 if what in ('floors_above','floors_below'):
                     action=f'层数调整 {delta:+d}，连续层可写 "id":"'+('B1-B'+str(count) if what=='floors_below' else 'G-F'+str(count-1))+'"' if count>1 else '按图收至单层 "id":"G"' if count else '删除该范围内的楼层'
                 if what in ('height','floor_height','area'):

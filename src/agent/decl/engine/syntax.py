@@ -104,7 +104,8 @@ def split_row(name,v):
         yield name+str(i),[v['role'],*bounds]
 
 def expand(plans,k,field,trail=()):
-    if k in trail or k not in plans: raise InputError(field+' 引用循环或找不到 '+k)
+    if k in trail:raise InputError(field+' 循环引用模板 '+str(k))
+    if k not in plans:raise InputError(field+' 找不到模板 '+str(k))
     v=plans[k].get(field,{})
     if isinstance(v,str):
         if field=='core': return expand(plans,v,field,trail+(k,))
@@ -115,6 +116,8 @@ def expand(plans,k,field,trail=()):
         if name=='$ref': continue
         if item is None: out.pop(name,None)
         elif isinstance(item,dict) and 'blocks' in item: out[name]=item
+        elif field=='rooms' and isinstance(item,dict) and set(item)=={'role','box','levels'}:
+            out[name]=item
         elif field=='core' and isinstance(item,dict) and 'split' not in item:
             if not {'role','box'}<=item.keys() or item.keys()-{'role','box','levels','cars','part'}:
                 raise InputError(name+' 请写 role、box，可加 levels、part 限定楼层和 cars 指定轿厢数')
@@ -164,3 +167,43 @@ def calibrate(c,pairs):
                                      for d,x,a,b in c[key]]
     c.update(affine=m.tolist(),anchor_max_m=round(float(err.max()),3))
     for key in ('x_anchors','y_anchors','residual_m','box','fit','score'): c.pop(key,None)
+
+def restore_text(ws,data):
+    """在命令行里经管道改文件，中文会变成问号。上一稿有的照原样补回，补不回的点名。"""
+    import json
+    from pathlib import Path
+    last=Path(ws)/'audit/last.json'
+    def texts(v):
+        if isinstance(v,str):yield v
+        elif isinstance(v,dict):
+            for k,x in v.items():
+                yield k
+                yield from texts(x)
+        elif isinstance(v,list):
+            for x in v:yield from texts(x)
+    def mask(s):return ''.join('?' if ord(c)>127 else c for c in s)
+    def bad(s):return s.isascii() and ('??' in s or s=='?')
+    if not any(bad(s) for s in texts(data)):
+        last.write_text(json.dumps(data,ensure_ascii=False),encoding='utf-8')
+        return []
+    known={}
+    if last.is_file():
+        for s in texts(json.loads(last.read_text(encoding='utf-8'))):
+            if not s.isascii():known.setdefault(mask(s),set()).add(s)
+    lost=[]
+    def fix(s):
+        if not bad(s):return s
+        hits=known.get(s,())
+        if len(hits)==1:return next(iter(hits))
+        lost.append(s)
+        return s
+    def visit(v):
+        if isinstance(v,dict):
+            rows=[(fix(k),visit(x)) for k,x in v.items()]
+            v.clear()
+            v.update(rows)
+        elif isinstance(v,list):v[:]=[visit(x) for x in v]
+        elif isinstance(v,str):return fix(v)
+        return v
+    visit(data)
+    return lost

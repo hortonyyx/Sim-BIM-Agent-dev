@@ -452,6 +452,7 @@ import paper
 
 def grid(pic,box,scale):
     x,y,X,Y=box
+    font=ImageFont.load_default(size=15)
     draw=ImageDraw.Draw(pic,'RGBA')
     for dim,(lo,hi) in enumerate(((x,X),(y,Y))):
         step=max(1,math.ceil(12/scale))
@@ -462,7 +463,7 @@ def grid(pic,box,scale):
                       fill=(0,150,205,130 if major else 45))
             if major:
                 for pt in ([(p,12),(p,pic.height-12)] if not dim else [(15,p),(pic.width-15,p)]):
-                    draw.text(pt,str(v),font=ImageFont.load_default(size=15),anchor='mm',fill='#005570',stroke_width=2,stroke_fill='white')
+                    draw.text(pt,str(v),font=font,anchor='mm',fill='#005570',stroke_width=2,stroke_fill='white')
 
 def plot(im,c,box,limit=1460):
     x,y,X,Y=box
@@ -574,10 +575,10 @@ def walls(strokes,box,aff):
         result.append([axis,round(xy[0,axis],3),*sorted(xy[:,1-axis].round(3))])
     return result
 
-def emit(out,pack,name,short,im,source,tilt,parts,hint=None,manual=False,unit=None):
+def emit(out,pack,name,short,im,source,tilt,parts,hint=None,manual=False,unit=None,flat=None):
     pic=deskew(im,tilt)
     gray=np.asarray(pic.convert('L'))
-    rect=turn(source,im.size,tilt)
+    rect=flat.copy() if flat else turn(source,im.size,tilt)
     if not manual:
         # 略斜且断开的外墙可能刚好在连通框外。仅接回横跨大半图幅的长墙。
         for axis,g in enumerate((gray.T,gray)):
@@ -586,16 +587,50 @@ def emit(out,pack,name,short,im,source,tilt,parts,hint=None,manual=False,unit=No
             offset=max(0,lo-pad)
             line=(g[offset:hi+pad,rect[1-axis]:rect[3-axis]]<185).mean(1)
             hits=np.flatnonzero(line>.72)+offset
-            if len(hits)>2:
+            # 均匀的灰色页边不作墙束。
+            if len(hits):hits=hits[g[hits,rect[1-axis]:rect[3-axis]].std(1)>9]
+            if len(hits)>2 and line.mean()<.31:
                 rect[axis]=min(int(hits.min()),lo)
                 rect[axis+2]=max(int(hits.max()),hi)
     box=rect if manual else trim(gray,rect)
+    if flat and overlaps(box,box)<.76*overlaps(rect,rect):box=rect
+    if not manual:
+        # 去除均匀深色页边。灰底的整行墨色会使截面误贴在广告条上。
+        for axis,img in enumerate((gray.T,gray)):
+            lo,hi=box[axis],box[axis+2]
+            patch=img[lo:hi,box[1-axis]:box[3-axis]]
+            if len(patch)<10:continue
+            mask=(patch.std(1)<5)&(patch.mean(1)<185)
+            indices=np.flatnonzero(~mask)
+            if not len(indices) or np.ptp(indices)<.8*len(patch):continue
+            if indices[0]>2:box[axis]+=int(indices[0])
+            if len(patch)-indices[-1]>3:box[axis+2]=lo+int(indices[-1])+1
     if min(box[2]-box[0],box[3]-box[1])<2: raise ValueError('框太窄，请扩大')
     if parts and not np.any(gray[box[1]:box[3]+1,box[0]:box[2]+1]<200) and not manual:
         # 浅线经过转正插值后可能失去对比度。
         return None
     choices,trials=register(gray,box,parts,hint,unit or .05)
     if parts and not manual:
+        # 尺寸链外侧的文字、轴号会加大连通框。只有更贴截面才改框。
+        crop=pic.crop(box)
+        crop.thumbnail((720,720))
+        chroma=np.ptp(np.asarray(crop),axis=2)
+        candidate=box
+        if (chroma>30).mean()<.05:
+            candidate=paper.wall_bounds(gray,box)
+        elif (chroma>70).mean()>.18 and choices[0]['fit']<.58:
+            colors=chroma>35
+            limits=[]
+            for a in (colors.T,colors):
+                hits=np.flatnonzero(a.mean(1)>.16)
+                if not len(hits) or np.ptp(hits)<.65*len(a):break
+                limits.append((max(0,hits[0]-3)/len(a),min(len(a),hits[-1]+4)/len(a)))
+            if len(limits)==2:
+                candidate=np.rint(np.tile(box[:2],2)+np.array(limits).T.ravel()*np.tile(np.subtract(box[2:],box[:2]),2)).astype(int).tolist()
+        if candidate!=box and np.any(gray[candidate[1]:candidate[3],candidate[0]:candidate[2]]<200):
+            alt,stats=register(gray,candidate,parts)
+            if alt[0]['score']>choices[0]['score'] and alt[0]['fit']>=choices[0]['fit']-.025:
+                box,choices,trials=candidate,alt,stats
         adjusted=refine(gray,box,parts,choices)
         if adjusted!=box:
             other,stats=register(gray,adjusted,parts)
@@ -605,14 +640,21 @@ def emit(out,pack,name,short,im,source,tilt,parts,hint=None,manual=False,unit=No
            candidates=choices,manual=manual)
     if trials:
         d['trials']=trials
+        best=choices[0]
+        sx,sy=np.linalg.norm(paper.matrix(best)[:2,:2],axis=0)
+        if min(sx,sy)<.88*max(sx,sy):d['frame_review']='横纵比例不合'
+        elif best['fit']<.54 or best['residual_m'][1]>.75:d['frame_review']='外墙不贴截面'
     else:
         d.update(m_per_px=unit or .05,provisional=unit is None)
-    pic.save(out/d['file'],quality=92,method=3)
+        if unit is None:d['frame_review']='缺尺度'
     import blocks
-    try:
-        blocks.survey(pic,pack,d)
-    except (ValueError,IndexError,sh.errors.GEOSException) as e:
-        d['block_warning']=str(e)
+    with ThreadPoolExecutor(1) as worker:
+        ocr=worker.submit(blocks.room_text,pic,box,out)
+        pic.save(out/d['file'],quality=92,method=3)
+        try:
+            blocks.survey(pic,pack,d,ocr)
+        except (ValueError,IndexError,sh.errors.GEOSException) as e:
+            d['block_warning']=str(e)
     if trials:
         c=choices[0]
         c['shell_m']=pack['outlines'][c['outline']]['polygons'][c['part']]['outer']
@@ -723,7 +765,36 @@ def reading(im,out,stem,plans,tables,nonplan=False):
     if not strips: title=None
     if tables: zoom(im,[pad(b) for b in tables],out/table)
     else: table=None
-    return dict(title=title,table=table,table_px=tables,title_px=strips)
+    result=dict(title=title,table=table,table_px=tables,title_px=strips)
+    if plans and not nonplan:
+        # 小剖面有时被当成表格或次要平面，须在后续外框配准过滤之前留一张。
+        primary=max((b for b,_ in plans),key=lambda b:overlaps(b,b))
+        candidates=[b for b,_ in plans]+list(tables)
+        small=im.convert('L')
+        small.thumbnail((1560,1560))
+        scale=np.tile(np.divide(im.size,small.size),2)
+        candidates.extend(np.rint(np.multiply(box,scale)).astype(int).tolist() for box in components(np.asarray(small)))
+        insets=[]
+        for b in candidates:
+            x,y,X,Y=b
+            if overlaps(b,b)>.33*overlaps(primary,primary) or min(X-x,Y-y)<.2*max(X-x,Y-y):continue
+            if any(overlaps(b,v)>.6*overlaps(b,b) for v in [primary,*insets]):continue
+            patch=im.crop(b).convert('L')
+            patch.thumbnail((500,500))
+            ink=nd.maximum_filter(np.asarray(patch)<202,3)
+            voids=np.bincount(nd.label(~ink)[0].ravel())[1:]
+            if np.count_nonzero((voids>.004*ink.size)&(voids<.75*ink.size))<2:continue
+            if min(ink.mean(0).max(),ink.mean(1).max())<.28:continue
+            insets.append(pad(b))
+        if insets:
+            panels=[]
+            for b in insets:
+                crop=im.crop(b)
+                factor=1100/max(crop.size)
+                panels.append(crop.resize(tuple(max(1,round(t*factor)) for t in crop.size),Image.Resampling.LANCZOS))
+            result.update(inset=stem+'-inset.jpg',inset_px=insets)
+            sheet(panels).save(out/result['inset'],quality=90)
+    return result
 
 def describe(d):
     key=d['id']
@@ -797,14 +868,76 @@ def page(out,manifest,captions,parts,pack,item):
         thumb=im.convert('L').resize((400,400))
         grey=np.asarray(thumb)
         nonplan=(float((grey<185).mean())>.33 and float((abs(np.diff(grey.astype(float),axis=1))>5).mean())>.19)
-    plans,tables=([],[]) if nonplan else locate(im)
+    # 有些营销页两头都是灰色广告条，不能把中间的平面当成整页照片。
+    if nonplan and not manifest.get('image_kind') and not re.search('立面|剖面|elevation|section',caption):
+        tiny=np.asarray(im.convert('L').resize((400,400)))
+        if ((tiny.std(axis=1)<5)&(tiny.mean(axis=1)<185)).mean()>.14 and (tiny>225).mean()>.04:nonplan=False
+    if re.search(r'(?i)(?:^|[-_. ])(?:site|context|specifications|facade|street|perspective)(?:[-_. ]|$)',caption) and not re.search('floor|平面',caption):
+        nonplan=True
+    extras={}
+    if nonplan:
+        plans,tables=[],[]
+    else:
+        plans,tables=locate(im)
+        fresh,ruled_boxes=paper.find_plans(im,skew)
+        if fresh:
+            old=overlaps(plans[0][0],plans[0][0])/(im.width*im.height) if plans else 0
+            new=overlaps(fresh[0][0],fresh[0][0])/(im.width*im.height)
+            # 旧连通域只框到图签或包了整张纸时，改用墙线紧框。
+            keep=False
+            if parts and old>.65 and new<.91*old:
+                # 整页接近无边白底的 CAD 图，内图通常只是核心筒。
+                probe=im.convert('L')
+                probe.thumbnail((950,950))
+                b,t=plans[0]
+                g=np.asarray(deskew(probe,t))
+                box=trim(g,turn(np.rint(np.multiply(b,np.tile(np.divide(probe.size,im.size),2))).astype(int),probe.size,t))
+                if np.any(g[box[1]:box[3]+1,box[0]:box[2]+1]<200):
+                    top=register(g,box,parts)[0][0]
+                    keep=top['fit']>.87 and top['residual_m'][1]<.45 and old<.94
+            if old<.12 or not keep and old>.65 and new<.91*old or new>1.48*old and new<.87 or (
+                    len(fresh)>len(plans) and new>.6*old and all(overlaps(b,b)>.52*new*im.width*im.height for b,_,_ in fresh)):
+                plans=[(b,t) for b,t,_ in fresh]
+                extras={tuple(b):flat for b,t,flat in fresh}
+                tables=ruled_boxes
+        if len(plans)==2 and parts:
+            # 扫描接缝两边贴得很近且同宽，合起来更贴截面时才按整张图取。
+            (a,t),(b,r)=sorted(plans,key=lambda p:p[0][1])
+            if (max(a[2],b[2])-min(a[0],b[0])>.85*im.width and max(abs(a[0]-b[0]),abs(a[2]-b[2]))<.07*im.width
+                    and abs(a[3]-b[1])<.012*im.height and abs(t-r)>.4):
+                union=[min(a[0],b[0]),a[1],max(a[2],b[2]),b[3]]
+                gray=np.asarray(im.convert('L'))
+                def distortion(box):
+                    mat=paper.matrix(register(gray,box,parts)[0][0])
+                    scales=np.linalg.norm(mat[:2,:2],axis=0)
+                    return min(scales)/max(scales)
+                if distortion(union)>.78 and max(register(gray,p,parts)[0][0]['fit'] for p in (a,b))<.43:
+                    plans=[(union,skew(gray))]
+        if plans:
+            plans=[(b,t) for b,t in plans if abs(t)<5 and min((b[2]-b[0])/(b[3]-b[1]),(b[3]-b[1])/(b[2]-b[0]))>.16]
+            if plans:
+                major=max(overlaps(b,b) for b,t in plans)
+                plans=[(b,t) for b,t in plans if overlaps(b,b)>.26*major]
+                # 画中照片常有一半以上的像素处于连续明暗变化中。
+                keep=[]
+                for b,t in plans:
+                    region=im.crop(b).convert('L')
+                    region.thumbnail((620,620))
+                    a=np.asarray(region,dtype=float)
+                    if (a<185).mean()>.80 and (np.abs(np.diff(a,axis=1))>6).mean()<.04:continue
+                    if (a<185).mean()>.42 and (np.abs(np.diff(a,axis=1))>5).mean()>.21 and (a>235).mean()<.35:
+                        color=im.crop(b).resize((200,200))
+                        if (np.ptp(np.asarray(color),axis=2)>55).mean()>.43:continue
+                    if (a<185).mean()>.35 and (np.abs(np.diff(a,axis=1))>7).mean()>.29 and (a>235).mean()<.36:continue
+                    keep.append((b,t))
+                plans=keep
     info=reading(im,out,stem,plans,tables,nonplan)
     info.update(ruled_px=tables,size=im.size,nonplan=nonplan)
     unit=None if parts or not plans else scale_for(im,manifest,f.name,tables)
     local=dict(drawings=[],outlines=pack['outlines'])
     for j,(b,t) in enumerate(plans,1):
-        d=emit(out,local,f.name,f'{stem}+{j}',im,b,t,parts,unit=unit)
-        if d and parts and j>1 and d['candidates'][0]['fit']<.4 and overlaps(b,b)<.25*overlaps(plans[0][0],plans[0][0]):
+        d=emit(out,local,f.name,f'{stem}+{j}',im,b,t,parts,unit=unit,flat=extras.get(tuple(b)))
+        if d and parts and j>1 and d['candidates'][0]['fit']<.4 and (overlaps(b,b)<.25*overlaps(plans[0][0],plans[0][0]) or d['candidates'][0]['fit']<.18):
             local['drawings'].remove(d)
             for suffix in ('.webp','-1.jpg'):(out/(d['id']+suffix)).unlink(missing_ok=True)
     for d in local['drawings']:d['quarter']=quarter
@@ -829,6 +962,7 @@ def bearing_label(angles):
 def guide(pack,compact=False):
     lines=['# 备料 · 米','', '|原图|楼层或用途|图号|四向截面 · 中位/P90 米|表格自读|',
            '|---|---|---|---|---|']
+    if compact:lines[2]='|原图|图名|图号|框·块号用途㎡/读字（依号列，×为重复数，单=单元，电=电梯，?待核）|表|'
     project=pack.get('project',{})
     lines[1:1]=[f"项目 {project.get('name','未提供')} · 地址 {project.get('address','未提供')}"]
     for name,info in pack['reading'].items():
@@ -840,28 +974,26 @@ def guide(pack,compact=False):
         labels=title.split('及')
         levels={d['id']:v+'（按图序推）' for d,v in zip(auto,labels)} if len(labels)==len(auto)>1 else {}
         for d in drawings or [None]:
-            key,fit='—','—'
+            key,fit='—','—' if info.get('nonplan') else '未找到框，待核'
             level=title
             if d:
                 key=d['id']
                 level=levels.get(key,title)
-                fit=paper.caption(d)
-                if d.get('quarter'):fit+=f" · 纸面已逆时针转 {90*d['quarter']}° 正读"
+                flag='框待核 '+d['frame_review'] if d.get('frame_review') else '框'
+                fit=(flag+' '+' '.join(paper.up(c)+str(c.get('outline','')) for c in d['candidates'] if c.get('fit',0)>=.5)
+                     if compact else flag+' '+paper.caption(d))+' · '+paper.summary(d,compact)
+                if not compact and d.get('quarter'):fit+=f" · 纸面已逆时针转 {90*d['quarter']}° 正读"
                 if len(drawings)>1:key+=f" (正读图 y{d['source_px'][1]})" 
             lines.append(f'|{name}|{level}|{key}|{fit}|{table}|')
     if not pack['reading']: lines.append('无图片。')
     if not pack['drawings']: lines.append('缺可用平面。室内布局待补。')
     else:
-        lines+=['','图号-1.jpg 按图纸读米格，左下角 (0,0)，右 u 上 v。up 是图上边朝向。P90 为外缘到墨线的距离，不能证明朝向。',
-                '补框用原图像素 go.py fit 图名 u0,v0,u1,v1 [逆时针度数]。']
-        for d in pack['drawings']:
-            nums=[b['id'] for b in d.get('blocks',[]) if not b['hint']]
-            core=[b['id']+(' 井' if b['hint']=='shaft' else ' 楼梯') for b in d.get('blocks',[]) if b['hint']]
-            lines.append(d['id']+' 块号 '+('1–'+nums[-1] if nums else '无可靠大块')+' '+'、'.join(core))
+        lines.append('图号-1.jpg 先核框和方向，红虚线是候选虚边界。')
         if any(d.get('provisional') for d in pack['drawings']):
             lines.append('暂用米格缺可靠尺度。用尺寸链核对，frame.scale 填实际米数除以示意米数。')
     import orientation,bands
     lines.extend(orientation.guide(pack))
+    lines.extend(pack.get('core_angles',[]))
     if pack['mesh_frame']:
         lines.extend(bands.describe(pack))
         draft=bands.draft(pack)
@@ -879,6 +1011,9 @@ def guide(pack,compact=False):
             if spans:lines.append(side+' 灰面没有底稿 Z '+ '、'.join(f'{a:g}–{b:g}' for a,b in spans))
         lines+=['',bearing_label(pack['bearings']),
                 '看 South/North/East/West.jpg。室外看，南北读 X，东西读 Y，北西向左增。黄框窗，蓝框玻璃，红框首层待定。核楼影、百叶和玻璃分界。']
+        if pack.get('facet_images'):
+            lines.append('逐墙展开图横向沿楼轴递增。x 号优先于四面底稿，按首字母分面 use/drop，可限层。')
+            if pack.get('screened'):lines.append('棚网遮挡，窗排为推断，请核平面。')
         ground=pack.get('street',{})
         lines.append('街面候选 Z（各面墙脚加权中位，括号内 P10–P90，米） '+ '，'.join(
             f"{s} {g['z_m']} ({g['range_m'][0]}–{g['range_m'][1]})" if (g:=ground.get(s)) else s+' 未知' for s in 'NESW'))
@@ -964,6 +1099,8 @@ def build(run=Path('run'),out=Path('pack')):
             texture=pool.submit(timed,'texture',export_mesh,mesh,frame,out)
             pack['outlines'],pack['missing_z']=timed('sections',outlines,mesh,frame,pts)
             import elevation
+            import facets
+            strips=pool.submit(timed,'wall textures',facets.render,mesh,pack)
             def windows(name):
                 im=views[name].result()
                 return timed(name+' holes',elevation.survey,out,pack,name,im,sys.modules[__name__],True)
@@ -977,6 +1114,8 @@ def build(run=Path('run'),out=Path('pack')):
                 pack['reading'][name]=info
                 pack['drawings'].extend(drawings)
         timings['pages']=round(perf_counter()-t,3)
+        import core_match
+        pack['core_angles']=timed('core_angles',core_match.relative,pack,out)
         if path.exists():
             texture.result()
             records,weak,old=[],[],[]
@@ -988,12 +1127,13 @@ def build(run=Path('run'),out=Path('pack')):
                 weak.extend(pending)
                 old.extend(legacy)
                 pack['grey'][name[0]]=grey
-            write(out/'rows.json',records)
             write(out/'pending.json',weak)
             pack['storeys']=bands.summarize(pack,out,old)
             import regular
             pack["level_hints"]=regular.level_hints(pack,records)
             orientation.ground(pack,mesh,out,records)
+            segments=timed('wall drafts',facets.draft,out,pack,strips.result(),records)
+            write(out/'rows.json',records+segments)
         else:
             write(out/'rows.json',[])
             write(out/'pending.json',[])
@@ -1054,6 +1194,8 @@ def fit(name,box,angle=None,*,run=Path('run'),out=Path('pack')):
         unit=scale_for(im,manifest,name,pack['reading'][name].get('ruled_px',[]))
     short='fit'+str(1+sum(d.get('manual',False) for d in pack['drawings']))
     d=emit(out,pack,name,short,im,source,tilt,parts,hint,True,unit)
+    import core_match
+    pack['core_angles']=core_match.relative(pack,out)
     write(out/'pack.json',pack)
     if 'notes' in pack:
         (out/'pack.md').write_text(guide(pack),encoding='utf-8-sig')
@@ -1153,6 +1295,7 @@ def attachments(pack,root):
         if path.is_file() and path.suffix.lower() in Image.registered_extensions():reading.setdefault(path.name,{})
     for name,info in reading.items():
         src=next((v+' '+name for k,v in names.items() if name.startswith(k+'-')),name)
+        if info.get('inset'):add('附图',root/info['inset'],src+' 小剖面或索引图放大，核地下层、夹层与跳号')
         if name in pages:
             if info.get('title'):add('标题',root/info['title'],src+' 标题')
             if info.get('table'):add('标题',root/info['table'],src+' 表格')
@@ -1171,10 +1314,11 @@ def attachments(pack,root):
         add('核心筒',path,d['id']+' 密集区放大，1 米格')
     if pack.get('mesh_frame'):
         for side in SIDES:add('立面',root/(side+'.jpg'),side+' 室外正视，米格与底稿编号')
+        for file in pack.get('facet_images',[]):add('展开',root/file,file+' 逐墙正视')
         for file in pack.get('ground',[]):add('首层',root/file,file+' 首层放大，米格和底稿编号')
         add('斜视',oblique(pack,root),'网格斜视，视点在楼轴东南侧上方')
-    weights={'标题':.7,'米格':1.8,'核心筒':2,'首层':1,'立面':1.3,'原图':1.4,'斜视':1}
-    slots={k:(len(groups[k]) if k in ('立面','核心筒') else 1) for k in groups}
+    weights={'附图':1.5,'标题':.7,'米格':1.8,'核心筒':2,'首层':1,'立面':1.3,'展开':1.3,'原图':1.4,'斜视':1}
+    slots={k:(len(groups[k]) if k in ('附图','立面','核心筒') else 1) for k in groups}
     if '首层' in slots:
         slots['首层']=1
         height=0
@@ -1266,6 +1410,11 @@ def prompt(root):
         reasons={}
         for r in read(root/'rows.json'):
             def span(v):return '–'.join(f'{x:g}' for x in v) if v else '-'
+            if 'wall' in r:
+                if any('parent' not in b for b in r['boxes']):
+                    note=' 推断' if any(b.get('inferred') for b in r['boxes']) else ''
+                    lines.append(f"{r['id']} {r['wall']} Z{span(r['z'])} {len(r['boxes'])}洞"+note)
+                continue
             count=len(r.get('boxes',[])) or r['repeat']*r['count']
             text=f"{r['id']} {r['kind']} {span(r.get('z'))} {span(r.get('extent') or [r['start'],r['stop']])} {count}"
             if r.get('default'):text+=' '+r['default']

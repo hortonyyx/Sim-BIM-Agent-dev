@@ -79,8 +79,20 @@ def first_message(run, job):
     return user_content(job["config"]["protocol"], task, images)
 
 
+def storeys(text):
+    """Storey numbers named in text, with ranges such as F4-F19 or 4到19楼 expanded."""
+    found = set()
+    mark = r"(?:层|楼|/?\s?F(?![A-Za-z]))"
+    for m in re.finditer(rf"(F)?(\d{{1,3}})({mark})?(?:\s*[-~–—至到]\s*F?(\d{{1,3}}))?({mark})?", text, re.I):
+        if m[1] or m[3] or m[5]:
+            low, high = sorted((int(m[2]), int(m[4] or m[2])))
+            found.update(range(low, high + 1))
+    return found
+
+
 def edit_images(run, words):
-    plan = re.search(r"房|平面|间隔|楼梯|电梯|走廊|分隔|核心|大堂|plan|room", words, re.I)
+    plan = re.search(r"房|平面|间隔|楼梯|电梯|走廊|分隔|核心|大堂|办公|单元|\d\s*号|厕|隔墙|隔开|打通|合并|plan|room",
+                     words, re.I)
     facade = re.search(r"立面|窗|玻璃|幕墙|层高|高度|外墙|百叶|facade|window", words, re.I)
     sides = [side for side, zh in zip(("West", "East", "South", "North"), "西东南北")
              if zh in words or re.search(rf"\b({side}|{side[0]})\b", words, re.I)]
@@ -91,8 +103,12 @@ def edit_images(run, words):
         names.append("facades.jpg")
     names.extend("pack/" + side + ".jpg" for side in sides)
     draft = load(run / "building.json")
-    templates = {row.get("plan") for row in draft.get("levels", [])
-                 if str(row.get("id", "")) in words or (row.get("id") == "G" and "首层" in words)}
+    named = storeys(words)
+    levels = [(row.get("plan"), str(row.get("id", ""))) for row in draft.get("levels", [])]
+    templates = {name for name, ident in levels
+                 if ident in words or storeys(ident) & named or (ident == "G" and re.search("首层|地面层|地下大堂", words))}
+    if "标准层" in words and levels:
+        templates.add(max(levels, key=lambda row: len(storeys(row[1])))[0])
     related = {row.get("image") for key, row in draft.get("plans", {}).items()
                if isinstance(row, dict) and (key in words or key in templates)}
     for drawing in load(run / "pack/pack.json").get("drawings", []):
