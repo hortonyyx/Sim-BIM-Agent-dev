@@ -14,6 +14,11 @@ from scripts.release import desktop_release as flow
 from tests.test_product_repository import command, commit, initialize, release
 
 
+@pytest.fixture(autouse=True)
+def isolated_release_registry(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+
+
 @pytest.mark.parametrize("launcher", ["Sim-BIM Agent.lnk", "Sim-BIM Agent（正式版）.lnk"])
 def test_candidate_stage_keeps_bound_product_separate(tmp_path, launcher):
     assert flow.default_install() == flow.ROOT.parent / "acceptance" / "Sim BIM Agent"
@@ -23,6 +28,71 @@ def test_candidate_stage_keeps_bound_product_separate(tmp_path, launcher):
     with pytest.raises(ValueError, match="separate candidate"):
         flow.stage(install, tmp_path / "cache", tmp_path / "staging")
     assert not (tmp_path / "staging").exists()
+
+
+@pytest.mark.parametrize("target", ["install", "backup"])
+def test_stage_cannot_write_to_a_registered_product_without_its_shortcut(tmp_path, target):
+    product = tmp_path / "Sim BIM Agent"
+    product.mkdir()
+    flow.save(tmp_path / "Sim-BIM-Agent/official-releases.json", {
+        "schema": "sim-bim-official-releases.v1", "activeTag": "published",
+        "releases": {"published": {"installation": str(product)}},
+    })
+    install = product if target == "install" else tmp_path / "candidate"
+    backup = product / "backup" if target == "backup" else tmp_path / "backup"
+    with pytest.raises(ValueError, match="separate candidate"):
+        flow.stage(install, tmp_path / "cache", tmp_path / "staging", backup_root=backup)
+    assert not (tmp_path / "staging").exists()
+    assert not backup.exists()
+
+
+@pytest.mark.parametrize("action", ["status", "stage", "publish"])
+@pytest.mark.parametrize("marker", ["registry", "shortcut"])
+def test_cli_rejects_cache_inside_official_install_before_writing(tmp_path, monkeypatch, action, marker):
+    product = tmp_path / "official"
+    product.mkdir()
+    if marker == "registry":
+        flow.save(tmp_path / "Sim-BIM-Agent/official-releases.json", {
+            "schema": "sim-bim-official-releases.v1", "activeTag": "published",
+            "releases": {"published": {"installation": str(product)}},
+        })
+    else:
+        (product / flow.sync.MANIFEST).touch()
+        (product / "Sim-BIM Agent.lnk").touch()
+    cache = product / "cache"
+    monkeypatch.setattr(flow.sys, "argv", ["desktop_release.py", action, "--cache-root", str(cache)])
+    monkeypatch.setattr(flow, "repository", lambda *_: pytest.fail("repository opened before validation"))
+    with pytest.raises(ValueError, match="separate candidate"):
+        flow.main()
+    assert not cache.exists()
+
+
+def test_candidate_cli_defaults_follow_development_directory(tmp_path, monkeypatch):
+    assert flow.BACKUP == flow.ROOT.parent / "archive/candidate-product-backup"
+    dev = tmp_path / "development root"
+    monkeypatch.setattr(flow, "ROOT", dev / "repo")
+    monkeypatch.setattr(flow, "BACKUP", dev / "archive/candidate-product-backup")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(flow.sys, "argv", ["desktop_release.py", "stage"])
+    calls = []
+    monkeypatch.setattr(flow, "stage", lambda *args, **kwargs: calls.append((*args, kwargs["backup_root"])))
+    flow.main()
+    assert calls == [(dev / "acceptance/Sim BIM Agent", dev / "cache/product-publish",
+                      dev / "cache/release-staging", dev / "archive/candidate-product-backup")]
+
+
+@pytest.mark.parametrize("target", ["repo", "desktop", "cache/sub", "staging/sub", "parent"])
+def test_candidate_backup_cannot_overlap_operational_roots(tmp_path, monkeypatch, target):
+    monkeypatch.setattr(flow, "ROOT", tmp_path / "repo")
+    backup = tmp_path if target == "parent" else tmp_path / target
+    monkeypatch.setattr(flow.sys, "argv", [
+        "desktop_release.py", "stage", "--install-root", str(tmp_path / "desktop"),
+        "--cache-root", str(tmp_path / "cache"), "--staging-root", str(tmp_path / "staging"),
+        "--backup-root", str(backup),
+    ])
+    with pytest.raises(ValueError, match="must be separate"):
+        flow.main()
+    assert not (tmp_path / "cache").exists()
 
 
 class OfflineProcesses:
@@ -65,7 +135,7 @@ class OfflineProcesses:
                 raise subprocess.CalledProcessError(1, args, stderr="injected updater failure")
             return subprocess.CompletedProcess(args, 0, "", "")
         if Path(args[0]) == self.desktop / ".venv/Scripts/python.exe":
-            assert args[1:3] == ["-I", "-B"]
+            assert args[1:5] == ["-I", "-B", "-X", "utf8"]
             assert args[args.index("--product") + 1] == str(self.desktop)
             output = Path(args[args.index("--output") + 1])
             output.mkdir(parents=True)
@@ -269,6 +339,24 @@ def test_same_version_stage_uses_desktop_verifier_when_backup_has_no_valid_repor
     assert not list(p.staging.iterdir())
     assert flow.sync.read_release(candidate) == flow.sync.read_release(p.desktop)
     assert not p.processes.mutations()
+
+
+def test_stage_uses_custom_backup_for_both_update_and_report_lookup(publication, monkeypatch):
+    p = publication
+    candidate = p.root / "candidate"
+    shutil.copytree(p.desktop, candidate)
+    backup = p.root / "custom backup"
+    flow.save(backup / "state.json", {"validation": {"report": str(p.report)}})
+    monkeypatch.setattr(flow.sys, "argv", [
+        "desktop_release.py", "stage", "--install-root", str(p.desktop), "--release", str(candidate),
+        "--backup-root", str(backup), "--cache-root", str(p.cache), "--staging-root", str(p.staging),
+    ])
+    flow.main()
+    update, = [a for a in p.processes.calls if a[0] == "powershell.exe"]
+    assert update[update.index("-BackupRoot") + 1] == str(backup)
+    assert update[update.index("-WorkRoot") + 1] == str(p.staging / "update")
+    assert json.loads((p.cache / "state.json").read_bytes())["verification_report"] == str(p.report)
+    assert not any(Path(a[0]) == p.desktop / ".venv/Scripts/python.exe" for a in p.processes.calls)
 
 
 def test_failed_stage_preserves_its_staging_and_unrelated_files(publication):

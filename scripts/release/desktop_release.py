@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import io
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -23,13 +24,14 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from scripts.release import sync_product_repo as sync
+from src.workbench.parcel_receipts import read_releases
 
 PRODUCT = "CRIBE-Lab/Sim-BIM-Agent"
 PRODUCT_ID = 1440941560
 DEVELOPMENT = "hortonyyx/Sim-BIM-Agent-dev"
 DEVELOPMENT_ID = 1216622598
 REMOTE = f"https://github.com/{PRODUCT}.git"
-BACKUP = Path("D:/Sim-BIM-Agent/archive/candidate-product-backup")
+BACKUP = ROOT.parent / "archive/candidate-product-backup"
 
 
 def run(*args, cwd=None):
@@ -157,16 +159,31 @@ def remove_staging(work, staging_root):
 def verify_desktop(install, evidence):
     output = evidence / uuid.uuid4().hex
     python = install / ".venv/Scripts/python.exe"
-    subprocess.run([str(python), "-I", "-B", str(ROOT / "scripts/release/verify_product.py"),
+    subprocess.run([str(python), "-I", "-B", "-X", "utf8", str(ROOT / "scripts/release/verify_product.py"),
                     "--product", str(install), "--output", str(output)], check=True)
     report = output / "report.json"
     sync.verification_for(install, report)
     return report
 
 
-def stage(install, cache, staging_root, *, release=None, offline=False):
-    if (install / "Sim-BIM Agent.lnk").exists() or (install / "Sim-BIM Agent（正式版）.lnk").exists():
-        raise ValueError("Choose a separate candidate installation, not the bound product")
+def require_candidate_paths(*roots):
+    """Keep the official installation untouched even when checking publication status."""
+    official = {Path(item["installation"]).resolve() for item in read_releases()["releases"].values()}
+    shortcuts = ("Sim-BIM Agent.lnk", "Sim-BIM Agent（正式版）.lnk")
+    for root in roots:
+        root = root.resolve()
+        if any(root.is_relative_to(path) or path.is_relative_to(root) for path in official):
+            raise ValueError("Choose a separate candidate directory outside the registered installation")
+        for directory in (root, *root.parents):
+            if directory != root and not (directory / sync.MANIFEST).is_file():
+                continue
+            if any((directory / name).exists() for name in shortcuts):
+                raise ValueError("Choose a separate candidate directory outside the bound product")
+
+
+def stage(install, cache, staging_root, *, release=None, offline=False, backup_root=None):
+    backup = sync.safe_root(backup_root or BACKUP)
+    require_candidate_paths(install, cache, staging_root, backup)
     work = owned_staging(staging_root)
     completed = False
     try:
@@ -178,12 +195,12 @@ def stage(install, cache, staging_root, *, release=None, offline=False):
         evidence = cache / "verification"
         command = ["powershell.exe", "-NoProfile", "-File", str(ROOT / "scripts/release/update_product.ps1"),
                    "-Action", "update", "-Release", str(release), "-InstallRoot", str(install),
-                   "-BackupRoot", str(BACKUP), "-WorkRoot", str(staging_root / "update"),
+                   "-BackupRoot", str(backup), "-WorkRoot", str(staging_root / "update"),
                    "-VerificationRoot", str(evidence)]
         if offline:
             command.append("-Offline")
         subprocess.run(command, check=True)
-        update_path = BACKUP / "state.json"
+        update_path = backup / "state.json"
         update = json.loads(update_path.read_bytes()) if update_path.exists() else {}
         report = update.get("validation", {}).get("report")
         try:
@@ -247,6 +264,7 @@ def release_status(repo, publication):
 
 
 def publish(install, cache, staging_root, *, tag, notes_file):
+    require_candidate_paths(install, cache, staging_root)
     sync.require_public(sync.read_release(install))
     repo = repository(cache)
     state = current_state(install, cache, repo)
@@ -317,8 +335,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("stage", "publish", "status"))
     parser.add_argument("--install-root", type=Path)
-    parser.add_argument("--cache-root", type=Path, default=Path("D:/Sim-BIM-Agent/cache/product-publish"))
-    parser.add_argument("--staging-root", type=Path, default=Path("D:/Sim-BIM-Agent/cache/release-staging"))
+    parser.add_argument("--cache-root", type=Path, default=ROOT.parent / "cache/product-publish")
+    parser.add_argument("--staging-root", type=Path, default=ROOT.parent / "cache/release-staging")
+    parser.add_argument("--backup-root", type=Path, default=BACKUP,
+                        help="Candidate rollback data. Use the same -BackupRoot when recovering an update.")
     parser.add_argument("--release", type=Path, help="Install an existing frozen release instead of building HEAD")
     parser.add_argument("--tag")
     parser.add_argument("--notes-file", type=Path)
@@ -326,16 +346,15 @@ def main():
     args = parser.parse_args()
     install = sync.safe_root(args.install_root or default_install())
     cache, staging = sync.safe_root(args.cache_root), sync.safe_root(args.staging_root)
-    for a in (install, cache, staging, ROOT):
-        for b in (install, cache, staging, ROOT):
-            if a != b and a.is_relative_to(b):
-                raise ValueError("Desktop, source, publication cache and staging must be separate")
-    if len({install, cache, staging, ROOT}) != 4:
-        raise ValueError("Desktop, source, publication cache and staging must differ")
+    backup = sync.safe_root(args.backup_root)
+    roots = (install, cache, staging, backup, ROOT)
+    if any(a.is_relative_to(b) for a, b in permutations(roots, 2)):
+        raise ValueError("Candidate, source, publication cache, staging and backup must be separate")
+    require_candidate_paths(install, cache, staging, backup)
     cache.mkdir(parents=True, exist_ok=True)
     with maintenance(cache):
         if args.action == "stage":
-            result = stage(install, cache, staging, release=args.release, offline=args.offline)
+            result = stage(install, cache, staging, release=args.release, offline=args.offline, backup_root=backup)
         elif args.action == "publish":
             result = publish(install, cache, staging, tag=args.tag, notes_file=args.notes_file)
         else:

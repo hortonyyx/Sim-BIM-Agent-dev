@@ -1,20 +1,48 @@
 <#
 Update one fixed installation from a release-manifest.json distribution.
-Keep one compressed previous payload on D:; Git owns older versions.
+Default to the same candidate installation, backup and work area as desktop_release.py.
+For an existing installation or interrupted update, pass its original storage roots.
 Rollback also recovers an interrupted update. No models or sign-in are used.
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('plan', 'update', 'rollback', 'status')][string]$Action = 'plan',
     [string]$Release,
-    [string]$InstallRoot = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Sim BIM Agent'),
-    [string]$BackupRoot = 'D:\Sim-BIM-Agent\archive\product-backup',
-    [string]$WorkRoot = 'D:\Sim-BIM-Agent\cache\product-update',
+    [string]$InstallRoot,
+    [string]$BackupRoot,
+    [string]$WorkRoot,
     [string]$VerificationRoot,
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
 $script:Verifier = Join-Path $PSScriptRoot 'verify_product.py'
+
+function Resolve-UpdatePath([string]$Path) {
+    # Set-Location changes PowerShell's location, not the process working directory.
+    # Backup, work and evidence directories need not exist yet.
+    if ([string]::IsNullOrWhiteSpace($Path)) { throw 'A filesystem path is required' }
+    $provider = $drive = $null
+    $absolute = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
+    if ($provider.Name -ne 'FileSystem') { throw 'A filesystem path is required' }
+    return [IO.Path]::GetFullPath($absolute)
+}
+
+$developmentRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+$candidateRoot = Join-Path $developmentRoot 'acceptance\Sim BIM Agent'
+if (-not $PSBoundParameters.ContainsKey('InstallRoot')) { $InstallRoot = $candidateRoot }
+else { $InstallRoot = Resolve-UpdatePath $InstallRoot }
+# Preserve the separate backup and work areas of explicitly targeted legacy installations.
+$isCandidate = $InstallRoot.TrimEnd('\') -eq $candidateRoot
+if (-not $PSBoundParameters.ContainsKey('BackupRoot')) {
+    $BackupRoot = if ($isCandidate) { Join-Path $developmentRoot 'archive\candidate-product-backup' }
+                  else { Join-Path $developmentRoot 'archive\product-backup' }
+} else { $BackupRoot = Resolve-UpdatePath $BackupRoot }
+if (-not $PSBoundParameters.ContainsKey('WorkRoot')) {
+    $WorkRoot = if ($isCandidate) { Join-Path $developmentRoot 'cache\release-staging\update' }
+                else { Join-Path $developmentRoot 'cache\product-update' }
+} else { $WorkRoot = Resolve-UpdatePath $WorkRoot }
+if ($Release) { $Release = Resolve-UpdatePath $Release }
+if ($VerificationRoot) { $VerificationRoot = Resolve-UpdatePath $VerificationRoot }
 
 function Write-Record($Path, $Value) {
     $temporary = $Path + '.tmp'
@@ -216,7 +244,7 @@ function Sync-Dependencies {
 
 function Verify-Product($Output) {
     if ($script:Evidence) { $Output = Join-Path $script:Evidence ([Guid]::NewGuid().ToString('N')) }
-    & (Join-Path $script:Install '.venv/Scripts/python.exe') -I -B $script:Verifier --product $script:Install --output $Output | Out-Host
+    & (Join-Path $script:Install '.venv/Scripts/python.exe') -I -B -X utf8 $script:Verifier --product $script:Install --output $Output | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Product validation failed: $Output" }
     $report = Get-Content -LiteralPath (Join-Path $Output 'report.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $report.passed -or $report.live_model_requests -ne 0 -or
@@ -240,12 +268,14 @@ function Invoke-ProductUpdate {
     $script:Backup = Full-Path $BackupRoot
     $script:Work = Full-Path $WorkRoot
     $script:Evidence = if ($VerificationRoot) { Full-Path $VerificationRoot } else { $null }
+    if ($script:Install -eq $script:Backup -or $script:Install -eq $script:Work -or $script:Backup -eq $script:Work) {
+        throw 'Storage roots must differ'
+    }
     foreach ($a in @($script:Install, $script:Backup, $script:Work)) {
         foreach ($b in @($script:Install, $script:Backup, $script:Work)) {
-            if ($a -ne $b -and (Within $a $b)) { throw 'Install, backup and work roots must be separate' }
+            if (Within $a $b) { throw 'Install, backup and work roots must be separate' }
         }
     }
-    if (@($script:Install, $script:Backup, $script:Work | Select-Object -Unique).Count -ne 3) { throw 'Storage roots must differ' }
     if ($script:Evidence) {
         foreach ($root in @($script:Install, $script:Backup, $script:Work)) {
             if ($script:Evidence -eq $root -or (Within $script:Evidence $root) -or (Within $root $script:Evidence)) { throw 'Persistent verification evidence must be separate from install, backup and temporary work' }

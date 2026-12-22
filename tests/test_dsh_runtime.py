@@ -10,6 +10,28 @@ from src.dsh_runtime.continuation import verified_resume
 from src.dsh_runtime.transport import PooledTransport
 
 
+def test_delivery_smoke_routes_both_transports_to_one_loopback_server(tmp_path, monkeypatch):
+    from urllib.parse import urlsplit
+    from scripts.dev import smoke_dsh_delivery as smoke
+    from src.dsh_runtime import ws_responses
+
+    original = relay.ENDPOINT, ws_responses.ENDPOINT
+
+    def inspect_endpoints(case, *, credential):
+        http, ws = map(urlsplit, (relay.ENDPOINT, ws_responses.ENDPOINT))
+        assert (http.scheme, ws.scheme) == ("http", "ws")
+        assert http.hostname == ws.hostname == "127.0.0.1"
+        assert http.port == ws.port and http.port > 0
+        assert http.path == ws.path == "/v1/responses"
+        raise RuntimeError("offline fixture interrupted")
+
+    monkeypatch.setattr(smoke, "prepare_case", lambda *_: (tmp_path, tmp_path, "fixture", 0))
+    monkeypatch.setattr(smoke.launcher, "run", inspect_endpoints)
+    with pytest.raises(RuntimeError, match="offline fixture interrupted"):
+        smoke.run_scenario(tmp_path, "early-text", tmp_path, None)
+    assert (relay.ENDPOINT, ws_responses.ENDPOINT) == original
+
+
 def test_official_deepseek_projects_flat_tools_and_replays_multimodal_history(monkeypatch):
     monkeypatch.setattr(relay, "MODEL", "deepseek-flash")
     tool = {"type": "function", "function": {"name": "view_image", "parameters": {"type": "object"}}}

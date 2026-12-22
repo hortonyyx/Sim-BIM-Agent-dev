@@ -16,6 +16,40 @@ SHELL = shutil.which("powershell.exe")
 pytestmark = pytest.mark.skipif(SHELL is None, reason="Windows installation tool")
 
 
+@pytest.mark.parametrize("mode", ["default", "candidate", "legacy", "custom", "relative", "relative_custom"])
+def test_update_and_recovery_defaults_follow_script_location(tmp_path, mode):
+    dev = tmp_path / "开发 workspace"
+    script = dev / "repo/scripts/release/update_product.ps1"
+    script.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "scripts/release/update_product.ps1", script)
+    command = ". $env:TEST_UPDATE_SCRIPT"
+    if mode != "default":
+        command += " -InstallRoot $env:TEST_INSTALL"
+    if mode in {"custom", "relative_custom"}:
+        command += " -BackupRoot $env:TEST_BACKUP -WorkRoot $env:TEST_WORK"
+    probe = f"""
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath $env:TEST_REPO
+{command} -Release ../release -VerificationRoot ../evidence
+@($InstallRoot, $BackupRoot, $WorkRoot, $Release, $VerificationRoot) | ConvertTo-Json -Compress
+"""
+    target = tmp_path / "existing product" if mode == "legacy" else dev / "acceptance/Sim BIM Agent"
+    backup = dev / ("archive/product-backup" if mode == "legacy" else "archive/candidate-product-backup")
+    work = dev / ("cache/product-update" if mode == "legacy" else "cache/release-staging/update")
+    if mode in {"custom", "relative_custom"}:
+        backup, work = tmp_path / "custom backup", tmp_path / "custom work"
+
+    def argument(path):
+        return os.path.relpath(path, dev / "repo") if mode.startswith("relative") else str(path)
+
+    result = subprocess.run([SHELL, "-NoProfile", "-Command", probe], cwd=tmp_path,
+        env={**os.environ, "TEST_UPDATE_SCRIPT": str(script), "TEST_REPO": str(dev / "repo"),
+             "TEST_INSTALL": argument(target), "TEST_BACKUP": argument(backup), "TEST_WORK": argument(work)},
+        capture_output=True, encoding="utf-8", timeout=30, check=True)
+    assert [Path(x) for x in json.loads(result.stdout)] == [target, backup, work, dev / "release", dev / "evidence"]
+
+
 def write_release(root, tag, *, lock="same", files=None):
     payload = {
         "Start.cmd": "echo " + tag,
@@ -129,6 +163,16 @@ def test_preflight_refuses_without_changing_user_or_installed_files(tmp_path, in
     assert expected[damage] in result.stderr
     assert {p.relative_to(installed).as_posix(): p.read_bytes() for p in installed.rglob("*") if p.is_file()} == before
     assert not list(Path(c["backup"]).glob("*.zip"))
+
+
+@pytest.mark.parametrize("first,second", [("install", "backup"), ("install", "work"), ("backup", "work")])
+def test_preflight_rejects_windows_case_aliases_before_creating_storage(tmp_path, installation, first, second):
+    original = Path(installation[first])
+    installation[second] = str(original.with_name(original.name.upper()))
+    result = run_action(tmp_path, installation, ok=False)
+    assert "Storage roots must differ" in result.stderr
+    assert not (Path(installation["backup"]) / "update.lock").exists()
+    assert_payload(installation["install"], "a")
 
 
 @pytest.mark.parametrize("name", ["../outside", "C:/outside", "src/../../outside", ".venv/stolen", "CON", "src/file:stream", "src/space. "])

@@ -227,7 +227,11 @@ def test_scripted_role_pipeline_runs_real_frozen_mcp(tmp_path, case_name, two_fl
     bim = fixture.output / "bim"
     manifest = json.loads((bim / "inputs.json").read_bytes())
     assert manifest["thickness_candidates_mm"] == {"glazing": [24.5]}
-    assert "sim_inspection" in (fixture.output / "task.txt").read_text(encoding="utf-8")
+    guide = (fixture.output / "guide.txt").read_text(encoding="utf-8")
+    task = (fixture.output / "task.txt").read_text(encoding="utf-8")
+    assert "sim_inspection" in guide
+    assert fixture.args.scope in task
+    assert json.dumps(manifest["thickness_candidates_mm"]) in task
     delivery = json.loads((bim / "delivery.json").read_bytes())
     inspection = json.loads((bim / delivery["sim_inspection"]).read_bytes())
     assert inspection["spatial"]["spaces"] and inspection["source_model_sha256"] == delivery["source_model_sha256"]

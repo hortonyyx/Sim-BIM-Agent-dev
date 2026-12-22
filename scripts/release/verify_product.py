@@ -1,7 +1,7 @@
 """Verify an exported product offline using its own Python and external evidence.
 
-Usage: python scripts/release/verify_product.py --product C:/path/to/product
-       --output D:/Sim-BIM-Agent/cache/product-smoke-001
+Usage: python -X utf8 scripts/release/verify_product.py --product "../acceptance/Sim BIM Agent"
+       --output ../cache/product-smoke-001
 The output must be new. This script neither installs dependencies nor signs in.
 """
 from __future__ import annotations

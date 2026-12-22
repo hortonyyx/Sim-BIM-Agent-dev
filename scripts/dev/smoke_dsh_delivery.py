@@ -34,13 +34,13 @@ def runtime_sources():
 # Python modules with a changed on-disk launch manifest.
 RUNTIME_SOURCES_AT_IMPORT = runtime_sources()
 
-from src.dsh_runtime import launcher, relay
+from src.dsh_runtime import launcher, relay, ws_responses
 from src.dsh_runtime.completion import DELIVERY_MARKER
+from src.dsh_runtime.product import installed_executable
 
 
-DEFAULT_FIXTURE = Path('D:/Sim-BIM-Agent/cases/lee-garden-six-full-dsh-sol61-fixed-20261106/private/dsh/work/bim')
-DEFAULT_EXE = Path('D:/Program_AI/deepseek harness/DeepSeek Harness.exe')
-CACHE = Path('D:/Sim-BIM-Agent/cache')
+FIXTURE = Path('cases/lee-garden-six-full-dsh-sol61-fixed-20261106/private/dsh/work/bim')
+SCENARIOS = ('early-text', 'partial-sse', 'eof', 'output-limit', 'trailing-disconnect')
 MODEL = 'offline-dsh-delivery-fixture'
 TOKEN = 'offline-loopback-fixture-no-real-credential'
 
@@ -280,12 +280,16 @@ def run_scenario(root, scenario, source, executable):
 
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    previous_endpoint = relay.ENDPOINT
-    relay.ENDPOINT = f'http://127.0.0.1:{server.server_port}/v1/responses'
+    # The WebSocket client imports its own endpoint. Send its handshake to the
+    # same local POST-only server, exercising the normal fallback to HTTP.
+    previous_http, previous_ws = relay.ENDPOINT, ws_responses.ENDPOINT
+    address = f'127.0.0.1:{server.server_port}/v1/responses'
+    relay.ENDPOINT = f'http://{address}'
+    ws_responses.ENDPOINT = f'ws://{address}'
     try:
         result = launcher.run(case, credential=OfflineCredential())
     finally:
-        relay.ENDPOINT = previous_endpoint
+        relay.ENDPOINT, ws_responses.ENDPOINT = previous_http, previous_ws
         server.shutdown()
         server.server_close()
     terminal = read(case / 'control/terminal.json')
@@ -320,24 +324,42 @@ def run_scenario(root, scenario, source, executable):
     return summary
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--fixture', type=Path, default=DEFAULT_FIXTURE)
-    parser.add_argument('--dsh-executable', type=Path, default=DEFAULT_EXE)
-    scenarios = ('early-text', 'partial-sse', 'eof', 'output-limit', 'trailing-disconnect')
-    parser.add_argument('--scenario', choices=('all', *scenarios), default='all')
-    args = parser.parse_args()
-    source = args.fixture.resolve()
-    assert source.is_dir() and args.dsh_executable.is_file()
-    CACHE.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix='offline-dsh-delivery-', dir=CACHE))
-    assert root.resolve().is_relative_to(CACHE.resolve())
+    parser.add_argument('--fixture', type=Path, default=ROOT.parent / FIXTURE,
+                        help='historical BIM fixture (default: the Lee Garden fixture in ../cases)')
+    parser.add_argument('--dsh-executable', help='path to DeepSeek Harness.exe (default: detect the installed desktop app)')
+    parser.add_argument('--cache-root', type=Path, default=ROOT.parent / 'cache',
+                        help='evidence directory (default: ../cache from the repository)')
+    parser.add_argument('--scenario', choices=('all', *SCENARIOS), default='all')
+    args = parser.parse_args(argv)
+    if not __debug__:
+        parser.error('offline checks require assertions; run Python without -O')
+    args.fixture = args.fixture.expanduser().resolve()
+    args.cache_root = args.cache_root.expanduser().resolve()
+    if not args.fixture.is_dir():
+        parser.error(f'BIM fixture not found: {args.fixture}; specify --fixture')
+    if args.cache_root.is_relative_to(args.fixture) or args.cache_root.is_relative_to(ROOT):
+        parser.error('--cache-root must be outside the historical fixture and repository')
+    try:
+        args.dsh_executable = installed_executable(args.dsh_executable)
+    except ValueError as exc:
+        parser.error(str(exc))
+    return args
+
+
+def main():
+    args = parse_args()
+    source = args.fixture
+    args.cache_root.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix='offline-dsh-delivery-', dir=args.cache_root))
+    assert root.resolve().is_relative_to(args.cache_root)
     original = snapshot(source)
     write(root / 'source-fixture-before.json', original)
     write(root / 'runtime-sources-before.json', RUNTIME_SOURCES_AT_IMPORT)
     print('Offline evidence directory: ' + str(root), flush=True)
     block_external_network()
-    scenarios = scenarios if args.scenario == 'all' else (args.scenario,)
+    scenarios = SCENARIOS if args.scenario == 'all' else (args.scenario,)
     results = []
     try:
         for scenario in scenarios:

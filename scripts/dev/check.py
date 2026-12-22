@@ -13,6 +13,8 @@ sys.path.insert(0, str(ROOT))
 from tests.check_selection import files_for, inventory, unclassified
 
 def select(scope, paths, changed):
+    if scope == "all" and (paths or changed):
+        raise ValueError("all runs the full inventory; use targeted for test paths or --changed")
     if paths:
         selected = []
         for value in paths:
@@ -28,6 +30,14 @@ def select(scope, paths, changed):
     missing = unclassified()
     if missing:
         raise ValueError("unclassified tests: " + ", ".join(missing))
+    if scope == "all":
+        registered = sorted(inventory())
+        if not registered:
+            raise ValueError("the test inventory is empty")
+        stale = [path for path in registered if not (ROOT / path).is_file()]
+        if stale:
+            raise ValueError("missing registered tests: " + ", ".join(stale))
+        return registered
     if changed:
         from scripts.dev.affected_tests import affected_tests
         result = affected_tests(changed)
@@ -44,10 +54,11 @@ def select(scope, paths, changed):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scope", nargs="?", default="fast", choices=("fast", "targeted", "node"))
+    parser.add_argument("scope", nargs="?", default="fast", choices=("fast", "targeted", "node", "all"))
     parser.add_argument("paths", nargs="*")
     parser.add_argument("--changed", nargs="+")
-    parser.add_argument("--cache-root", type=Path, default=Path("D:/Sim-BIM-Agent/cache/pytest"))
+    parser.add_argument("--cache-root", type=Path, default=ROOT.parent / "cache/pytest",
+                        help="absolute path for test evidence (default: ../cache/pytest from the repository)")
     parser.add_argument("--workers", type=int, choices=(0, 1, 2), default=0)
     parser.add_argument("--list", action="store_true", help="show the selection without running it")
     args = parser.parse_args(argv)
@@ -66,7 +77,9 @@ def main(argv=None):
         return 0
     cache = args.cache_root / uuid.uuid4().hex[:12]
     cache.mkdir(parents=True)
-    env = {**os.environ, "SIM_BIM_TEST_SCOPE": args.scope, "PYTHONPATH": str(ROOT),
+    # The full inventory explicitly includes targeted files and runs mutation checks under node.
+    pytest_scope = "node" if args.scope == "all" else args.scope
+    env = {**os.environ, "SIM_BIM_TEST_SCOPE": pytest_scope, "PYTHONPATH": str(ROOT),
            "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1", "TEMP": str(cache), "TMP": str(cache)}
     command = [sys.executable, "-X", "utf8", "-B", "-m", "pytest", "-n", str(args.workers),
                "-o", "tmp_path_retention_policy=failed",
