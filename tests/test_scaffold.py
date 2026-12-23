@@ -238,7 +238,24 @@ def test_run_check_then_edit_and_check(tmp_path, model, capsys):
     assert after["delivery"] == dict(revision="1.1.1.1", title="复核版")
     assert after == dict(before, delivery=after["delivery"])
     assert mcp.state(same)["rev"] == 0 and scaffold.verified(same)
+    # A user's edit keeps its numbers; a check may still move what it rewrote onto the drawing.
+    assert [mcp.load(p / "audit/settled.json")["mode"] for p in (child, edited, same)] == ["check", "edit", "check"]
     assert mcp.load(same / "out/building.json")["floors"][0]["height"] == 4
+
+
+def test_looking_without_a_draft_is_answered_with_a_nudge(tmp_path, model):
+    url, script, seen = model
+    key = tmp_path / "key"
+    key.write_text("fake-test-secret")
+    data = draft()
+    data["levels"][0]["id"] = "G"
+    script[:0] = [call("read"), call("read"), call("read"), call("write", rev=0, key="first", draft=data),
+                  call("read"), END]
+    assert scaffold.main(["run", "--run", str(tmp_path / "p"), "--text", "一层", "--host", "stdio", "--url", url,
+                          "--protocol", "responses", "--model", "test", "--key-file", str(key)]) == 0
+    answers = [json.dumps(item, ensure_ascii=False) for item in seen[-1]["input"]
+               if item.get("type") == "function_call_output"]
+    assert ["还没有底稿" in text for text in answers] == [False, False, True, False, False]
 
 
 def test_run_check_failure_and_resume(tmp_path, model, monkeypatch, capsys):

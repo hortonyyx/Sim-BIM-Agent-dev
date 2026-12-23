@@ -76,7 +76,7 @@ def calibrate(c, anchors):
     if worst>.45: report+=f'。请核第 {i+1} 对 {pts[i].tolist()}'
     if 'affine' in c:
         t=m@np.linalg.inv(np.vstack([c['affine'],[0,0,1]]))
-        for key in ('walls','strokes'):
+        for key in ('walls','strokes','rails'):
             if key in c: c[key]=list(_remap(c[key],t))
     for key in ('x_anchors','y_anchors','residual_m','box','piece','part','outline','fit','score'):
         c.pop(key,None)

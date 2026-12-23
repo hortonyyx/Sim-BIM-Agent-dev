@@ -177,7 +177,7 @@ def calibrate(c,pairs):
     err=np.linalg.norm(pts[:,:2]@m[:,:2].T+m[:,2]-pts[:,2:],axis=1)
     t=m@np.linalg.inv(np.vstack([old,[0,0,1]]))
     def remap(d,x): return float(t[d,d]*x+t[d,2])
-    for key in ('walls','strokes'):
+    for key in ('walls','strokes','rails'):
         if key in c: c[key]=[[d,remap(d,x),*sorted([remap(1-d,a),remap(1-d,b)])]
                                      for d,x,a,b in c[key]]
     c.update(affine=m.tolist(),anchor_max_m=round(float(err.max()),3))

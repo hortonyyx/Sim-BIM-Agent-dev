@@ -191,6 +191,11 @@ def prepare(run, job):
         elif delivery.get("title") in (None, "复核版"):
             delivery["title"] = "修订版"
         save(run / "building.json", draft)
+        # Landing may have moved walls onto the drawing. Build on those numbers, not the ones first written.
+        result = engine(run, "settle", "check" if job.get("check") else "edit", str(parent / "audit/moves.json"))
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip() or "父版坐标写回失败")
+        draft = load(run / "building.json")
         (run / "audit").mkdir(exist_ok=True)
         for name in ("model-id", "space_ids.json", "geometry.json.gz"):
             if (parent / "audit" / name).exists():

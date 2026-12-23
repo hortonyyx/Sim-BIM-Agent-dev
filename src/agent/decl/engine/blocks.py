@@ -954,6 +954,7 @@ def survey(im,pack,d,ocr=None):
     c=d['candidates'][0]
     shell=footprint(pack,c)
     strokes,mask,gray=lines(c,im,d)
+    d['rails']=[[int(a),*map(float,np.round(r,2))] for a,*r in strokes]
     # 持续明暗纹理不算围墙。色块图要求底色足够平坦。
     sample=np.asarray(im.crop(d['bbox_px']).convert('L').resize((480,480)),float)
     if (sample<185).mean()>.42 and (abs(np.diff(sample,axis=1))<3).mean()<.38 and mask.mean()>.18:return
@@ -964,12 +965,15 @@ def survey(im,pack,d,ocr=None):
     inv[:2,2]-=d['bbox_px'][:2]
     ink=ndi.maximum_filter(mask|((gray<221)&(ndi.maximum_filter(gray,9)-gray>27)),1+2*round(.18*np.sqrt(abs(np.linalg.det(inv)))))
     words=[]
+    text_rows=[]
     if ocr:
         try:
             for text,u,v in ocr.result():
                 word,role=read_label(text)
+                # 原文的面积标注也参与走道复核，不再另跑一次 OCR。
+                x,y=np.array(c['affine'])@[u,v,1]
+                text_rows.append((text,x,y))
                 if word:
-                    x,y=np.array(c['affine'])@[u,v,1]
                     words.append((word,role,x,y))
         except (OSError,ValueError) as e:
             d['ocr_warning']=str(e)
@@ -1063,6 +1067,10 @@ def survey(im,pack,d,ocr=None):
                            center=paper(sh.maximum_inscribed_circle(p,tolerance=.10).coords[0]),
                            area=round(p.area,2),hint=core,label=label,suggestion=role))
     d['blocks']=blocks
+    import circulation
+    groups=circulation.annotate(shell,chosen,blocks,text_rows,gray,px)
+    if groups:d['corridor_groups']=groups
+    else:d.pop('corridor_groups',None)
     virtual=virtual_edges([p for p,*_ in chosen],inv,gray)
     d['virtual']=[dict(between=[blocks[i-1]['id'] for i in e['between']],xy=paper(e['xy'])) for e in virtual]
 

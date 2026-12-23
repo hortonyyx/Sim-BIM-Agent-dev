@@ -49,8 +49,16 @@ def select(d,p,f,review):
 def bind(d,c):
     if 'bbox_px' not in d:return
     sheet=frame(d)
-    c.update(sheet=sheet,to_world=(matrix(c)@np.linalg.inv(matrix(sheet))).round(9).tolist(),
+    turn=matrix(c)@np.linalg.inv(matrix(sheet))
+    c.update(sheet=sheet,to_world=turn.round(9).tolist(),
              up=up(c),drawing=d['id'],focus=d.get('focus'))
+    if 'rails' in d:c['rails']=[carry(turn,*r) for r in d['rails']]
+
+def carry(turn,axis,v,a,b):
+    """一条墙线换到另一套坐标。"""
+    ends=[(turn@([v,t,1] if axis==0 else [t,v,1]))[:2] for t in (a,b)]
+    d=0 if abs(ends[0][0]-ends[1][0])<abs(ends[0][1]-ends[1][1]) else 1
+    return [d,float(ends[0][d]+ends[1][d])/2,*sorted(float(e[1-d]) for e in ends)]
 
 def inherited(b,k,c):
     seen=set()
@@ -120,6 +128,56 @@ def focus(pic,d):
         if max(whole[2:]-whole[:2])<=50:area=whole
     return np.round(area,4).tolist()
 
+def zooms(pic,d,side=38,share=.35,k=4):
+    """小房间密的地方各框一片，图纸米。挨着的并在一起，一片不超过 side 米，免得放不清。按墨线多少排。"""
+    c=frame(d)
+    _,_,w,h=c['box']
+    size=np.maximum(1,np.ceil([w*k,h*k]).astype(int))
+    a=np.asarray(pic.convert('L').crop(d['bbox_px']).resize(tuple(size),Image.Resampling.BOX),float)
+    ink=np.clip((235-a)/150,0,1)
+    # 数笔画的变化，不数墨的多少，免得一条粗外墙抢走一张图。
+    ink=np.abs(np.diff(ink,axis=0,prepend=ink[:1]))+np.abs(np.diff(ink,axis=1,prepend=ink[:,:1]))
+    best=d['candidates'][0]
+    if best.get('shell_m'):
+        ring=project(matrix(c)@np.linalg.inv(matrix(best)),best['shell_m'])
+        mask=Image.new('L',tuple(size))
+        ImageDraw.Draw(mask).polygon([(k*u,k*(h-v)) for u,v in ring],fill=1)
+        ink=ink*nd.binary_dilation(np.asarray(mask),iterations=2)
+    dens=nd.gaussian_filter(ink,1.2*k)
+    if not dens.max():return []
+    found=[]
+    def split(area,level):
+        # 连成一大片的，门槛逐级抬高，直到分成一处处放得清的核心筒。
+        label,_=nd.label((dens>level)&area)
+        for n,(j,i) in enumerate(nd.find_objects(label),1):
+            part=label[j,i]==n
+            if part.sum()<4*k*k:continue
+            if max(part.shape)>1.1*side*k and level<.9*dens.max():
+                split(label==n,level*1.15)
+                continue
+            found.append([i.start/k,h-j.stop/k,i.stop/k,h-j.start/k,float(dens[j,i][part].sum())])
+    split(np.ones_like(dens,bool),share*np.percentile(dens[dens>0],99.5))
+    for b in d.get('blocks',[]):            # 认出的楼梯、井和厕所也要框到
+        if b.get('hint') or b.get('suggestion')=='service.toilet':
+            q=np.asarray(project(matrix(c),b['outer']))
+            (x,y),(X,Y)=q.min(0),q.max(0)
+            j,i=slice(max(0,int((h-Y)*k)),max(1,int((h-y)*k))),slice(max(0,int(x*k)),max(1,int(X*k)))
+            found.append([x,y,X,Y,.2*float(dens[j,i].sum())])
+    while True:
+        pairs=[]
+        for i,p in enumerate(found):
+            for j,q in enumerate(found[:i]):
+                box=[min(p[0],q[0]),min(p[1],q[1]),max(p[2],q[2]),max(p[3],q[3])]
+                gap=max(max(p[0],q[0])-min(p[2],q[2]),max(p[1],q[1])-min(p[3],q[3]),0)
+                nested=box in (p[:4],q[:4])
+                if nested or gap<9 and max(box[2]-box[0],box[3]-box[1])<=side:pairs.append((gap,i,j,box))
+        if not pairs:break
+        _,i,j,box=min(pairs)
+        merged=[*box,found[i][4]+found[j][4]]
+        found=[v for n,v in enumerate(found) if n not in (i,j)]+[merged]
+    found.sort(key=lambda b:-b[4])
+    return [dict(box=np.clip([b[0]-1.5,b[1]-1.5,b[2]+1.5,b[3]+1.5],0,[w,h,w,h]).round(3).tolist(),ink=round(b[4],1)) for b in found if b[4]>.1*found[0][4]>0]
+
 def tight(dens,low,high,w,h):
     """把放大框从正方形收成贴着密集区的长方形，四边留 1.5 米。收不拢就用原框。"""
     i,I=[int(np.clip(round(v*4),0,dens.shape[1])) for v in (low[0],high[0])]
@@ -176,7 +234,11 @@ def summary(d,compact=False):
         return b['id']+('/'+name if name else '')+use(b)+str(round(b['area']))
     cells=d.get('blocks',[])
     if not cells:return '未分块，手画'
-    if not compact:return ' '.join(map(single,cells))
+    groups=d.get('corridor_groups',[])
+    joined='；走廊同组 '+ ' / '.join('+'.join(g) for g in groups) if groups else ''
+    pending=[b['id']+'/'+b['door_label'] for b in cells if b.get('door_label')]
+    if pending:joined+='；门口号待归属 '+','.join(pending)
+    if not compact:return ' '.join(map(single,cells))+joined
     # 同一类连续编号共用用途，面积和识别字仍能逐项对回图上。
     def cell(b):
         label=b.get('label','').replace(' ','')
@@ -193,7 +255,7 @@ def summary(d,compact=False):
                 if n>2 and '/' not in value:items.append(f'{value}×{n}')
                 else:items.extend([value]*n)
             entries.append(ids+role+','.join(items))
-    return ' '.join(entries)
+    return ' '.join(entries)+joined
 
 
 def font_for(size):

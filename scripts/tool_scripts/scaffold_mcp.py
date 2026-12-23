@@ -350,6 +350,7 @@ def invoke(run, name, args):
 
 async def serve(run):
     server = Server("sim_bim")
+    looks = 0
 
     @server.list_tools()
     async def list_tools():
@@ -357,9 +358,13 @@ async def serve(run):
 
     @server.call_tool()
     async def call(name, arguments):
+        nonlocal looks
         with portalocker.Lock(run / ".writer", timeout=None):
             try:
                 value, images = invoke(run, name, arguments)
+                looks = looks + 1 if name in {"read", "view"} else 0
+                if looks > 2 and not value["rev"]:
+                    value["还没有底稿"] = "已经定下来的先写进去落地，其余下一步接着补。对着叠图改，比在心里推完整栋快。"
                 msg = types.TextContent(type="text", text=json.dumps(value, ensure_ascii=False))
                 return types.CallToolResult(content=[msg, *images], structuredContent=value)
             except (OSError, KeyError, TypeError, IndexError, ValueError) as exc:

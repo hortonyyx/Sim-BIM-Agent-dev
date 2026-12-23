@@ -433,11 +433,14 @@ def ruler(im,bounds,side,angles=None):
         draw.text((x,y),t,font=font,fill='#002f49',anchor='mm',stroke_width=2,stroke_fill='white')
     step = max(1,math.ceil(10/scale))
     for dim in (axis,2):
+        widest = max(len(str(math.floor(bounds[1][dim]))),len(str(math.ceil(bounds[0][dim]))))
+        room = 9*widest+8 if dim==axis else 22
+        every = next((k for k in (1,2,5,10,20,50,100) if k%step==0 and k*scale>=room),step*5)
         for v in range(math.ceil(bounds[0][dim]), math.floor(bounds[1][dim])+1, step):
             x,y = pixel(v,v)
             color = (0,166,213,150 if v%(step*5)==0 else 43)
             draw.line((x,29,x,size[1]-26) if dim==axis else (24,y,size[0]-24,y),fill=color)
-            if not v%(step*5):
+            if not v%every:
                 if dim==axis:
                     label(x,size[1]-14,str(v))
                 else:
@@ -451,19 +454,21 @@ def ruler(im,bounds,side,angles=None):
 import paper
 
 def grid(pic,box,scale):
+    """米格。数字写在四边的白带上，底图是什么颜色都看得清；越密读得越准，放得下就每米都标。"""
     x,y,X,Y=box
-    font=ImageFont.load_default(size=15)
+    font=ImageFont.load_default(size=17)
     draw=ImageDraw.Draw(pic,'RGBA')
+    w,h=pic.size
+    for band in ((0,0,w,44),(0,h-44,w,h),(0,0,44,h),(w-44,0,w,h)):draw.rectangle(band,fill='white')
+    step=max(1,math.ceil(12/scale))
+    every=next((k for k in (1,2,5,10,20,50,100) if k%step==0 and k*scale>=24),step*5)
     for dim,(lo,hi) in enumerate(((x,X),(y,Y))):
-        step=max(1,math.ceil(12/scale))
         for v in range(math.ceil(lo/step)*step,math.floor(hi)+1,step):
             p=45+((v-x) if not dim else (Y-v))*scale
-            major=v%(step*(1 if scale>=50 else 5))==0
-            draw.line((p,22,p,pic.height-22) if not dim else (22,p,pic.width-22,p),
-                      fill=(0,150,205,130 if major else 45))
-            if major:
-                for pt in ([(p,12),(p,pic.height-12)] if not dim else [(15,p),(pic.width-15,p)]):
-                    draw.text(pt,str(v),font=font,anchor='mm',fill='#005570',stroke_width=2,stroke_fill='white')
+            draw.line((p,45,p,h-45) if not dim else (45,p,w-45,p),fill=(0,130,190,190 if v%5==0 else 110),width=2 if v%5==0 and scale>=25 else 1)
+            if v%every==0:
+                for pt in ([(p,24),(p,h-24)] if not dim else [(22,p),(w-22,p)]):
+                    draw.text(pt,str(v),font=font,anchor='mm',fill='#003a55',stroke_width=.6,stroke_fill='#003a55')
 
 def plot(im,c,box,limit=1460):
     x,y,X,Y=box
@@ -471,10 +476,8 @@ def plot(im,c,box,limit=1460):
     size=(round((X-x)*scale)+90,round((Y-y)*scale)+90)
     screen=np.array([[scale,0,45-x*scale],[0,-scale,45+Y*scale],[0,0,1]])
     inv=np.linalg.inv(screen@np.vstack([c['affine'],[0,0,1]]))
-    pic=im.transform(size,Image.Transform.AFFINE,inv[:2].flatten(),Image.Resampling.BILINEAR,fillcolor='white')
-    original=pic.copy()
+    pic=im.convert('RGB').transform(size,Image.Transform.AFFINE,inv[:2].flatten(),Image.Resampling.BICUBIC,fillcolor='white')
     grid(pic,box,scale)
-    paper.protect(pic,original)
     return pic
 
 
@@ -660,6 +663,7 @@ def emit(out,pack,name,short,im,source,tilt,parts,hint=None,manual=False,unit=No
         c['shell_m']=pack['outlines'][c['outline']]['polygons'][c['part']]['outer']
     d['paper']=paper.frame(d)
     d['focus']=paper.focus(pic,d)
+    d['zooms']=paper.zooms(pic,d)
     view=plot(pic,d['paper'],d['paper']['box'],limit=1590)
     paper.paint(view,d['paper'],d)
     view.save(out/f'{short}-1.jpg',quality=90,subsampling=0)
@@ -1282,7 +1286,17 @@ def attachment_image(path):
     im.thumbnail((1600,1600),Image.Resampling.LANCZOS)
     return im
 
-def attachments(pack,root):
+def strips(rows,limit=1600,area=1.7e6):
+    """细长的小图按原尺寸竖着接成一张，不缩；接完太大就另起一张。"""
+    out=[]
+    for item in rows:
+        with Image.open(item[0]) as im:w,h=im.size
+        fit=next((b for b in out if b[1]+h<=limit and max(b[0],w)<=1.25*min(b[0],w) and max(b[0],w)*(b[1]+h)<=area),None)
+        if fit:fit[:]=[max(fit[0],w),fit[1]+h,fit[2]+[item]]
+        else:out.append([w,h,[item]])
+    return [b[2] for b in out]
+
+def attachments(pack,root,most=20):
     groups={}
     def add(group,path,label):
         if path and path.is_file():groups.setdefault(group,[]).append((path,label))
@@ -1305,20 +1319,24 @@ def attachments(pack,root):
     for d in drawings:
         key=d['id']
         add('米格',root/(key+'-1.jpg'),key+' 图纸米格和块号')
-    for d in paper.primary(pack):
-        if 'focus' not in d:continue
-        path=root/(d['id']+'-detail.jpg')
+    # 每张主图先给最密的一片，剩下的名额给别处最密的。
+    zoomed=[(n,k,d,z) for n,d in enumerate(paper.primary(pack)) for k,z in enumerate(d.get('zooms') or [dict(box=d['focus'],ink=1)] if 'focus' in d else [])]
+    keep=sorted(zoomed,key=lambda t:(t[1]>0,-t[3]['ink']/(1+.5*t[0])))[:6]
+    for n,k,d,z in sorted(keep,key=lambda t:t[:2]):
+        path=root/(d['id']+'-detail'+(f'-{k+1}' if k else '')+'.jpg')
         with Image.open(root/d['file']) as im:
-            pic=plot(im,paper.frame(d),d['focus'],limit=1590)
+            pic=plot(im,paper.frame(d),z['box'],limit=1590)
             pic.save(path,quality=91)
-        add('核心筒',path,d['id']+' 密集区放大，1 米格')
+        a,b,A,B=map(round,z['box'])
+        add('核心筒',path,d['id']+f' 小房间密集处放大，x {a}–{A}、y {b}–{B}，1 米格')
     if pack.get('mesh_frame'):
         for side in SIDES:add('立面',root/(side+'.jpg'),side+' 室外正视，米格与底稿编号')
         for file in pack.get('facet_images',[]):add('展开',root/file,file+' 逐墙正视')
         for file in pack.get('ground',[]):add('首层',root/file,file+' 首层放大，米格和底稿编号')
         add('斜视',oblique(pack,root),'网格斜视，视点在楼轴东南侧上方')
     weights={'附图':1.5,'标题':.7,'米格':1.8,'核心筒':2,'首层':1,'立面':1.3,'展开':1.3,'原图':1.4,'斜视':1}
-    slots={k:(len(groups[k]) if k in ('附图','立面','核心筒') else 1) for k in groups}
+    cores=strips(groups.get('核心筒',[]))
+    slots={k:(len(cores) if k=='核心筒' else len(groups[k]) if k in ('附图','立面') else 1) for k in groups}
     if '首层' in slots:
         slots['首层']=1
         height=0
@@ -1329,10 +1347,10 @@ def attachments(pack,root):
                 slots['首层']+=1
             height+=h
     # 个别超长立面需要许多首层条图，合页仍须遵守消息的图数及边长。
-    stack_ground=sum(slots.values())<=16
-    if not stack_ground:slots['首层']=max(1,slots['首层']+16-sum(slots.values()))
-    while sum(slots.values())<16:
-        available=[k for k,v in groups.items() if k!='首层' and slots[k]<len(v)]
+    stack_ground=sum(slots.values())<=most
+    if not stack_ground:slots['首层']=max(1,slots['首层']+most-sum(slots.values()))
+    while sum(slots.values())<most:
+        available=[k for k,v in groups.items() if k not in ('首层','核心筒') and slots[k]<len(v)]
         if not available:break
         k=max(available,key=lambda k:weights[k]*len(groups[k])/(slots[k]+1))
         slots[k]+=1
@@ -1340,6 +1358,9 @@ def attachments(pack,root):
     for k in weights:
         if k not in groups:continue
         rows=groups[k]
+        if k=='核心筒':
+            batches+=cores
+            continue
         if k=='首层' and stack_ground:
             batch=[]
             height=0
@@ -1360,7 +1381,7 @@ def attachments(pack,root):
     def save_batch(pair):
         n,items=pair
         images=[attachment_image(p) for p,_ in items]
-        if stack_ground and items[0][0].name.startswith('ground-'):
+        if stack_ground and items[0][0].name.startswith('ground-') or '-detail' in items[0][0].name:
             image=Image.new('RGB',(max(p.width for p in images),sum(p.height for p in images)),'white')
             y=0
             for p in images:
@@ -1369,7 +1390,7 @@ def attachments(pack,root):
         else:image=sheet(images)
         path=folder/f'{n:02d}.jpg'
         image.save(path,quality=84)
-        return dict(path=path.as_posix(),caption=('从左到右、从上到下，' if len(items)>1 else '')+'；'.join(t for _,t in items))
+        return dict(path=path.as_posix(),caption=('从左到右、从上到下，' if len(items)>1 and '-detail' not in items[0][0].name else '从上到下，' if len(items)>1 else '')+'；'.join(t for _,t in items))
     with ThreadPoolExecutor() as pool:result=list(pool.map(save_batch,enumerate(batches,1)))
     for file in folder.glob('[0-9][0-9].jpg'):
         if int(file.stem)>len(result):file.unlink()

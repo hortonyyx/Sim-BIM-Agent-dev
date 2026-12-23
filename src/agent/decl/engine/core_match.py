@@ -235,7 +235,7 @@ def align(b):
                 t=np.array(c['to_world'],float)
                 t[:2,2]+=dx,dy
                 c['to_world']=t.tolist()
-            for key in ('walls','strokes'):
+            for key in ('walls','strokes','rails'):
                 if key in c:
                     c[key]=[[d,float((fx,fy)[d](v)),*sorted(map(float,(fy,fx)[d](np.array([lo,hi]))))] for d,v,lo,hi in c[key]]
             p['c']=c

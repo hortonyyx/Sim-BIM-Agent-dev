@@ -13,6 +13,37 @@ from declare import num,ids,evidence,role_name,selected_levels
 
 SIDES={s[0]:s for s in check.SIDE}
 
+def locked_geometry(plan,g,names=()):
+    """Coordinate annotations use the same simultaneous wall moves as rooms."""
+    moves={**plan.get('inherited_moves',{}),**plan.get('lean_moves',{})}
+    before={**plan.get('shared_before',{}),**plan.get('prelean_core',{}),**plan.get('prelean_rooms',{})}
+    def lean_points(a):
+        old=a.copy()
+        for name,at in moves.items():
+            if names and name not in names:continue
+            q=before.get(name,(None,None))[1]
+            if q is None:continue
+            from declare import lines
+            for d,v,l,h in lines(q):
+                target=at.get((d,v),v)
+                mask=(abs(old[:,d]-v)<.000501)&(old[:,1-d]>=l-.000501)&(old[:,1-d]<=h+.000501)
+                a[mask,d]=target
+        return a
+    if moves:g=sh.transform(g,lean_points)
+    if 'snap_moves' in plan:
+        moves=plan['snap_moves']
+        before=plan['snap_before']
+        return sh.transform(g,lean_points) if moves else g
+    locks=plan.get('locks',{})
+    def move(a):
+        a=a.copy()
+        for d in (0,1):
+            old=a[:,d].copy()
+            for (axis,v),target in locks.items():
+                if axis==d:a[abs(old-v)<.000501,d]=target
+        return a
+    return sh.transform(g,move) if locks else g
+
 def parse_rows(b):
     b.directives=defaultdict(list)
     b.copy_faces={}
@@ -685,6 +716,7 @@ def openings(b,root):
                 if layout['plan'].get('transform') is not None:
                     import paper
                     pt=paper.geometry(layout['plan']['transform'],pt)
+                pt=locked_geometry(layout['plan'],pt,(s,t))
                 options=[(seg.distance(pt),i,j,seg) for i,u in cells.items() if named(u,s)
                          for j,v in cells.items() if named(v,t) for seg in parts(overlay.intersection(u['p'],v['p']))]
                 if not options:
@@ -792,6 +824,7 @@ def declared_dashed(layout,note,template):
             line=sh.LineString([entry[:2],entry[2:]])
             transform=layout['plan'].get('transform')
             if transform is not None:line=paper.geometry(transform,line)
+            line=locked_geometry(layout['plan'],line)
             if not line.length:
                 note(path,'虚线长度为零，已跳过')
                 continue

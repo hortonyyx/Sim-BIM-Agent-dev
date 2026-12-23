@@ -67,8 +67,11 @@ def run(path):
     best=drafts.load_best(ws)
     attempt=1+len(history.read_text(encoding='utf-8-sig').splitlines()) if history.exists() else 1
     stats=dict(seconds={},kernel_ok=False,published=False,attempt=attempt)
+    try:told=set(json.loads((audit/'result.json').read_text(encoding='utf-8-sig')).get('summary') or [])
+    except (OSError,ValueError,AttributeError):told=set()
     (audit/'exception.txt').unlink(missing_ok=True)
     (audit/'reports.json').unlink(missing_ok=True)
+    (audit/'moves.json').unlink(missing_ok=True)
     must,review_list=[],[]
     start=last=perf_counter()
     def mark(name):
@@ -95,7 +98,11 @@ def run(path):
         if rows.is_file():
             import regular
             pack['_bands']=list(regular.intervals(prepare.read(rows)))
-        b=declare.Building(data,pack,config.get('facts'))
+        settled=prepare.read(audit/'settled.json') if (audit/'settled.json').is_file() else None
+        b=declare.Building(data,pack,config.get('facts'),settled=settled) if settled is not None else declare.Building(data,pack,config.get('facts'))
+        import settle
+        moves=settle.record(b)
+        if moves:save(audit/'moves.json',moves)
         b.review.extend(notes)
         b.data['delivery']=config
         copied=examples({k:v for k,v in data.items() if k!='delivery'},pack['project'])
@@ -211,7 +218,11 @@ def run(path):
         f.write(json.dumps({'必须改':must,'请看一眼':review_list},ensure_ascii=False)+'\n')
     print(('已发布 out' if stats['published'] else '未发布，保留原 out')+f" · 必须改 {len(must)} · {stats['total']:g} 秒")
     for s in must:print('必须改 · '+' '.join(s.splitlines()))
-    for s in summary:print('请看一眼 · '+s)
+    # 和上次一字不差的提醒只报个数，免得每次落地都重看一遍。
+    again=sum(s in told for s in summary)
+    for s in summary:
+        if s not in told:print('请看一眼 · '+s)
+    if again:print(f'请看一眼 · 另有 {again} 条和上次一样，核过的不用再管')
     shown=[str(ws/n) for n in (review.CORE,'plan.png','facades.jpg') if (ws/n).is_file()]
     if shown:print('图 · 一轮里一起打开 '+' '.join(shown))
     return int(not stats['published'])
@@ -245,5 +256,12 @@ def main():
             if candidate.is_relative_to(current): current=candidate
         try: review.look(current,*sys.argv[2:])
         except (ValueError,KeyError,FileNotFoundError) as exc: sys.exit('请检查备料、图号和范围。'+(str(exc) if re.match('[一-龥]',str(exc)) else ''))
+    elif len(sys.argv)==4 and sys.argv[1]=='settle':
+        # 子版开工前，把父版挪过的坐标写回声明，并记下这一版是改单还是复核。
+        import settle
+        data=prepare.read('building.json'); moves=Path(sys.argv[3])
+        if moves.is_file():
+            data=settle.settle(data,prepare.read(moves)); prepare.write(Path('building.json'),data)
+        Path('audit').mkdir(exist_ok=True); save(Path('audit/settled.json'),settle.snapshot(data,sys.argv[2]))
     elif len(sys.argv)==2: sys.exit(run(Path(sys.argv[1])))
     else: sys.exit(__doc__)

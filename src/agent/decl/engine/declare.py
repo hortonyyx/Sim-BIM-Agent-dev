@@ -103,6 +103,142 @@ def lines(p):
             if abs(a[d]-b[d])<1e-6:
                 yield d,a[d],*sorted((a[1-d],b[1-d]))
 
+def kind(role):
+    head=canonical(role)
+    if head.startswith('stair'):return 'stair'
+    if head.startswith('shaft'):return 'shaft'
+    return 'toilet' if head=='service.toilet' else None
+
+def marks(plan,drawings):
+    """备料时从图上认出的楼梯、电梯、管井和厕所，换到这一层的坐标。"""
+    import paper
+    c=plan['c']
+    d=next((d for d in drawings if d['id']==c.get('drawing')),None)
+    out=[]
+    for b in (d or {}).get('blocks',[]):
+        what=kind(b.get('suggestion') or '')
+        if not what:continue
+        q=paper.geometry(paper.matrix(c),sh.Polygon(b['outer'],b.get('holes',[])))
+        out.append((what,q))
+    return out
+
+def lean(items,refs,fixed=(),signs=(),minimum=6):
+    """手写的房间，有的读得准，有的普遍偏半米。先量一遍偏多少，准的不动。
+    偏的先认符号：压着图上认出的同类楼梯、井道，就用它的边；其余整道墙挪到最近的墙线。
+    返回每间各条边的新位置 {房间:{(方向,原位置):新位置}}。"""
+    edges=defaultdict(list)
+    held=defaultdict(list)
+    for name,(role,p) in items.items():
+        if p is None:continue
+        for d,v,l,h in lines(p):(held if name in fixed else edges)[d,v].append((l,h,name))
+    # 首尾相连的算一道墙，一起动；隔开的只是碰巧同一个数，各挪各的。
+    runs=[]
+    for (d,v),spans in edges.items():
+        part=[]
+        for span in sorted(spans):
+            if part and span[0]>max(h for _,h,_ in part)+.3:
+                runs.append((d,v,part))
+                part=[]
+            part.append(span)
+        runs.append((d,v,part))
+    def near(d,v,spans,reach,cover,cost):
+        found=[]
+        for axis,t,a,b in refs:
+            if axis!=d or abs(t-v)>reach:continue
+            share=sum(max(0,min(b,h)-max(a,l)) for l,h,_ in spans)/max(.1,sum(h-l for l,h,_ in spans))
+            if share>=cover:found.append((share-cost*abs(t-v),t))
+        return max(found)[1] if found else None
+    gaps=[abs(t-v) for d,v,spans in runs for s in spans if (t:=near(d,v,[s],.75,.5,2)) is not None]
+    if len(gaps)<minimum or np.median(gaps)<.12:return {}
+    reach=min(1,4*np.median(gaps))
+    pairs=[]
+    for name,(role,p) in items.items():
+        if p is None or name in fixed or p.area<.95*p.envelope.area:continue
+        same=[]
+        for i,(what,q) in enumerate(signs):
+            if what!=kind(role):continue
+            if q.area<=.7*q.envelope.area:
+                # A concave symbol may use its envelope only with strong overlap.
+                box=q.envelope
+                both=p.intersection(box).area
+                if both/(p.area+box.area-both)<.7 or p.intersection(q).area<.7*q.area:continue
+                same.append((both,(i,),box))
+            else:same.append((p.intersection(q.envelope).area,(i,),q.envelope))
+        # 一个框盖住好几块同类符号，就按合起来的外框认。
+        inside=[(i,q) for both,i,q in same if both>=.5*q.area]
+        if len(inside)>1:
+            whole=sh.union_all([q for _,q in inside]).envelope
+            same.append((p.intersection(whole).area,sum((i for i,_ in inside),()),whole))
+        for both,i,q in same:
+            share=both/(p.area+q.area-both)
+            if share>=.1:pairs.append((share,name,i,q.bounds))
+    pins={}
+    seen=set()
+    for _,name,used,bounds in sorted(pairs,reverse=True):
+        if seen&{name,*used}:continue
+        seen|={name,*used}
+        for n,(v,t) in enumerate(zip(items[name][1].bounds,bounds)):pins.setdefault((name,n%2,v),t)
+    moves=[]
+    for d,v,spans in runs:
+        if any(min(b,h)-max(a,l)>-.3 for a,b,_ in held[d,v] for l,h,_ in spans):
+            moves.append(None)
+            continue
+        pin=[(h-l,pins[name,d,v]) for l,h,name in spans if (name,d,v) in pins]
+        if pin:
+            moves.append(max(pin)[1])
+            continue
+        size=min(items[name][1].bounds[d+2]-items[name][1].bounds[d] for *_,name in spans)
+        moves.append(near(d,v,spans,reach if size>=1.2 else min(reach,.45*size),.5 if len(spans)==1 else .3,.6))
+    protected=[]
+    for what,q in signs:
+        if what not in ('stair','shaft') or q.is_empty:continue
+        names=[name for name,(role,p) in items.items() if p is not None and kind(role)==what and p.intersects(q)]
+        if names and sh.union_all([items[n][1] for n in names]).intersection(q).area>=.3*q.area:
+            protected.append((q,names))
+    def coverage(q,names,out):
+        polygons=[]
+        for name in names:
+            p=items[name][1]
+            at=out.get(name,{})
+            def ring(r):return [[at.get((d,v),v) for d,v in enumerate(pt)] for pt in r.coords]
+            moved=sh.Polygon(ring(p.exterior),[ring(r) for r in p.interiors])
+            if moved.is_valid:polygons.append(moved)
+        return sh.union_all(polygons).intersection(q).area
+    # 挪完把哪间压掉一半以上，就放回它那个方向的墙。
+    released=set()
+    while True:
+        out=defaultdict(dict)
+        for (d,v,spans),t in zip(runs,moves):
+            if t is not None:
+                for *_,name in spans:
+                    if (name,d) not in released:out[name][d,v]=float(t)
+        bad={(name,d) for name,at in out.items() for d in (0,1)
+             if at.get((d,items[name][1].bounds[d+2]),items[name][1].bounds[d+2])-at.get((d,items[name][1].bounds[d]),items[name][1].bounds[d])
+                <.5*(items[name][1].bounds[d+2]-items[name][1].bounds[d])}
+        if bad:
+            for n,(d,v,spans) in enumerate(runs):
+                if any((name,d) in bad for *_,name in spans):moves[n]=None
+            continue
+        lost=next(((q,names) for q,names in protected if coverage(q,names,out)+1e-8<.3*q.area),None)
+        if lost is None:return dict(out)
+        q,names=lost
+        candidates=[]
+        for name in names:
+            for d in (0,1):
+                at=out.get(name,{})
+                keys=[key for key,t in at.items() if key[0]==d and abs(t-key[1])>1e-9]
+                if not keys:continue
+                trial={n:at.copy() for n,at in out.items()}
+                impact=sum(abs(at[key]-key[1])*(items[name][1].bounds[3-d]-items[name][1].bounds[1-d]) for key in keys)
+                for key in list(trial[name]):
+                    if key[0]==d:trial[name].pop(key)
+                candidates.append((coverage(q,names,trial),impact,name,d))
+        if not candidates:raise ValueError('Symbol coverage cannot be restored')
+        current=coverage(q,names,out)
+        improving=[row for row in candidates if row[0]>current+1e-8]
+        _,_,name,d=min(improving or candidates,key=lambda row:(row[1],-row[0],row[2],row[3]))
+        released.add((name,d))
+
 def snap(items,outline,walls,stats,locked):
     groups=defaultdict(list)
     for role,p in items.values():
@@ -169,11 +305,21 @@ import paper
 import numpy as np
 
 class Building:
-    def __init__(self,data,pack,facts=None):
+    def __init__(self,data,pack,facts=None,settled=None):
+        self.settled=settled
+        self.changed={}
+        if settled is not None:
+            import settle
+            current=settle.snapshot(data,settled['mode'])
+            for k,fields in current['rooms'].items():
+                prior=settled['rooms'].get(k,{})
+                self.changed[k]={n for field,group in fields.items() for n,v in group.items()
+                                 if n not in prior.get(field,{}) or v!=prior[field][n]}
         self.facts=facts if facts is not None else data.get('facts',[])
         self.data,self.pack=dict(data),pack
         self.review=[]
         self.stats=dict(snap=[],fit=[],cuts=[],doors=[],stops=[],walls={},windows={})
+        if self.settled:self.stats['settled']=self.settled['mode']
         self.errors=syntax.Problems(self.stats.setdefault('all_errors',[]))
         self.plans={}
         self.levels=[]
@@ -396,10 +542,7 @@ class Building:
                         plan['implicit_rest']=True
                     self.review.append(f'{k} 未给位置，合并到余区 '+ '、'.join(n+'('+v+')' for n,v in loose.items()))
             if 'draft' in p:
-                import blocks
-                try:blocks.draft(plan,self.pack['drawings'])
-                except (ValueError,TypeError,KeyError,sh.errors.GEOSException) as e:
-                    self.errors.append('plans.'+k+'.draft '+syntax.readable(e,'请核用途、块号和切分坐标'))
+                plan['pending_draft']=True
             elif {'use','drop','join','split'} & p.keys():
                 self.errors.append('plans.'+k+' 按块修改请先写 draft 单元用途')
             self.review.extend(f'{k} {msg}' for msg in plan.get('notices',[]))
@@ -410,6 +553,7 @@ class Building:
             if not plan['rooms']:
                 plan['rooms']['open']=('unknown',None)
                 plan['implicit_rest']=True
+                if plan.get('pending_draft'):plan['draft_rest']=True
             if set(plan['rooms']) & set(plan['core']): self.errors.append('plans.'+k+'.rooms 核心与房间重名，请分开命名')
             if sum(p is None for _,p in plan['rooms'].values())>1: self.errors.append('plans.'+k+'.rooms 余区重复，请只写一个 rest，将自动分块')
         shells.filter_parts(self)
@@ -424,19 +568,105 @@ class Building:
             self.review.append('未引用备料平面，请核对 image 和朝向 '+', '.join(sorted(available)))
             if any(c.get('ambiguous') for d in self.pack['drawings'] for c in d['candidates']) and not data.get('frame',{}).get('why'):
                 self.review.append('frame.why 图纸存在正反180°近似候选，请补 frame.why 说明方向或未使用原因')
+        # Lean is applied before ordinary snapping and core alignment: downstream
+        # geometry sees the same polygons as a correctly written declaration.
+        for p in self.plans.values():
+            p['prelean_core']=p['core'].copy()
+            p['prelean_rooms']=p['rooms'].copy()
+        visited=set()
+        def lean_plan(k,trail=()):
+            if k in visited:return
+            if k in trail:raise InputError('core 引用循环')
+            p=self.plans[k]
+            together={**p['core'],**p['rooms']}
+            fixed=set(p.get('block_names',{}).values())|p.get('draft_names',set())
+            if self.settled:
+                allowed=self.changed.get(k,self.changed.get(k.split('@')[0],set()))
+                fixed.update(n for n in together if self.settled['mode']=='edit' or n not in allowed)
+            shared={}
+            ref=p['raw'].get('core')
+            if isinstance(ref,str) and ref in self.plans:
+                lean_plan(ref,trail+(k,))
+                src=self.plans[ref]
+                before=src.get('shared_before',src['prelean_core'])
+                after=src.get('shared_after',src['core'])
+                p['shared_before'],p['shared_after']=before,after
+                inherited={}
+                for name,(_,q) in before.items():
+                    dest=after[name][1]
+                    at={(d,x[d]):y[d] for x,y in zip(q.exterior.coords,dest.exterior.coords)
+                        for d in (0,1) if abs(x[d]-y[d])>1e-9}
+                    if at:inherited[name]=at
+                    for d,v,a,b in lines(q):
+                        # Only a connected common wall follows the referenced core.
+                        for n,(_,room) in together.items():
+                            if room is None or n in fixed:continue
+                            for axis,u,l,h in lines(room):
+                                if axis==d and abs(u-v)<1e-6 and min(b,h)-max(a,l)>-.3:
+                                    pts=list(q.exterior.coords)
+                                    targets=list(dest.exterior.coords)
+                                    t=next((y[d] for x,y in zip(pts,targets) if abs(x[d]-v)<1e-6),v)
+                                    shared.setdefault(n,{})[d,v]=t
+                    label='@core:'+name
+                    together[label]=('unknown',q)
+                    fixed.add(label)
+                p['inherited_moves']=inherited
+            moves={}
+            if (p['c'] or {}).get('rails') and not (self.settled and self.settled['mode']=='edit'):
+                args=(together,[*p['c']['rails'],*lines(p['out'])],fixed,marks(p,self.pack['drawings']))
+                moves=lean(*args,minimum=4) if self.settled else lean(*args)
+            for name,at in shared.items():moves.setdefault(name,{}).update(at)
+            moves={n:{key:t for key,t in at.items() if abs(key[1]-t)>1e-9} for n,at in moves.items()}
+            moves={n:at for n,at in moves.items() if at}
+            p['lean_moves']=moves
+            if moves:self.stats.setdefault('moves',{})[k]={n:[[d,v,t] for (d,v),t in at.items()] for n,at in moves.items()}
+            for field in ('core','rooms'):
+                for name,(role,q) in list(p[field].items()):
+                    if q is None or name not in moves:continue
+                    at=moves[name]
+                    def ring(r):return [[at.get((d,v),v) for d,v in enumerate(pt)] for pt in r.coords]
+                    p[field][name]=(role,rescue.grid(sh.Polygon(ring(q.exterior),[ring(r) for r in q.interiors])))
+            p['postlean_core']=p['core'].copy()
+            p['postlean_rooms']=p['rooms'].copy()
+            visited.add(k)
+        for k in self.plans:lean_plan(k)
+        # Draft cells are cut around handwritten cores. Build them from the
+        # leaned cores, just as they will be built from a settled declaration.
+        import blocks
+        for k,p in self.plans.items():
+            if not p.pop('pending_draft',False):continue
+            if p.pop('draft_rest',False):
+                p['rooms'].pop('open',None)
+                p.pop('implicit_rest',None)
+            try:blocks.draft(p,self.pack['drawings'])
+            except (ValueError,TypeError,KeyError,sh.errors.GEOSException) as e:
+                self.errors.append('plans.'+k+'.draft '+syntax.readable(e,'请核用途、块号和切分坐标'))
+            self.review.extend(f'{k} {msg}' for msg in p.get('notices',[]))
+            if p.get('block_names') and k in self.auto_shells:p['out']=blocks.clean_outline(p['out'])
+            if not p['rooms']:
+                p['rooms']['open']=('unknown',None)
+                p['implicit_rest']=True
         import core_match
-        core_match.align(self)
+        if not self.settled:core_match.align(self)
         for k,p in self.plans.items():
             ref=p['raw'].get('core')
-            if isinstance(ref,str) and ref not in self.plans: self.errors.append('plans.'+k+'.core 找不到 '+ref+'，请核引用模板名')
+            if isinstance(ref,str) and ref not in self.plans:self.errors.append('plans.'+k+'.core 找不到 '+ref+'，请核引用模板名')
             try:
                 p['original_core']=p['core'].copy()
                 p['original_rooms']=p['rooms'].copy()
                 together={**p['core'],**p['rooms']}
-                p['locks']=snap(together,p['out'],p['c']['walls'] if p['c'] else [],self.stats['snap'],{})
-                for name in p['core']: p['core'][name]=together[name]
-                for name in p['rooms']: p['rooms'][name]=together[name]
-            except ValueError as e: self.errors.append('plans.'+k+' '+syntax.readable(e,'请核吸附边'))
+                if self.settled:
+                    allowed=self.changed.get(k,self.changed.get(k.split('@')[0],set())) if self.settled['mode']=='check' else set()
+                    active={n:row for n,row in together.items() if n in allowed}
+                    p['snap_before']=active.copy()
+                    p['locks']=snap(active,p['out'],p['c']['walls'] if p['c'] else [],self.stats['snap'],{})
+                    p['snap_moves']={n:p['locks'] for n in active}
+                    together.update(active)
+                    p['locked_names']=set(together)-set(active)
+                else:p['locks']=snap(together,p['out'],p['c']['walls'] if p['c'] else [],self.stats['snap'],{})
+                for name in p['core']:p['core'][name]=together[name]
+                for name in p['rooms']:p['rooms'][name]=together[name]
+            except ValueError as e:self.errors.append('plans.'+k+' '+syntax.readable(e,'请核吸附边'))
         self.register_cores()
         rescue.separate(self)
         from facade import parse_rows
@@ -703,6 +933,7 @@ class Building:
 
     def aligned_rooms(self,k,names):
         p=self.plans[k]
+        if self.settled:return p['rooms']
         if not names: return p['rooms']
         rooms=p['original_rooms'].copy()
         # 只传播本层实际贯通、与房间确实共边的原始坐标，避免别层同值误吸附。

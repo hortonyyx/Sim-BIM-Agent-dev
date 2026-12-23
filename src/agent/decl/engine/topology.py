@@ -197,8 +197,14 @@ def surfaces(b,m,B,ids,config):
             # 同一空间在夹层上下相接。移除内部楼板，剩下的每块接触面单独成面。
             B['faces'].remove(f)
             kept=overlay.union_all([geom[id(r)] for r in rs],grid_size=.001)
-            for j,piece in enumerate(parts(kept),1):
-                members=[r for r in rs if piece.covers(geom[id(r)].representative_point())]
+            fragments=list(parts(kept))
+            # Millimetre rounding can put a thin contact's interior point just
+            # outside the union. Assign each region once by overlap, then distance.
+            owners={id(r):max(range(len(fragments)),key=lambda j:(
+                overlay.intersection(fragments[j],geom[id(r)]).area,
+                -fragments[j].distance(geom[id(r)]))) for r in rs} if fragments else {}
+            for j,piece in enumerate(fragments,1):
+                members=[r for r in rs if owners[id(r)]==j-1]
                 cut=dict(f,id=f"{f['id']}_{j}",regions=members,polygon=pl.lift(piece.simplify(0)))
                 B['faces'].append(cut)
                 for n,r in enumerate(members,1):
