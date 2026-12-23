@@ -1,5 +1,9 @@
 # 当前架构
 
+## 声明脚手架
+
+声明产品入口为 `src/agent/scaffold.py`，工作台复用冻结输入、独立运行目录、进度和版本树。首版默认由引擎 `next` 出题，`src/agent_runtime/questions.py` 并发收答，通过则直接交付；剩余必须改交 Conversation 修补。改单和复核仍走会话。连接、三协议请求和流解析共用 `scaffold_protocol.py`。配置、恢复、记账和引擎交接见[分头读图](scaffold_questions.md)。引擎支持任意外置工作区及持久续跑；引擎异常或连续没有新题时，产品记录原因并转单会话首版。也可显式使用 `--single-session`。
+
 Sim-BIM Agent 由模型、通用运行时和建筑领域能力组成。当前产品提供图纸和带贴图网格两个输入入口，输出统一的 Sim-BIM JSON 与 HTML 查看器。输入模态扩展与前端交互属于后续产品开发，不由这次代码整理预先确定。
 
 ## 调用与数据流

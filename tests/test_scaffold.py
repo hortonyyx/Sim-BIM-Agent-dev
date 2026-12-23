@@ -98,7 +98,7 @@ def test_run_resume_edit(tmp_path, model, monkeypatch):
     key.write_text("fake-test-secret")
     script.extend([call("write", key="first", rev=0, draft=draft()),
                    call("view", id="pack/raw/images/input-1-1.webp", box=[1, 2, 20, 30]), END, None])
-    assert scaffold.main(["run", "--run", str(parent), "--input", str(source), "--text", "一层",
+    assert scaffold.main(["run", "--single-session", "--run", str(parent), "--input", str(source), "--text", "一层",
                           "--host", "stdio", "--url", url, "--protocol", "responses",
                           "--model", "test", "--effort", "high", "--key-file", str(key)]) == 1
     assert not (parent / "completed.json").exists()
@@ -203,7 +203,7 @@ def run_check(tmp_path, model):
     data = draft()
     data["levels"][0]["id"] = "G"
     script[:0] = [call("write", rev=0, key="first", draft=data), END]
-    return scaffold.main(["run", "--check", "--run", str(tmp_path / "p"), "--text", "一层",
+    return scaffold.main(["run", "--single-session", "--check", "--run", str(tmp_path / "p"), "--text", "一层",
                           "--host", "stdio", "--url", url, "--protocol", "responses",
                           "--model", "test", "--key-file", str(key)])
 
@@ -251,7 +251,7 @@ def test_looking_without_a_draft_is_answered_with_a_nudge(tmp_path, model):
     data["levels"][0]["id"] = "G"
     script[:0] = [call("read"), call("read"), call("read"), call("write", rev=0, key="first", draft=data),
                   call("read"), END]
-    assert scaffold.main(["run", "--run", str(tmp_path / "p"), "--text", "一层", "--host", "stdio", "--url", url,
+    assert scaffold.main(["run", "--single-session", "--run", str(tmp_path / "p"), "--text", "一层", "--host", "stdio", "--url", url,
                           "--protocol", "responses", "--model", "test", "--key-file", str(key)]) == 0
     answers = [json.dumps(item, ensure_ascii=False) for item in seen[-1]["input"]
                if item.get("type") == "function_call_output"]
@@ -375,6 +375,7 @@ def test_workbench_tree(tmp_path, monkeypatch, model):
     def finish(directory, action, *, interrupt=False):
         path = directory / "scaffold/job.json"
         private = mcp.load(path)
+        private["single_session"] = True
         private["config"] = dict(host="stdio", model="test", url=url, protocol="responses", key_file=str(secret))
         mcp.save(path, private)
         if interrupt:
@@ -464,15 +465,16 @@ def test_review_summary_and_streak_reset(tmp_path, monkeypatch):
 def test_model_retry_and_meter(tmp_path, monkeypatch, failure):
     monkeypatch.setattr(scaffold_protocol, "connection", lambda c: ("https://invalid.test", "secret"))
     seen, waits = [], []
-    def post(self, url, **kwargs):
-        seen.append(kwargs["json"])
+    def post(request):
+        seen.append(json.loads(request.content))
         if len(seen) < 3:
             if isinstance(failure, Exception):
                 raise failure
             return httpx.Response(failure)
         return httpx.Response(200, json={"output": [END], "usage": {
             "input_tokens": 9, "output_tokens": 4, "input_tokens_details": {"cached_tokens": 2}}})
-    monkeypatch.setattr(httpx.Client, "post", post)
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(**kwargs, transport=httpx.MockTransport(post)))
     monkeypatch.setattr(hosts.time, "sleep", waits.append)
     session = hosts.Conversation(tmp_path, {"protocol": "responses", "model": "test"},
                                  "system", "task", mcp.TOOLS, lambda run: {"passed": True})
@@ -528,7 +530,8 @@ def test_repeated_errors_use_the_actual_field():
 
 def test_non_retryable_request(monkeypatch, tmp_path):
     monkeypatch.setattr(scaffold_protocol, "connection", lambda c: ("https://invalid.test", "secret"))
-    monkeypatch.setattr(httpx.Client, "post", lambda *a, **k: httpx.Response(401))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(**kwargs, transport=httpx.MockTransport(lambda r: httpx.Response(401))))
     session = hosts.Conversation(tmp_path, {"protocol": "chat", "model": "test"},
                                  "system", "task", mcp.TOOLS, mcp.state)
     with pytest.raises(RuntimeError, match="401"):

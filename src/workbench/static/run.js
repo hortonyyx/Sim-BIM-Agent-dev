@@ -52,10 +52,12 @@ function renderHeader() {
   const items=[[t('traceModel'),meta.model],[t('traceStart'),dateLabel(meta.started_at)],[t('traceElapsed'),elapsed()]];
   if (run?.progress) {
     const p=run.progress, zh=locale==='zh-CN';
-    const phase=zh?p.phase:({'备料':'Preparing','建模':'Modelling','验包':'Checking','完成':'Complete','中断':'Interrupted','可续跑':'Ready to resume'})[p.phase];
-    items.push([zh?'进度':'Progress', [phase,p.tool].filter(Boolean).join(' · ')],
+    const phase=zh?p.phase:({'备料':'Preparing','读图':'Reading','首版退路':'Using single session','建模':'Modelling','复核':'Reviewing','验包':'Checking','完成':'Complete','中断':'Interrupted','可续跑':'Ready to resume'})[p.phase];
+    const count=p.phase==='读图' && p.questions ? p.questions.answered+' / '+p.questions.total : '';
+    items.push([zh?'进度':'Progress', [phase,count,p.tool].filter(Boolean).join(' · ')],
       [zh?'请求 / 落地':'Requests / Builds',p.calls+' / '+p.builds],
       [zh?'输入 / 输出 / 命中':'Input / Output / Cached',p.input_tokens+' / '+p.output_tokens+' / '+(p.missing_cache?'—':p.cached_tokens)]);
+    if (p.reading_fallback) items.push([zh?'首版退路':'Single session fallback',p.reading_fallback.reason]);
   }
   const fragment=document.createDocumentFragment();
   for (const [name,value] of items) if (value) {

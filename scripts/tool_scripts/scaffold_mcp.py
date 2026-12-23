@@ -20,6 +20,8 @@ from mcp import types
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
+from src.utils.save_file import patiently, save_json as save
+
 ROOT = Path(__file__).resolve().parents[2]
 DECL = ROOT / "src/agent/decl"
 PREVIEWS = ("plan.png", "facades.jpg")
@@ -54,13 +56,7 @@ TOOLS = [
 
 
 def load(path):
-    return json.loads(path.read_bytes())
-
-
-def save(path, value):
-    temp = path.with_suffix(path.suffix + ".new")
-    temp.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False), encoding="utf8")
-    temp.replace(path)
+    return json.loads(patiently(path.read_bytes))
 
 
 def engine(run, *args, check=False):

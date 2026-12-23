@@ -1,0 +1,196 @@
+{
+  "version": 3,
+  "beats": [
+    [
+      "facts",
+      "building_use",
+      "orientation",
+      "core"
+    ],
+    [
+      "level_choice",
+      "plan",
+      "source_choice",
+      "align_choice",
+      "ground",
+      "upper",
+      "missing_use"
+    ]
+  ],
+  "readers": {
+    "facts": {
+      "repeats": 1
+    },
+    "core": {
+      "repeats": 3,
+      "quorum": 2,
+      "adaptive": false,
+      "zoom_m": 28
+    },
+    "orientation": {
+      "repeats": 5,
+      "override": "unanimous",
+      "tie_m": 0.05
+    },
+    "align_choice": {
+      "repeats": 3,
+      "override": "unanimous",
+      "weak_score": 0.5,
+      "close_margin": 0.15
+    },
+    "level_choice": {
+      "repeats": 3,
+      "quorum": 2,
+      "extra": 2,
+      "numeric_tolerance_m": 0.15
+    },
+    "plan": {
+      "repeats": 1
+    },
+    "ground": {
+      "repeats": 3,
+      "quorum": 2,
+      "max_segment_m": 25
+    },
+    "upper": {
+      "repeats": 1,
+      "default": "keep"
+    },
+    "missing_use": {
+      "repeats": 1,
+      "max_levels": 3,
+      "max_span_m": 12
+    },
+    "binding": {
+      "repeats": 1
+    },
+    "source_choice": {
+      "repeats": 3,
+      "quorum": 2
+    },
+    "building_use": {
+      "repeats": 3,
+      "quorum": 2
+    },
+    "user_summary": {
+      "repeats": 1
+    }
+  },
+  "repair": {
+    "rounds": 2,
+    "unknown_min_area": 20,
+    "schema_retries": 1
+  },
+  "transport": {
+    "max_parallel": 12,
+    "max_tokens": 12000,
+    "priority": [
+      "user_summary",
+      "core",
+      "building_use",
+      "source_choice",
+      "facts",
+      "orientation",
+      "level_choice",
+      "plan",
+      "align_choice",
+      "ground",
+      "missing_use",
+      "upper"
+    ]
+  },
+  "prompts": {
+    "facts": "只抄可见事实，不推断。图一概览，其余文字放大。逐字抄小剖面每条楼层字母、标高，包含图角。输出{\"facts\":[{\"text\":\"原文\",\"kind\":\"floor/height/elevation/use/street/north/unit\",\"levels\":\"适用层原文\",\"scope_ids\":\"确切G/F1-F9/B1/M/RF或null\",\"value\":可选数值,\"unit\":\"原单位\",\"quantity\":\"floor_height/clear_height/other\"}],\"scope\":\"本平面范围原文或null\",\"scope_ids\":\"本平面确切层号或null\",\"building_use\":\"明确用途完整代码或null\",\"sequence\":[],\"uncertain\":[]}。sequence仅抄完整小剖面可见楼层序列，例如[\"B1\",\"G\",\"F1\"]；没有就空。页码不是层号，地下/夹层只在图注明确时抄，英尺英寸保留原单位。同类单元编号合抄为一条，不逐个重复JSON；单元号不是层号。",
+    "core": "四边数字是米，左下零点，x向右y向上。按墙中线框每处楼梯(含平台)、每部电梯、每口管井或天井、每间厕所、机房。男女厕所是两个独立房间，分别框；每间厕所内部隔间不拆。标L.W./LIGHT WELL/VOID的天井与旁边厕所有隔墙时分开。先找墙把相邻房间分开，再认用途。不要把一组男女厕和天井画成一个大厕所。柱子不算，没有目标就空数组。只输出[[\"stair/lift/shaft/toilet/plant\",x,y,X,Y],...]，0.1米。只写完整可见的房间；边缘未看全的留给重叠片。框完整房间外墙，含门内回旋区和洗手台，不只框器具。相邻独立厕所即使同一性别也分别写。",
+    "orientation": "图一平面，图二四面有面名的首层近景。选择外形可行方向；选项给纸面四边朝向、边旁文字所在面与外形误差。核材料地址的街名与有门牌主入口所在面，再对车道、雨篷、缺角。街名是临街证据，不凭上下左右想象。无明确反证保留代码首选。输出{\"choice\":\"A\",\"evidence\":\"决定性依据\",\"uncertain\":[]}。",
+    "align_choice": "每张选项把同一张上层图摆到基准图。蓝色是基准梯井、红色是当前梯井，浅线是两张原图；比较多个井梯的顺序、位置和外形缺角，楼层不同可少几处。选最能共轴的一项；不能只看总分。输出{\"choice\":\"A\",\"evidence\":\"依据\",\"uncertain\":[]}。",
+    "level_choice": "四份都是数值候选，不是图上结论。先辨各个差异区域的外观：规律窗或空调排、百叶设备、露天构架、不清；再选层表，只改错行。把幕墙分格当楼层、或把规律的多层房间合成通高空间，都不对。机房百叶横格也可能不是楼板，按可见性质和重复节奏判断，不按是否位于顶部猜。看不见楼板不等于没有楼板；地下只在图注明确时建立，露天构架不算营业层。输出{\"segments\":[{\"z\":[起,止],\"appearance\":\"规律窗/百叶设备/露天构架/不清\",\"evidence\":\"可见依据\"}],\"choice\":\"A\",\"changes\":[{\"id\":\"层号\",\"h\":层高,\"z\":可选标高}],\"remove\":[],\"add\":[],\"uncertain\":[]}。不完整重抄，不绑定平面。",
+    "plan": "图一已标确认梯井厕，图二编号块仅是候选。先判断open/units/mixed。一个大空间用一个主要用途rest，不把柱网轴线当墙；units才用draft，异类在use，公共走廊用rooms或公共块。两排电梯之间核电梯厅，核走道绕行和编号归并。不要重复重画梯井厕。输出{\"mode\":\"open/units/mixed\",\"major_use\":\"完整用途代码\",\"plan\":{\"draft\":可选代码,\"use\":{},\"drop\":[],\"join\":[],\"rooms\":{\"主要空间\":[\"用途代码\",\"rest\"]}},\"evidence\":[],\"uncertain\":[]}。房间可[用途,x,y,X,Y]，或{\"role\":\"用途\",\"blocks\":[编号],\"merge\":true}；use/drop只用候选编号，同块不能重复不同用途。用途代码按给定词表选：公共走廊、电梯厅、入口门厅分别选对应代码，不都写成门厅。原图单元号与叠图候选块号可能不同，use/drop/join只引用叠图候选块号。 building_context若为推断仅作线索，不能代替本层判断；文字图注及已知邻层用途优先，编号不能单独区分办公或工业。异类用途说明依据。",
+    "ground": "只读本段首层。图一高清原图，图二同段带编号候选。分别判断行人门、车道/装卸、卷闸、店面玻璃；玻璃窗不自动算门。每个可见开口写一项；不要把同带多个开口合成一个车道。输出{\"openings\":[{\"kind\":\"door/driveway/loading/shutter/shop_glass/window/none/unclear\",\"from\":米起,\"to\":米止,\"height\":米高,\"candidate\":\"可选编号\",\"evidence\":\"可见依据\"}],\"uncertain\":[]}。横坐标按米尺；不清标unclear。边缘未看全的开口标unclear，保留普通窗候选。",
+    "upper": "默认保留上部候选，只核整面漏一整排、多一整排、幕墙认错。不读首层。没有大错operations为空。输出{\"operations\":[{\"drop\":[\"编号\"]}或{\"use\":\"编号\",\"as\":\"window/curtain/none\"}],\"evidence\":[],\"uncertain\":[]}。",
+    "missing_use": "只定给定无图楼层段的主要用途与沿用平面。看这一高度立面近景、可见事实和上下相邻层用途，从短名单选。与整栋/相邻主要用途不同，必须给可见理由，不能凭层号猜成车间或店铺。输出{\"major_use\":\"完整用途代码\",\"inherit\":\"可沿用图号或null\",\"layout\":\"same/unknown\",\"inferred\":true,\"visible_reason\":\"可见依据或缺图推断\",\"uncertain\":[]}。屋顶露天体不铺满房间。如材料明确有地下层而网格无地下体量，可在outline选择给定参考截面并标推断；无依据确定用途可用unknown.general并说明，不能编造。 building_context若为推断仅作线索，不能代替本层判断；文字图注及已知邻层用途优先，编号不能单独区分办公或工业。异类用途说明依据。 只判断给定高度段，不把某一层招牌代表所有楼层。可选void.general表示露天屋面，餐饮、厨房、运动等按短名单各自区分。",
+    "repair": "代码指出这一处未落实，图一是该处放大、图二定位。只给最小修改，不做整图自查。输出{\"plans\":{\"模板键\":{\"core\":{\"楼梯1\":[\"stair.general\",x,y,X,Y]},\"rooms\":{\"走廊\":[\"circulation.general\",\"rest\"]},\"use\":可选候选用途补丁,\"drop_add\":[确认误认的候选号]}},\"evidence\":\"图示依据\",\"uncertain\":[]}。core只放楼梯、电梯、井道，别的都写进rooms，用不上的栏不写。只有确实误认才drop_add，已有井梯仅差边界就修坐标；不要为清报错删真实房间。房间[完整用途,x,y,X,Y]或[完整用途,\"rest\"]，null删除明确错误条目。保持纸面坐标。若问题是层表高度/重叠，用level_changes:[{\"id\":\"已有层号\",\"z\":可选标高,\"h\":可选层高}]只改错行，不能用局部层表替换整栋层表。 只修改plan_key指定模板。无图楼层可结合相邻用途和连续立面推断主要用途，标inferred并写依据；对照图只适用comparison.applies_to，不把对照层专用设施当成本层。 building_context若为推断仅作线索，不能代替本层判断；文字图注及已知邻层用途优先，编号不能单独区分办公或工业。异类用途说明依据。",
+    "binding": "代码发现：有图分区答案全部未绑定楼层，会丢失梯井厕。图一是可用平面，图二立面。按事实、外形退台与相邻高度，指定有图平面能沿用的楼层范围。无明确层号可推断并标inferred，屋顶及无证据地下层不要强套。输出{\"bindings\":[{\"image\":\"图号\",\"levels\":\"范围\"}],\"inferred\":true,\"evidence\":[],\"uncertain\":[]}。只处理这处缺口，不重写分区。",
+    "source_choice": "这些是同一原图的不同裁图/配准版本，只能选一个供后续使用。核正读文字、完整平面外框、被裁掉的井梯、图外小剖面与标题；不要因为外形评分高就选错页或旋转的裁图。选最完整、可读、正确保留平面的一项。输出{\"drawing\":\"选项id\",\"evidence\":\"依据\",\"uncertain\":[]}。图二蓝框是基准梯井、红框是当前配准，优先核多个井梯共轴与完整外形，不选比例拉歪或少一整排的版本。",
+    "building_use": "判断整栋占主体的主要用途，不把首层专用停车或店铺当整栋。先读资料名称、平面用途词，再综合布局和立面；编号、大开间、电梯数量不能单独定性。没有直接用途字样时仍给最可能的一种，标inferred并写综合依据、备选与不确定；不要把缺少标签等同于无法判断。输出{\"major_use\":\"从shortlist选择的完整用途代码，或mixed\",\"inferred\":true,\"evidence\":\"依据\",\"exceptions\":[\"明确不同用途的位置\"],\"uncertain\":[]}。",
+    "user_summary": "只整理用户原话，不补充不推断。输出{\"items\":[{\"say\":\"一句话\",\"from\":\"Q1\",\"kind\":\"name/fact/want/guess\",\"want\":true,\"check\":{}}],\"bindings\":[{\"file\":\"明确指定的原文件名\",\"levels\":\"F4-F10\",\"from\":\"Q1\"}]}。楼名、地址、资料说明kind=name；讲现状kind=fact；要求kind=want并写want:true；猜测kind=guess不带check。能核的check仅floors,basements,height,floor_height,area,rooms,lifts,parking；范围levels,part,role。后说取代先说，现状10层要求加2层应核最终12层。“按资料建”这类话不出条目，空items可以。绑定只抄明确对应关系，不凭文件名推断。"
+  },
+  "vocabulary": {
+    "office.general": "办公室",
+    "office.service_hall": "服务大厅",
+    "office.duty": "值班室、控制室",
+    "meeting.general": "会议室",
+    "meeting.hall": "多功能厅、报告厅",
+    "education.general": "教室",
+    "education.computer": "计算机教室",
+    "education.preschool": "幼儿活动室",
+    "retail.general": "店铺、营业厅",
+    "retail.supermarket": "超市、生鲜市场",
+    "retail.mall": "商场内街",
+    "dining.general": "餐厅",
+    "kitchen.general": "厨房",
+    "hotel.general": "客房",
+    "residential.general": "整户或其他房间",
+    "residential.living": "起居室、餐厅",
+    "residential.bedroom": "卧室",
+    "residential.kitchen": "户内厨房",
+    "residential.bathroom": "户内卫生间",
+    "dormitory.general": "宿舍寝室",
+    "healthcare.general": "诊室、治疗室等",
+    "healthcare.ward": "病房",
+    "healthcare.operating": "手术室",
+    "healthcare.imaging": "影像机房",
+    "healthcare.elder": "养老居室",
+    "culture.general": "文娱活动室",
+    "culture.audience": "观众席",
+    "culture.stage": "舞台",
+    "culture.exhibition": "展厅",
+    "culture.library": "阅览室、书库",
+    "sports.general": "健身房、球场",
+    "sports.pool": "泳池、水疗",
+    "sports.rink": "冰场",
+    "worship.general": "礼拜空间",
+    "transport.general": "站厅、候车厅",
+    "transport.platform": "站台",
+    "industrial.general": "车间",
+    "industrial.clean": "洁净车间",
+    "industrial.laundry": "洗衣房",
+    "laboratory.general": "实验室",
+    "storage.general": "仓库、储藏室",
+    "storage.cold": "冷库",
+    "parking.general": "停车库",
+    "parking.loading": "装卸区",
+    "circulation.general": "走廊",
+    "circulation.lobby": "入口大堂",
+    "circulation.lift_lobby": "电梯厅",
+    "circulation.vestibule": "前室、门斗",
+    "circulation.refuge": "避难区",
+    "circulation.atrium": "中庭",
+    "circulation.open_deck": "架空层、空中花园",
+    "stair.general": "楼梯间",
+    "shaft.general": "管井、风井",
+    "shaft.lift": "电梯井",
+    "plant.general": "设备机房",
+    "plant.electrical": "电气、弱电机房",
+    "it.general": "数据机房",
+    "service.general": "休息室、茶水间",
+    "service.toilet": "卫生间、淋浴间",
+    "service.changing": "更衣室",
+    "service.utility": "清洁间、垃圾房",
+    "void.general": "不进人的夹层",
+    "unknown.general": "未知"
+  },
+  "user_words": {
+    "kinds": [
+      "source_choice",
+      "level_choice",
+      "plan",
+      "ground",
+      "upper",
+      "binding",
+      "missing_use",
+      "repair"
+    ],
+    "instruction": "要求照做，图纸让位。事实和图、网格一起核，对不上按依据更足的建。猜测只当线索。引号外都不是用户说的。只有本题没照做或对不上时，才在uncertain里写一条，以“原话：”开头。"
+  }
+}

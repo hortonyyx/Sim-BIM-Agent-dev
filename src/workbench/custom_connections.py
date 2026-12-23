@@ -144,8 +144,13 @@ def _configuration(body, previous):
     manual = body.get("modelIds", previous.get("model_ids", []))
     if not isinstance(manual, list) or not all(_text(m) for m in manual):
         raise InputError("手动型号须为非空的模型 ID。", "Manual models must have nonempty IDs.")
+    concurrency = body.get("questionConcurrency", previous.get("question_concurrency", 24))
+    profile = body.get("readProfile", previous.get("read_profile"))
+    if type(concurrency) is not int or concurrency < 1 or (profile is not None and not isinstance(profile, dict)):
+        raise InputError("无效的读图配置。", "Invalid reading configuration.")
     return {"label": label.strip(), "base_url": url, "api_key": key, "protocol": protocol,
-            "context_window": context, "output_tokens": output, "model_ids": list(dict.fromkeys(m.strip() for m in manual))}
+            "context_window": context, "output_tokens": output, "model_ids": list(dict.fromkeys(m.strip() for m in manual)),
+            "question_concurrency": concurrency, "read_profile": profile}
 
 
 def save_custom(body, *, provider=None):
@@ -167,6 +172,7 @@ def save_custom(body, *, provider=None):
                           "baseUrl": data["base_url"], "protocol": data["protocol"], "hasApiKey": bool(data["api_key"]),
                           "contextWindow": data["context_window"], "outputTokens": data["output_tokens"],
                           "outputTokenParameter": setting,
+                          "questionConcurrency": data["question_concurrency"], "readProfile": data["read_profile"],
                           "modelIds": data["model_ids"], "discovered": old["discovered"] if same_route else [],
                           "error": {}}
         try:

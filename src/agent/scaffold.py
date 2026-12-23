@@ -17,6 +17,7 @@ import portalocker
 from scripts.tool_scripts.scaffold_mcp import DECL, PREVIEWS, TOOLS, engine, load, picture, recover, save, state
 from src.agent.decl.review import generate as review_images
 from src.agent_runtime import hosts
+from src.agent_runtime.questions import Questions
 from src.agent_runtime.scaffold_protocol import SUFFIX, user_content
 from src.workbench.custom_connections import base_url
 
@@ -267,6 +268,38 @@ def check_delivery(run):
         return recover(run)
 
 
+def read_next(run):
+    # The step is repeatable: one more try costs seconds, falling back costs the whole reading.
+    result = engine(run, "next", str(run))
+    if result.returncode:
+        result = engine(run, "next", str(run))
+    if result.returncode:
+        raise RuntimeError(f"分头读图引擎 next 执行失败（退出码 {result.returncode}）")
+    try:
+        reply = json.loads(result.stdout.splitlines()[-1])
+        if type(reply["done"]) is not bool:
+            raise ValueError
+        if reply["done"]:
+            if type(reply["passed"]) is not bool or not all(isinstance(reply[k], list) for k in ("errors", "review")):
+                raise ValueError
+            if reply["passed"] and reply["errors"]:
+                raise ValueError
+        elif not isinstance(reply["questions"], list):
+            raise ValueError
+    except (IndexError, KeyError, TypeError, ValueError):
+        raise RuntimeError("读图引擎 next 回执无效") from None
+    return reply
+
+
+def repair_message(run, job, result):
+    task = ("分头读图已完成，以下是已有底稿。只用 patch 修复剩余必须改及必要关联，保留其余内容。"
+            f"从 rev={state(run)['rev']} 开始，不重写整栋。\n"
+            + (run / "building.json").read_text(encoding="utf8")
+            + "\n剩余必须改\n" + json.dumps(result["errors"], ensure_ascii=False)
+            + "\n" + declaration_guide() + "\n" + PATCH_GUIDE)
+    return user_content(job["config"]["protocol"], task, [])
+
+
 def execute(run, job=None):
     run = Path(run).resolve()
     if job is not None:
@@ -280,21 +313,29 @@ def execute(run, job=None):
         previous = prior.get("seconds", 0)
         prep_seconds = prior.get("prepare_seconds", 0)
         session = None
+        reader = None
+        conversation_rounds = [r for r in prior.get("rounds", []) if r.get("source") != "questions"]
+        fallback_path = run / "read/fallback.json"
+        fallback = load(fallback_path) if fallback_path.exists() else None
         phase = "备料"
 
         def report():
-            usage = session.usage if session else prior.get("rounds", [])
+            usage = (reader.rounds if reader else [r for r in prior.get("rounds", []) if r.get("source") == "questions"])
+            usage = usage + (session.usage if session else conversation_rounds)
             revision = state(run)
             stats = {k: sum(row[k] or 0 for row in usage) for k in ("input_tokens", "output_tokens", "cached_tokens")}
             stats.update(phase=phase, calls=len(usage), builds=revision["rev"], rounds=usage,
                          resumable=phase == "可续跑",
                          prepare_seconds=prep_seconds,
-                         model_seconds=round(sum(row["seconds"] for row in usage), 3),
+                         model_seconds=round(sum(row["seconds"] or 0 for row in usage), 3),
                          build_seconds=revision.get("build_seconds", 0),
                          tool=", ".join(c[1] for c in session.pending) if session else "",
                          seconds=round(previous + time.monotonic() - start, 3),
                          missing_usage=sum(row["input_tokens"] is None for row in usage),
                          missing_cache=sum(row["cached_tokens"] is None for row in usage))
+            stats["questions"] = reader.counts() if reader else prior.get("questions", {})
+            if fallback:
+                stats["reading_fallback"] = fallback
             save(path, stats)
             return stats
 
@@ -307,20 +348,70 @@ def execute(run, job=None):
             if not (run / "prepared.json").exists():
                 prepare(run, job)
             task = None
-            if not (run / "history/header.json").exists():
+            has_history = (run / "history/header.json").exists()
+            parallel = not job.get("parent") and not job.get("check") and not job.get("single_session")
+            delivered = False
+            if parallel:
+                reader = Questions(run, job["config"], report)
+            if parallel and not has_history and not fallback:
+                prep_seconds = round(prep_seconds + time.monotonic() - start, 3)
+                profile = job["config"].get("read_profile")
+                if profile is not None:
+                    profile_path = run / "read/profile.json"
+                    if profile_path.exists() and load(profile_path) != profile:
+                        raise ValueError("读图配置已变，不能原任务续跑")
+                    save(profile_path, profile)
+                phase = "读图"
+                report()
+                idle, asked = 0, None
+                while True:
+                    try:
+                        result = read_next(run)
+                        if not result["done"]:
+                            # A completed (including failed) answer cannot be sent
+                            # again under the same ID. Only next may issue a new ID.
+                            fresh = [q for q in result["questions"] if not reader.path(q).exists()]
+                            again, asked = asked, {q["id"] for q in result["questions"]}
+                            idle = 0 if fresh or asked and asked != again else idle + 1
+                            if idle >= 2:
+                                raise RuntimeError("读图引擎连续两次没有新题")
+                    except (InterruptedError, *hosts.TRANSIENT):
+                        raise
+                    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
+                        reason = str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+                        fallback = dict(reason=reason, time=datetime.now(timezone.utc).isoformat())
+                        save(fallback_path, fallback)
+                        phase = "首版退路"
+                        report()
+                        task = first_message(run, job)
+                        break
+                    if result["done"]:
+                        save(run / "read/result.json", result)
+                        revision = state(run)
+                        revision.update(passed=result["passed"], feedback={"必须改": result["errors"],
+                                        "请看一眼": result["review"],
+                                        "叠图": [p for p in PREVIEWS if (run / p).is_file()]})
+                        save(run / "revision.json", revision)
+                        delivered = result["passed"]
+                        if not delivered:
+                            task = repair_message(run, job, result)
+                        break
+                    reader.ask(result["questions"])
+            elif not has_history:
                 task = first_message(run, job)
                 prep_seconds = round(prep_seconds + time.monotonic() - start, 3)
             with portalocker.Lock(run / ".writer", timeout=None):
                 recover(run)
-            phase = "复核" if job.get("check") else "建模"
-            session = hosts.Conversation(run, job["config"], SYSTEM, task, TOOLS,
-                                         check_delivery if job.get("check") else state)
-            session.progress = report
-            report()
-            hosts.start(session)
+            if not delivered:
+                phase = "复核" if job.get("check") else "建模"
+                session = hosts.Conversation(run, job["config"], SYSTEM, task, TOOLS,
+                                             check_delivery if job.get("check") else state)
+                session.progress = report
+                report()
+                hosts.start(session)
             phase = "验包"
             report()
-            if not session.done or not state(run)["passed"] or engine(run, "out", check=True).returncode:
+            if not (delivered or session.done) or not state(run)["passed"] or engine(run, "out", check=True).returncode:
                 raise RuntimeError("本次稿未通过交付检查")
             save(run / "completed.json", dict(draft=digest(run / "building.json"), package=package_files(run)))
             phase = "完成"
@@ -346,6 +437,7 @@ def main(argv=None):
         if action == "run":
             cmd.add_argument("--input", type=Path, action="append", default=[])
             cmd.add_argument("--check", action="store_true", help="首版发布后另开会话复核")
+            cmd.add_argument("--single-session", action="store_true", help="首版使用单会话")
         else:
             cmd.add_argument("--parent", type=Path, required=True)
         cmd.add_argument("--url", required=action == "run")
@@ -355,6 +447,8 @@ def main(argv=None):
         cmd.add_argument("--max-tokens", type=int, help="Messages 协议必填的单次输出参数")
         cmd.add_argument("--key-file", type=Path, required=action == "run")
         cmd.add_argument("--host", choices=["dsh", "stdio"])
+        cmd.add_argument("--question-concurrency", type=int, help="读图并发数，默认 24")
+        cmd.add_argument("--read-profile", type=Path, help="读图配置 JSON")
     args = parser.parse_args(argv)
     run = args.run.resolve()
     try:
@@ -363,15 +457,22 @@ def main(argv=None):
             # Re-enter the supervisor so the workbench also gets its viewer and status.
             from src.workbench import runs
             directory = args.run.resolve()
-            if not runs.RUN_ID.fullmatch(directory.name) or not runs.status_at(directory).get("resumable"):
+            status = runs.status_at(directory)
+            recoverable = status.get("resumable") or (status.get("mode") == "declaration"
+                          and status.get("status") in {"failed", "interrupted"})
+            if not runs.RUN_ID.fullmatch(directory.name) or not recoverable:
                 raise ValueError("该工作台任务未标记为可续跑")
             return runs.execute(directory)
         if args.action != "resume":
             parent = args.parent.resolve() if args.action != "run" else None
             config = load(parent / "job.json")["config"] if parent else {}
-            for name in ("model", "protocol", "effort", "host", "max_tokens"):
+            for name in ("model", "protocol", "effort", "host", "max_tokens", "question_concurrency"):
                 if getattr(args, name) is not None:
                     config[name] = getattr(args, name)
+            if args.read_profile is not None:
+                config["read_profile"] = load(args.read_profile)
+                if not isinstance(config["read_profile"], dict):
+                    parser.error("读图配置须为 JSON 对象")
             if args.url:
                 if not args.key_file:
                     parser.error("更换地址请同时指定 --key-file")
@@ -386,6 +487,8 @@ def main(argv=None):
                 job["check"] = True
             elif args.action == "run" and args.check:
                 job["auto_check"] = True
+            if args.action == "run" and args.single_session:
+                job["single_session"] = True
         metrics = execute(run, job)
         print(run / "out/Sim-BIM.html", flush=True)
         saved = job or load(run / "job.json")

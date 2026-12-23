@@ -214,6 +214,11 @@ def align(b):
         p=b.plans[k]
         own=group(p)
         if len(own)<2:continue
+        # Explicit control points fix the drawing frame.  The orientation audit
+        # already respects them; internal registration must do the same.
+        if p['raw'].get('anchors') is not None:
+            refs.append((k,own))
+            continue
         found=max(((*move,name) for name,old in refs for move in [offset(own,old)] if move),key=lambda t:t[3],default=None)
         if found and found[:2]!=(0,0):
             dx,dy,n,_,name=found

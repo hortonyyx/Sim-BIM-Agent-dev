@@ -23,6 +23,7 @@
     "src/agent/decl/agent_brief.md",
     "src/agent/decl/engine/*.py",
     "src/agent/decl/engine/room_types.json",
+    "src/agent/decl/engine/reader_profile.json",
     "src/agent/decl/engine/*.ps1"
   ],
   "resources": [

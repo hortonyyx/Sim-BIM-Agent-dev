@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import json
 from pathlib import Path
 
@@ -15,6 +17,10 @@ SUFFIX = {"responses": "/responses", "messages": "/messages", "chat": "/chat/com
 
 class TransientError(RuntimeError):
     """Retryable upstream failure, without request headers or body."""
+
+    def __init__(self, message, *, status=None, retry_after=0):
+        super().__init__(message)
+        self.status, self.retry_after = status, retry_after
 
 
 def user_content(protocol, text, images):
@@ -60,10 +66,13 @@ def connection(config):
         if not key:
             raise ValueError("连接缺少凭据")
         return "https://api.deepseek.com", key
-    from src.workbench.custom_connections import custom_connection
-    entry = custom_connection(provider)
-    if entry["revision"] != config["connection_revision"]:
-        raise ValueError("连接已变，请重新选择")
+    from src.workbench.custom_connections import custom_connection, freeze_custom_connection
+    try:
+        entry = custom_connection(provider, revision=config["connection_revision"])
+    except FileNotFoundError:
+        # Older scaffold jobs pinned a revision but did not freeze its credentials.
+        freeze_custom_connection(provider, expected_revision=config["connection_revision"])
+        entry = custom_connection(provider, revision=config["connection_revision"])
     return base_url(entry["base_url"]), entry["api_key"]
 
 
@@ -75,7 +84,7 @@ def request(config, header, history):
         functions = [dict(type="function", strict=False, **tool) for tool in tools]
         data.update(instructions=system, input=history, tools=functions, store=False,
                     stream=True, include=["reasoning.encrypted_content"])
-        if config.get("provider") == "chatgpt-subscription":
+        if tools and config.get("provider") == "chatgpt-subscription":
             data["tools"] = [{"type": "namespace", "name": "runtime", "description": "Sim-BIM", "tools": functions}]
         if effort:
             data["reasoning"] = {"effort": effort}
@@ -90,11 +99,118 @@ def request(config, header, history):
                     tools=[{"type": "function", "function": tool} for tool in tools])
         if effort:
             data["reasoning_effort"] = effort
+    if not tools:
+        data.pop("tools", None)
+    data["stream"] = True
+    if protocol == "chat":
+        data["stream_options"] = {"include_usage": True}
+    allowance = config.get("max_tokens")
+    if allowance and config.get("provider") != "chatgpt-subscription":
+        field = {"responses": "max_output_tokens", "messages": "max_tokens", "chat": "max_tokens"}[protocol]
+        data[config.get("output_token_parameter", field) if protocol == "chat" else field] = allowance
     return data
 
 
 def send(config, header, history):
-    url, key = connection(config)
+    return asyncio.run(async_send(config, header, history))
+
+
+def retry_after(value):
+    try:
+        return max(0, float(value))
+    except (TypeError, ValueError):
+        try:
+            return max(0, (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+
+class Stream:
+    """Assemble native replies, retaining reasoning and tool blocks for Conversation."""
+    def __init__(self, protocol):
+        self.protocol = protocol
+        self.done, self.blocks, self.arguments = {}, {}, {}
+        self.message = {"role": "assistant", "content": ""}
+        self.usage, self.finish, self.reply = {}, None, None
+
+    def feed(self, data):
+        if data == "[DONE]":
+            return
+        event = json.loads(data)
+        kind = event.get("type")
+        if kind in {"error", "response.failed"} or event.get("error"):
+            error = event.get("error") or event.get("response", {}).get("error") or {}
+            status = {"rate_limit_error": 429, "rate_limit_exceeded": 429,
+                      "overloaded_error": 529}.get(error.get("type") or error.get("code"))
+            raise TransientError("模型流返回错误", status=status,
+                                 retry_after=retry_after(error.get("retry_after")))
+        if self.protocol == "responses":
+            if kind == "response.output_item.done":
+                collect_item(self.done, event)
+            elif kind in {"response.completed", "response.incomplete"}:
+                self.reply = assembled(event["response"], self.done)
+        elif self.protocol == "messages":
+            if kind == "message_start":
+                self.usage.update(event["message"].get("usage") or {})
+            elif kind == "content_block_start":
+                self.blocks[event["index"]] = event["content_block"]
+            elif kind == "content_block_delta":
+                index, delta = event["index"], event["delta"]
+                if delta["type"] == "input_json_delta":
+                    self.arguments[index] = self.arguments.get(index, "") + delta["partial_json"]
+                else:
+                    field = {"text_delta": "text", "thinking_delta": "thinking", "signature_delta": "signature"}.get(delta["type"])
+                    if field:
+                        self.blocks[index][field] = self.blocks[index].get(field, "") + delta[field]
+            elif kind == "message_delta":
+                self.usage.update(event.get("usage") or {})
+                self.finish = event["delta"].get("stop_reason", self.finish)
+            elif kind == "message_stop":
+                for index, args in self.arguments.items():
+                    self.blocks[index]["input"] = json.loads(args)
+                if self.finish:
+                    self.reply = dict(content=[b for _, b in sorted(self.blocks.items())],
+                                      usage=self.usage, stop_reason=self.finish)
+        else:
+            self.usage.update(event.get("usage") or {})
+            for choice in event.get("choices", []):
+                if choice.get("index", 0) != 0:
+                    continue
+                for key, value in choice.get("delta", {}).items():
+                    if key == "tool_calls":
+                        for part in value:
+                            block = self.blocks.setdefault(part["index"], {"type": "function", "function": {}})
+                            for k in ("id", "type"):
+                                if k in part:
+                                    block[k] = part[k]
+                            for k, v in part.items():
+                                if k not in {"index", "id", "type", "function"}:
+                                    block[k] = v
+                            for k, v in part.get("function", {}).items():
+                                block["function"][k] = block["function"].get(k, "") + v
+                    elif isinstance(value, str):
+                        self.message[key] = value if key == "role" else self.message.get(key, "") + value
+                    elif value is not None:
+                        self.message[key] = value
+                self.finish = choice.get("finish_reason") or self.finish
+
+    def result(self):
+        if self.protocol == "chat" and self.finish:
+            if self.blocks:
+                self.message["tool_calls"] = [b for _, b in sorted(self.blocks.items())]
+            return dict(choices=[dict(message=self.message, finish_reason=self.finish)], usage=self.usage)
+        if self.reply is None:
+            raise TransientError("模型流未完成，可 resume")
+        return self.reply
+
+
+async def async_send(config, header, history, *, client=None, credentials=None):
+    if client is None:
+        # A long session step may stream nothing while the model thinks.
+        async with httpx.AsyncClient(timeout=httpx.Timeout(config.get("request_timeout", 600), connect=30),
+                                     trust_env=False, follow_redirects=False) as owned:
+            return await async_send(config, header, history, client=owned, credentials=credentials)
+    url, key = credentials if credentials is not None else await asyncio.to_thread(connection, config)
     protocol = config["protocol"]
     suffix = SUFFIX[protocol]
     if not url.endswith(suffix):
@@ -105,28 +221,57 @@ def send(config, header, history):
     if config.get("provider") == "chatgpt-subscription":
         headers["session_id"] = header["session"]
     body = request(config, header, history)
-    with httpx.Client(timeout=httpx.Timeout(None, connect=30), trust_env=False, follow_redirects=False) as client:
-        response = client.post(url, headers=headers, json=body)
-    if response.status_code in (408, 429) or 500 <= response.status_code < 600:
-        raise TransientError(f"模型接口 HTTP {response.status_code}")
-    if not response.is_success:
-        raise RuntimeError(f"模型接口 HTTP {response.status_code}")
-    if key and key.encode() in response.content:
+    async with client.stream("POST", url, headers=headers, json=body) as response:
+        status = response.status_code
+        if status in (408, 429) or 500 <= status < 600:
+            raise TransientError(f"模型接口 HTTP {status}", status=status,
+                                 retry_after=retry_after(response.headers.get("retry-after")))
+        if not response.is_success:
+            raise RuntimeError(f"模型接口 HTTP {status}")
+        # The subscription endpoint streams without a Content-Type header.
+        if "json" not in response.headers.get("content-type", "").lower():
+            stream, lines = Stream(protocol), []
+            async for line in response.aiter_lines():
+                if line:
+                    lines.append(line)
+                elif lines:
+                    ended = False
+                    for _, data in provider_events([*lines, ""]):
+                        stream.feed(data)
+                        ended = data == "[DONE]"
+                    lines.clear()
+                    if stream.reply is not None or ended:
+                        break
+            for _, data in provider_events(lines):
+                stream.feed(data)
+            reply = stream.result()
+        else:
+            await response.aread()
+            reply = response.json()
+    if key and key in json.dumps(reply, ensure_ascii=False):
         raise RuntimeError("接口回显了凭据，已丢弃响应")
-    if protocol == "responses" and "text/event-stream" in response.headers.get("content-type", ""):
-        done = {}
-        for _, data in provider_events(response.iter_lines()):
-            if data == "[DONE]":
-                break
-            event = json.loads(data)
-            if event["type"] == "response.output_item.done":
-                collect_item(done, event)
-            elif event["type"] == "response.completed":
-                return assembled(event["response"], done)
-            elif event["type"] == "response.incomplete":
-                return event["response"]
-        raise TransientError("Responses 流未完成，可 resume")
-    return response.json()
+    return reply
+
+
+def answer(protocol, reply):
+    items, calls, meter = unpack(protocol, reply)
+    error = TransientError("读图答卷不完整")
+    error.usage = meter
+    if calls or any(i.get("role") == "user" for i in items):
+        raise error
+    text = []
+    for item in items:
+        if item.get("role") != "assistant" and item.get("type") != "message":
+            continue
+        content = item.get("content") or []
+        if isinstance(content, str):
+            text.append(content)
+        else:
+            text.extend(p["text"] for p in content if p["type"] in {"text", "output_text"})
+    result = "\n".join(text).strip()
+    if not result:
+        raise error
+    return result, meter
 
 
 def unpack(protocol, reply):

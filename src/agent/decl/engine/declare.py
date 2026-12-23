@@ -547,9 +547,15 @@ class Building:
         c=paper.select(d,p,f,self.review)
         anchors=p.get('anchors',f.get('anchors'))
         if anchors is not None:
-            syntax.calibrate(c,anchors)
-            self.stats.setdefault('calibration',{})[name]=c['anchor_max_m']
-            if c['anchor_max_m']>.6: self.review.append(f"{name} 控制点最大残差 {c['anchor_max_m']}m，请核点对")
+            was=paper.turned(d,c,anchors) if p.get('up',f.get('up')) else None
+            if was=='':
+                raise InputError(f'{name} 的 anchors 和 up={paper.up(c)} 方向不合，改方向请删掉 anchors 或按新方向重填')
+            if was:
+                self.review.append(f'{name} 的 anchors 是按 up={was} 摆的，已按 up={paper.up(c)} 重新摆放')
+            else:
+                syntax.calibrate(c,anchors)
+                self.stats.setdefault('calibration',{})[name]=c['anchor_max_m']
+                if c['anchor_max_m']>.6: self.review.append(f"{name} 控制点最大残差 {c['anchor_max_m']}m，请核点对")
             paper.bind(d,c)
             return c
         if c.get('residual_m',[0,0])[1]>.6:

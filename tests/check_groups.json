@@ -2,6 +2,10 @@
   "schema": 1,
   "default": "fast",
   "modules": {
+    "tests/test_scaffold_questions.py": {
+      "group": "targeted",
+      "reason": "Parallel streamed questions, overload recovery, hedging, durable answers, next engine and scoped repair"
+    },
     "tests/test_scaffold.py": {
       "group": "targeted",
       "reason": "Declaration MCP, protocol history, interrupted delivery, child edits and workbench"
@@ -1145,6 +1149,14 @@
     "tests/test_trace_detail.py": {
       "group": "targeted",
       "reason": "Recorded tool receipts, input materials and trace privacy"
+    },
+    "tests/test_reading_next.py": {
+      "group": "targeted",
+      "reason": "Synthetic next protocol: arbitrary paths, immutable images, interruption, bad votes, frozen profile and product fallback"
+    },
+    "tests/test_reading_records.py": {
+      "group": "targeted",
+      "reason": "Synthetic user wording, facts checks, binding, readable provenance, repair conflicts and crash resume"
     }
   }
 }

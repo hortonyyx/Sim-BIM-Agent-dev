@@ -23,6 +23,6 @@
   "locked_package_count": 40,
   "product_lock_sha256": "69fc7ebb7afde1782c2cd27c66eb5f34bca3d4b59ac27942bf29b30a73b03805",
   "product_pyproject_sha256": "be6600093741c8ff88f2340a2a00337b89f327057aaf52c846c7243041a1b5f9",
-  "profile_sha256": "49edae1715972aeac63203ab89e899b1ac0bf55a29285f46a6349d6afffa4403",
+  "profile_sha256": "4ac04e89a9346725602650d03394b627a882e9da396f728581e32a3108f17d1c",
   "schema_version": "sim-bim-product-dependencies.v1"
 }

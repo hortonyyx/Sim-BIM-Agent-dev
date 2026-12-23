@@ -12,6 +12,7 @@ import sys
 
 from src.agent.viewer_publication import VIEWER_FILENAME
 from . import runs
+from .custom_connections import _output_parameter, freeze_custom_connection
 from .storage import ROOT, InputError, inside, read_json, save_json
 
 
@@ -24,9 +25,15 @@ def configure(prepared, directory, executable, catalog, parent=None):
     config = {"host": "dsh", "dsh_executable": str(executable), "provider": provider,
               "model": route["model"], "protocol": "responses" if provider == "chatgpt-subscription" else "chat"}
     if catalog[provider].get("revision"):
-        config["connection_revision"] = catalog[provider]["revision"]
+        config["connection_revision"] = freeze_custom_connection(provider, expected_revision=catalog[provider]["revision"])
+    for public, field in (("questionConcurrency", "question_concurrency"), ("readProfile", "read_profile")):
+        if public in catalog[provider]:
+            config[field] = catalog[provider][public]
+    parameter = catalog[provider].get("outputTokenParameter")
+    if parameter is not None:
+        config["output_token_parameter"] = _output_parameter(catalog[provider]["baseUrl"], parameter)
     if provider == "chatgpt-subscription":
-        config["effort"] = "high"
+        config["effort"] = "medium"
     case = {"case_id": directory.name, "mode": "declaration", "runtime": "dsh", **route,
             "workers": [], "locale": frozen["locale"], "reasoning_effort": config.get("effort")}
     save_json(prepared / "case.json", {"cases": [case]})

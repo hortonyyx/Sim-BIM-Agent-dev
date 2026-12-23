@@ -1,5 +1,6 @@
 import sys,os
 from pathlib import Path
+sys.dont_write_bytecode = True
 # One Python worker plus the preview or independent verifier. Numerical libraries
 # must not silently create an additional CPU pool in either process.
 for variable in ('OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','OMP_NUM_THREADS','NUMEXPR_NUM_THREADS'):

@@ -232,6 +232,8 @@ def status_at(directory):
                     return data
                 data = {**data, "status": "failed",
                         "message": "运行已中断。" if read_json(directory / "input.json")["locale"] == "zh-CN" else "The run was interrupted."}
+                if data.get("mode") == "declaration" and inside(directory, "scaffold/job.json").is_file():
+                    data.update(status="interrupted", resumable=True)
                 save_json(directory / "status.json", data)
         except portalocker.exceptions.LockException:
             pass
@@ -264,7 +266,8 @@ def execute(directory):
             if inputs.get("mode") == "declaration":
                 from .scaffold_runs import supervise
                 previous = read_json(directory / "status.json")
-                if previous.pop("resumable", False):
+                if previous.pop("resumable", False) or previous["status"] in {"failed", "interrupted"}:
+                    inside(directory, "stop.request").unlink(missing_ok=True)
                     save_json(directory / "status.json", dict(previous, status="running", message=""))
                 supervise(directory)
             else:
@@ -296,7 +299,9 @@ def execute(directory):
                 result.update(status="interrupted", resumable=True,
                               message="网络中断，可续跑。" if locale == "zh-CN" else "Network interrupted. Resume available.")
             if (directory / "stop.request").exists() and result["status"] == "failed":
-                result.update(status="interrupted", message="已停止。" if locale=="zh-CN" else "Stopped.")
+                result.update(status="interrupted", resumable=True, message="已停止。" if locale=="zh-CN" else "Stopped.")
+                if metrics.exists():
+                    save_json(metrics, dict(read_json(metrics), phase="可续跑", resumable=True))
         save_json(directory / "status.json", result)
     return int(result["status"] != "completed")
 

@@ -599,6 +599,11 @@ def missing_core(b):
             if not kind or t['id'] in drop or t['id'] in plan.get('block_names',{}):continue
             q=paper.geometry(paper.matrix(c),sh.Polygon(t['outer'],t.get('holes',[])))
             if q.intersection(plan['out']).area<.5*q.area:continue
+            # A preparation hint can be explicitly reclassified. Require the
+            # declared replacement to exist at this location before accepting it.
+            declared=plan['raw'].get('use',{}).get(str(t['id']))
+            if isinstance(declared,str) and sum(v['p'].intersection(q).area for v in cells
+                    if role_name(v['role'])==role_name(declared))>=.3*q.area:continue
             if sum(v['p'].intersection(q).area for v in cells if role_name(v['role'])==kind)>=.3*q.area:continue
             if kind=='shaft' and any(role_name(v['role'])=='stairwell' and v['p'].intersection(q).area>.5*q.area for v in cells):continue
             miss[kind].append(t['id'])

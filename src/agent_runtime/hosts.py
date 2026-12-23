@@ -23,18 +23,12 @@ from src.dsh_runtime.product import installed_executable
 from src.dsh_runtime.profile import make_patch
 from src.dsh_runtime.relay import PREFIX, wire_frame
 from . import scaffold_protocol as protocol
-from .store import replace_file
+from src.utils.save_file import save_json as save
 
 ROOT = Path(__file__).resolve().parents[2]
 RETRY_DELAYS = (1, 2, 4)
 TRANSIENT = (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError,
              protocol.TransientError, ConnectionError, TimeoutError)
-
-
-def save(path, record):
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False), encoding="utf8")
-    replace_file(temp, path)
 
 
 def arguments(run):

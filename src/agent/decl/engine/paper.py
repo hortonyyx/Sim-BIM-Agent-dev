@@ -46,6 +46,16 @@ def select(d,p,f,review):
     c['local']=direction is not None or (not legacy and 'paper' in d)
     return c
 
+def turned(d,c,anchors):
+    """控制点和所选方向不合时，返回它原来的方向；不是代码摆的返回空串，合得上返回 None。"""
+    pts=np.asarray(anchors,float)
+    if pts.ndim!=2 or pts.shape[1]!=4 or len(pts)<2:return None
+    far=np.linalg.norm(pts[:,2:]-pts[0,2:],axis=1).argmax()
+    old,new=matrix(c)[:2,:2]@(pts[far]-pts[0])[:2],(pts[far]-pts[0])[2:]
+    if old@new>=.5*np.linalg.norm(old)*np.linalg.norm(new):return None
+    return next((up(o) for o in d['candidates'] if not o.get('mirror') and
+                 np.abs(np.array(project(matrix(o),pts[:,:2]))-pts[:,2:]).max()<.05),'')
+
 def bind(d,c):
     if 'bbox_px' not in d:return
     sheet=frame(d)

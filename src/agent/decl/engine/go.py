@@ -229,7 +229,10 @@ def run(path):
     return int(not stats['published'])
 
 def main():
-    if sys.argv[1:2]==['prompt']:
+    if sys.argv[1:2]==['next']:
+        import twobeat
+        twobeat.main(sys.argv[2:])
+    elif sys.argv[1:2]==['prompt']:
         print(prepare.prompt(Path('pack')))
     elif sys.argv[1:2]==['intake'] or (sys.argv[1:2]==['prepare'] and len(sys.argv)>2 and
             (len(sys.argv)>3 or sys.argv[2].startswith('-') or Path(sys.argv[2]).is_file() or

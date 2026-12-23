@@ -1160,8 +1160,11 @@ def tidy_blocks(chosen):
 def numbers(raw):
     import re
     from syntax import InputError
-    for token in raw if isinstance(raw,list) else [raw]:
-        seq=re.fullmatch(r'([a-z]+)-([a-z]+)',str(token).strip())
+    # "25,26,28" means the same as [25,26,28].
+    for token in (t for v in (raw if isinstance(raw,list) else [raw]) for t in re.split(r'[\s,，、;；]+',str(v).strip())):
+        # Readers may copy the whole label printed on a block: number, unit name, one-word hint.
+        token=re.sub(r'^([1-9]\d*|[a-z]{1,2})(?:/[^\s/]+)?[?？\u4e00-\u9fff]+\d*$',r'\1',token)
+        seq=re.fullmatch(r'([a-z]+)-([a-z]+)',token)
         if seq:
             def index(label):
                 value=0
@@ -1171,7 +1174,7 @@ def numbers(raw):
             if b<a:raise InputError('块号范围应递增')
             yield from map(letters,range(a,b+1))
             continue
-        m=re.fullmatch(r'([1-9]\d*|[a-z]+)(?:-([1-9]\d*))?',str(token).strip())
+        m=re.fullmatch(r'([1-9]\d*|[a-z]+)(?:-([1-9]\d*))?',token)
         if not m or m[2] and (not m[1].isdigit() or int(m[2])<int(m[1])):
             raise InputError('blocks 填块号或递增范围')
         if m[2]:yield from map(str,range(int(m[1]),int(m[2])+1))
@@ -1429,6 +1432,7 @@ def draft(plan,drawings):
         return parts
     manual={**plan['rooms'],**plan['core']}
     reserved=overlay.union_all([q for _,q in manual.values() if q is not None])
+    reserved_core=overlay.union_all([q for _,q in plan['core'].values() if q is not None])
     built={i:[name] for i,name in labels.items()}
     wells=[q for _,q in plan['core'].values() if q is not None]
     wells+=[paper.geometry(world,shape(i)) for i,b in src.items() if not i.isdigit() and i not in skip]
@@ -1456,9 +1460,10 @@ def draft(plan,drawings):
             geom=paper.geometry(world,p)
             whole=geom.area
             # 手写井梯或房间即使比自动块大也先占。跨层核心不能留下裁薄的碎条。
-            if not reserved.is_empty and geom.intersects(reserved):
+            occupied=reserved_core if core and roles.keys()&set(ids)else reserved
+            if not occupied.is_empty and geom.intersects(occupied):
                 before=geom.area
-                geom=overlay.surfaces(overlay.difference(geom,reserved))
+                geom=overlay.surfaces(overlay.difference(geom,occupied))
                 # 同一处井梯已经手画，自动块剩下的边角不再另算一口井。
                 if core and geom.area<.55*before:continue
             if blank:
