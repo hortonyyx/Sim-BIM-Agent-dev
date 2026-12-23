@@ -903,7 +903,51 @@ def lift_banks(cells,tree):
             for k in row:
                 g,word,_,ev=cells[k]
                 cells[k]=(g,word,'shaft.lift',ev)
+    # 隔着电梯厅正对的同尺寸小间，也是电梯。
+    size=boxes[:,2:]-boxes[:,:2]
+    middle=(boxes[:,2:]+boxes[:,:2])/2
+    known=[j for j in active if cells[j][2]=='shaft.lift']
+    for j in active:
+        if cells[j][2]!='?':continue
+        for k in known:
+            away=np.sort(abs(middle[j]-middle[k]))
+            if max(abs(size[j]-size[k]))<.4 and away[0]<.5 and 3<away[1]<9:
+                g,word,_,ev=cells[j]
+                cells[j]=(g,word,'shaft.lift',ev)
+                break
 
+
+
+def stairwells(crop,faces,shell,strokes,c,d):
+    """认准的梯间整间切出来，单独成块。返回切好的块和其中的梯间。"""
+    from stairs import wells
+    mat=np.array(c['affine'],float)
+    ppm=1/np.sqrt(abs(np.linalg.det(mat[:,:2])))
+    origin=np.array(d['bbox_px'][:2],float)
+    steps=[]
+    for x,y,X,Y in wells(crop,ppm):
+        a=np.sort((np.array([[x,y],[X,Y]])+origin)@mat[:,:2].T+mat[:,2],axis=0)
+        box=[*a[0],*a[1]]
+        for side in range(4):
+            k=side%2
+            lo,hi=box[1-k],box[3-k]
+            near=[(abs(mid-box[side]),mid) for axis,mid,l,h in strokes
+                  if int(axis)==k and abs(mid-box[side])<.3 and min(h,hi)-max(l,lo)>.4*(hi-lo)]
+            if near:box[side]=float(min(near)[1])
+        room=overlay.intersection(sh.box(*box),shell)
+        if room.geom_type!='Polygon' or room.area<3 or any(overlay.intersection(room,s).area>.2*room.area for s in steps):continue
+        for s in steps:room=overlay.difference(room,s)
+        if room.geom_type=='Polygon':steps.append(room)
+    if not steps:return faces,steps
+    taken=overlay.union_all(steps)
+    rest=[]
+    for p in faces:
+        if overlay.intersection(p,taken).area<.05:
+            rest.append(p)
+            continue
+        rest.extend(g for g in sh.get_parts(overlay.difference(p,taken))
+                    if g.geom_type=='Polygon' and g.area>1.5 and not g.buffer(-.3).is_empty)
+    return rest+steps,steps
 
 
 def survey(im,pack,d,ocr=None):
@@ -915,6 +959,7 @@ def survey(im,pack,d,ocr=None):
     if (sample<185).mean()>.42 and (abs(np.diff(sample,axis=1))<3).mean()<.38 and mask.mean()>.18:return
     faces=sorted(divide(shell,strokes,mask,c,d),key=lambda p:-p.area)
     if not faces or not all(p.is_valid for p in faces):return
+    faces,steps=stairwells(im.crop(d['bbox_px']),faces,shell,strokes,c,d)
     inv=np.linalg.inv(np.vstack([c['affine'],[0,0,1]]))
     inv[:2,2]-=d['bbox_px'][:2]
     ink=ndi.maximum_filter(mask|((gray<221)&(ndi.maximum_filter(gray,9)-gray>27)),1+2*round(.18*np.sqrt(abs(np.linalg.det(inv)))))
@@ -943,7 +988,13 @@ def survey(im,pack,d,ocr=None):
         x,y,X,Y=p.bounds
         short,long=sorted((X-x,Y-y))
         if short<1.05 or p.area<2.15:continue
+        found=any(p is s for s in steps)
+        if found:
+            chosen.append((p,'','stair.general',dict(use='stair',confidence=.95,evidence='踏步')))
+            continue
         hint=guess(p,inv,mask,gray)
+        # 贴着已认准的梯间，又没有自己的踏步，多半是平台或隔壁的厕所。
+        if hint and hint['use']=='stair' and any(p.distance(s)<.3 for s in steps):hint=None
         label,role=advise(p,hint,words)
         pts=sh.get_coordinates(sh.line_interpolate_point(p.exterior,np.arange(0,p.exterior.length,.15)))
         u,v=np.rint(px(pts)).astype(int).T
@@ -992,7 +1043,9 @@ def survey(im,pack,d,ocr=None):
             if len(nearby)>=4 or 'shaft.lift' in nearby or 'stair.general' in nearby:
                 role='?'
         chosen[i]=(p,label,role,hint)
+    chosen=join_open(chosen,np.asarray(im.crop(d['bbox_px']).convert('L')),px,np.sqrt(abs(np.linalg.det(inv))))
     chosen=tidy_blocks(chosen)
+    chosen=[v for v in chosen if v[2]!='?' or v[1] or v[0].area>=15]
     # 大块和核心仍兼容旧 blocks 写法。面积相同时按纸面位置稳定编号。
     chosen.sort(key=lambda v:(-round(v[0].area,2),*paper(v[0].centroid.coords[0])[::-1]))
     blocks=[]
@@ -1014,6 +1067,72 @@ def survey(im,pack,d,ocr=None):
     d['virtual']=[dict(between=[blocks[i-1]['id'] for i in e['between']],xy=paper(e['xy'])) for e in virtual]
 
 
+def wall_ink(dark,box,ppm):
+    """分界线两侧各一米内，找一条够粗又连得上的墨线，返回它占分界长度的比例。"""
+    x,y,X,Y=box
+    pad=int(ppm)
+    if Y-y>X-x:
+        m,lo,hi=round((x+X)/2),int(y+.08*(Y-y)),int(Y-.08*(Y-y))
+        part=dark[max(0,lo):hi,max(0,m-pad):m+pad+1]
+    else:
+        m,lo,hi=round((y+Y)/2),int(x+.08*(X-x)),int(X-.08*(X-x))
+        part=dark[max(0,m-pad):m+pad+1,max(0,lo):hi].T
+    if part.shape[0]<8 or part.shape[1]<3:return 1.
+    run=np.zeros(part.shape,int)
+    count=np.zeros(len(part),int)
+    for i in range(part.shape[1]):
+        count=np.where(part[:,i],count+1,0)
+        run[:,i]=count
+    for i in range(part.shape[1]-2,-1,-1):
+        run[:,i]=np.where(part[:,i]&part[:,i+1],run[:,i+1],run[:,i])
+    thick=(run>=max(3,.095*ppm))&(run<=.75*ppm)
+    return max(thick[:,max(0,i-1):i+2].any(1).mean() for i in range(thick.shape[1]))
+
+
+def join_open(chosen,gray,px,ppm):
+    """墙画得粗的图，轴线、尺寸线和走廊里的短线切出来的块，两块之间没有墙，就并回一间。"""
+    dark=gray<150
+    core=[hint in ('stair','shaft') or role.startswith(('stair','shaft')) for _,_,role,hint in chosen]
+    polys=[p for p,*_ in chosen]
+    tree=sh.STRtree(polys)
+    rows=[]
+    for i,p in enumerate(polys):
+        if core[i]:continue
+        for j in tree.query(p,predicate='dwithin',distance=.25):
+            if j<=i or core[j]:continue
+            q=polys[j]
+            for part in sh.get_parts(overlay.intersection(p.buffer(.13,join_style=2),q.buffer(.13,join_style=2))):
+                if part.geom_type!='Polygon':continue
+                x,y,X,Y=part.bounds
+                long,short=max(X-x,Y-y),min(X-x,Y-y)
+                if long<1.2 or short>.5:continue
+                k=int(Y-y>X-x)
+                need=min(p.bounds[k+2]-p.bounds[k],q.bounds[k+2]-q.bounds[k])
+                a,b=np.sort(px(np.array([[x,y],[X,Y]])),axis=0)
+                rows.append((wall_ink(dark,(*a,*b),ppm),long,long/need,i,j))
+    total=sum(r[1] for r in rows if r[1]>=2.5)
+    # 墙普遍画成细线的图分不出墙和轴线，整张不动。
+    if not total or sum(r[1] for r in rows if r[1]>=2.5 and r[0]>=.7)<.45*total:return chosen
+    group=list(range(len(chosen)))
+    def root(i):
+        while group[i]!=i:i=group[i]
+        return i
+    items=list(chosen)
+    for score,_,share,i,j in sorted(rows):
+        if score>=.15 or share<.8:continue
+        i,j=root(i),root(j)
+        if i==j:continue
+        (p,a,r,h),(q,b,s,_)=items[i],items[j]
+        if a and b and a!=b:continue
+        whole=overlay.union(p,q)
+        # 轴线切开的一间，并回去仍是一块完整的方正面。大堂、走廊敞着通进办公区的不并。
+        if whole.geom_type!='Polygon' or whole.area<.93*whole.convex_hull.area:continue
+        if p.area<q.area:i,j,a,b,r,s=j,i,b,a,s,r
+        items[i]=(whole,a or b,r if a or not b else s,'')
+        group[j]=i
+    return [v for k,v in enumerate(items) if root(k)==k]
+
+
 def tidy_blocks(chosen):
     """出图前先并好：连着的走廊、同一部楼梯的几段、同一间厕所的零头各算一块，模型少认几块。"""
     from declare import canonical,role_name
@@ -1021,7 +1140,8 @@ def tidy_blocks(chosen):
     rows=[(str(i),role if role in ('unit','?') else canonical(role),p,hint in ('stair','shaft') or role.startswith(('stair','shaft')))
           for i,(p,label,role,hint) in enumerate(chosen)]
     # 写着不同字的厕所、楼梯各是各的，只有走廊不分字。
-    named={str(i) for i,(p,label,role,hint) in enumerate(chosen) if label and not role.startswith('circulation')}
+    named={str(i) for i,(p,label,role,hint) in enumerate(chosen)
+           if label and not role.startswith('circulation') or hint and hint.get('evidence')=='踏步'}
     try:kept,gone=gather(rows,{str(i) for i in range(len(chosen))},use,named)
     except sh.errors.GEOSException:return chosen
     words={}
@@ -1224,35 +1344,52 @@ def draft(plan,drawings):
     src={b['id']:b for b in d.get('blocks',[])}
     if not src:raise InputError(d['id']+' 无底稿，请手写 rooms')
     if d.get('frame_review'):plan.setdefault('notices',[]).append('框待核 '+d['frame_review'])
-    def check(k):
-        if k not in src:raise InputError(d['id']+' 没有块 '+k)
-        return k
-    edits=raw.get('use',{})
-    split=raw.get('split',{})
+    # 一条写错只略过那一条，整张底稿照用。
+    def note(text):plan.setdefault('notices',[]).append('底稿 '+d['id']+' '+text+'，这一条没有用上')
+    def known(raw_ids,where):
+        try:ids=list(dict.fromkeys(numbers(raw_ids)))
+        except InputError as e:
+            note(where+' '+str(e))
+            return []
+        lost=[i for i in ids if i not in src]
+        if lost:note(where+' 里的 '+'、'.join(lost)+' 号块图上没有')
+        return [i for i in ids if i in src]
+    edits=raw.get('use') or {}
+    split=raw.get('split') or {}
     if not isinstance(edits,dict) or not isinstance(split,dict):raise InputError('use、split 用块号作键')
-    roles={check(i):v for k,v in edits.items() for i in numbers(k)}
-    for role in roles.values():
-        if not isinstance(role,str):raise InputError('use 填用途代码')
-        role_name(role)
-    skip={check(i) for i in numbers(raw.get('drop',[]))}
+    roles={}
+    for k,role in edits.items():
+        try:
+            if not isinstance(role,str):raise InputError('请填用途代码')
+            role_name(role)
+        except InputError as e:
+            note(f'use {k} {e}')
+            continue
+        roles.update(dict.fromkeys(known(k,'use'),role))
+    skip=set(known(raw.get('drop') or [],'drop'))
     labels=plan.setdefault('block_names',{})
     skip.update(labels)
-    groups={}
-    taken=set()
-    for row in raw.get('join',[]):
-        ids=[check(i) for i in numbers(row)]
-        if len(set(ids))<2 or len(set(ids))!=len(ids) or taken.intersection(ids) or skip.intersection(ids):
-            raise InputError('join 填未重复、未删除的相邻块号')
-        groups[ids[0]]=ids
-        taken.update(ids)
-    for k in split:
-        if check(k) in skip or k in taken and k not in groups:
-            raise InputError('split 请用保留的块号，合并后用首号')
     sheet=paper.matrix(paper.frame(d))
     world=paper.matrix(c)@np.linalg.inv(sheet)
     def shape(i):
         b=src[i]
         return paper.geometry(sheet,sh.Polygon(b['outer'],b.get('holes',[])))
+    groups={}
+    taken=set()
+    for row in raw.get('join') or []:
+        ids=[i for i in known(row,'join') if i not in skip and i not in taken]
+        if len(ids)<2:continue
+        pieces=list(sh.get_parts(overlay.union_all([shape(i) for i in ids],grid_size=.0001)))
+        if len(pieces)>1:note('join '+'、'.join(ids)+' 不全相邻，只并了挨着的')
+        for g in pieces:
+            near=[i for i in ids if g.contains(shape(i).representative_point())]
+            if len(near)<2:continue
+            groups[near[0]]=near
+            taken.update(near)
+    for k in list(split):
+        if k not in src or k in skip or k in taken and k not in groups:
+            note(f'split {k} 不是保留的块号，合并后用首号')
+            split={i:v for i,v in split.items() if i!=k}
     def slabs(g,s):
         if not s:return [g]
         if not isinstance(s,dict) or s.get('axis') not in ('x','y') or not isinstance(s.get('at'),list) or not s['at']:
@@ -1275,12 +1412,16 @@ def draft(plan,drawings):
         if i in skip or i in taken and i not in groups:continue
         ids=groups.get(i,[i])
         g=overlay.union_all([shape(j) for j in ids],grid_size=.0001)
-        if g.geom_type!='Polygon':raise InputError('join '+'、'.join(ids)+' 不共边')
+        if g.geom_type!='Polygon':g=max(sh.get_parts(g),key=lambda q:q.area)
         use=b.get('suggestion') or {'shaft':'shaft.general','stair':'stair.general'}.get(b.get('hint'),'unit')
         role=canonical(roles.get(i,default if use=='unit' else 'unknown' if use=='?' else use))
         core=role_name(role) in ('shaft','stairwell') or role=='circulation.atrium'
-        if core and isinstance(raw.get('core'),str) and i not in roles:continue
-        sub=slabs(g,split.get(i))
+        # 核心筒由模型照放大图画，代码只收单元。别的块点了名才用。
+        if use!='unit' and not roles.keys()&set(ids):continue
+        try:sub=slabs(g,split.get(i))
+        except (InputError,TypeError,ValueError) as e:
+            note(f'split {i} {e}')
+            sub=[g]
         for n,p in enumerate(sub,1):
             geom=paper.geometry(world,p)
             # 手写井梯或房间即使比自动块大也先占。跨层核心不能留下裁薄的碎条。

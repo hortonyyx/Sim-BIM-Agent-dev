@@ -137,11 +137,12 @@ def glass_hints(b,found):
     candidates=[]
     for gap in b.stats.get('missed',[]):
         if gap['kind']!='curtain':continue
+        if str(gap['item'].get('levels','')).split(',')[0].startswith('RF'):continue  # 屋顶围屏不影响房间
         item=gap['item']
         candidates.append((gap['area'],gap['side'],item['from'],item['to'],*gap['z'],item))
     for area,x,X,z,Z,side in found:
         floors=[l['id'] for l in b.levels if min(Z,l['z']+l['height'])-max(z,l['z'])>.38*l['height']]
-        if not floors:continue
+        if not floors or all(f.startswith('RF') for f in floors):continue
         candidates.append((area,side,x,X,z,Z,{'levels':floors,'curtain':True,'from':x,'to':X}))
     suggestions=[]
     accepted=[]

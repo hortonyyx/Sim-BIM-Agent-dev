@@ -197,31 +197,9 @@ def run(path):
     must=list(dict.fromkeys(must))
     stats['content']=drafts.content(b)
     losses=drafts.compare(stats['content'],best)
-    # 同一问题按影响排序后只展示最需要处理的一处，完整明细仍入审计。
-    categories=(
-        '找不到模板|引用不存在','疑有未编号单元','号块没用上','建议改 up|电梯排列方向不合','漏接梯井','网格有实体','中庭只画一层','无可用共墙通路|没有可通行共墙|已去掉核心筒','切过','总高 .*材料','层高 .*材料','面积 .*材料',
-        '平面朝向|旋转180°|方向|外框残差|配准|贴合度','主屋面|核层高|层数|楼顶',
-        '车道口|入口|对外门|首层开口','少了|已去掉房间|不共边','漏玻璃|整排窗|未盖洞口|未交代窗',
-        '外形 |模多|网多|仅取最大块|外框','窗带候选|截面周期候选|横向分格候选',
-        '图上疑有墙|模型墙少图线','街面候选','灰面无贴图底稿','立面|候选窗|落在斜墙|与幕墙',
-        '已去掉|已扣 |重叠|无剩余面积|已按层高裁剪|已裁至','同轴|贯通','不临走道|补门|门位','按贴图吸附')
-    def rank(msg):
-        return next((i for i,pat in enumerate(categories) if re.search(pat,msg)),len(categories))
-    review_list=sorted(dict.fromkeys(losses+review_list),key=rank)
-    groups={}
-    for msg in review_list:
-        key=rank(msg)
-        if key==len(categories):
-            key=re.sub(r'[a-zA-Z0-9_.@+-]+','#',msg.split('：')[-1].split('，')[0])
-        groups.setdefault(key,[]).append(msg)
-    summary=[]
-    for items in groups.values():
-        first=' '.join(items[0].splitlines())
-        if any(s in first for s in ('疑似漏玻璃','图上疑有墙','模型墙少图线')):
-            first=first.split('，')[0]
-        if len(items)>1:first+=f'（共 {len(items)} 处，见 audit/result.json）'
-        summary.append(first)
-    stats['summary']=summary=summary[:8]
+    from digest import digest
+    review_list=list(dict.fromkeys(losses+review_list))
+    stats['summary']=summary=digest(review_list)
     if not stats['published'] and not must:must.append('缺可用楼层。示例 "levels":[{"id":"G","h":3,"plan":"p"}],"plans":{"p":{"rooms":"office.general"}}')
     stats.update(ok=not must,total=round(perf_counter()-start,3),errors=must,review=review_list)
     drafts.record(path.resolve(),stats)
@@ -230,6 +208,8 @@ def run(path):
     print(('已发布 out' if stats['published'] else '未发布，保留原 out')+f" · 必须改 {len(must)} · {stats['total']:g} 秒")
     for s in must:print('必须改 · '+' '.join(s.splitlines()))
     for s in summary:print('请看一眼 · '+s)
+    shown=[str(ws/n) for n in ('core.png','plan.png','facades.jpg') if (ws/n).is_file()]
+    if shown:print('图 · 一轮里一起打开 '+' '.join(shown))
     return int(not stats['published'])
 
 def main():

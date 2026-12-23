@@ -258,8 +258,9 @@ def walls(layout,robust=False):
             for line in parts(r['p'].boundary):
                 a,c=line.coords
                 if min(abs(x-y) for x,y in zip(a,c))<1e-7:continue
-                if any(exterior.distance(sh.Point(p))>1e-7 for p in (a,c)) or exterior.distance(line.centroid)>1e-7:continue
-                if not any(e.distance(line.centroid)<1e-7 for e in edges):
+                # 斜墙交点取整后会离开外框零点几毫米，仍是同一面外墙。
+                if any(exterior.distance(sh.Point(p))>.002 for p in (a,c)) or exterior.distance(line.centroid)>.002:continue
+                if not any(e.distance(line.centroid)<.002 for e in edges):
                     edges.extend(parts(overlay.difference(line,overlay.union_all(edges))) if edges else [line])
         for line in edges:
             a,b=line.coords
@@ -544,7 +545,7 @@ def openings(b,root):
                                     and any(commercial(cell) for cell in cells.values())))
                             if shop!=bool(r.get('shop')):continue
                         if r.get('auto') and kind=='curtain' and not r.get('edited') and (x,y,sid,a,c) in posts:continue
-                        if sid in outdoor or (kind=='curtain' and role_name(cells[sid]['role'])=='shaft'): continue
+                        if sid in outdoor: continue
                         intervals2=[(max(x,start),min(y,end),*z)]
                         if kind in ('window','curtain'):
                             for u,v,base,top,fill in doors:

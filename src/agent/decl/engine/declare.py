@@ -631,6 +631,15 @@ class Building:
             for l,part in allowed:
                 if l['id'] in reached: active[l['id']][name]=(role,part)
         self.bridge_cores(active,ordered)
+        import shells
+        for l in list(self.levels):
+            # 屋面写了空房间就是没有房间。有楼梯头、机房井才留这些井，其余露天。
+            p=self.plans.get(l['template'],{})
+            if len(self.levels)>1 and shells.is_roof(l) and p.get('implicit_rest') and p['raw'].get('rooms') in ({},[]) and (l['height']<1.8 or not active.get(l['id'])):
+                self.levels.remove(l)
+                ordered.remove(l)
+                active.pop(l['id'],None)
+                self.review.append(f"{l['id']} 写明没有房间，屋面不另建层")
         for (name,msg),floors in ranges.items():
             floors=[i for i in floors if name not in active[i]]
             if not floors:continue
@@ -799,8 +808,12 @@ class Building:
                 rest=name,role
                 continue
             if name in cells:
-                self.errors.append('plans.'+k+'.rooms.'+name+' 与贯通核心或其他房间重名，请改名')
-                continue
+                # 每张图的块号各自从 1 排起，跨层贯通的井也叫 B14 时，本层的 B14 换个名，不丢房。
+                fresh=next(t for i in range(2,999) for t in [f'{name}_{i}'] if t not in cells and t not in names and t not in rooms)
+                if name in plan.get('guess_names',()):plan['guess_names'].add(fresh)
+                if name in auto:auto=set(auto)|{fresh}
+                if name in smaller:smaller[fresh]=smaller[name]
+                name=fresh
             area=q.area
             path=f"plans.{k}."+('core.' if name in names else 'rooms.')+for_core.get(name,name)
             try:
@@ -834,7 +847,9 @@ class Building:
         if large and not rest and cells:
             import vertical
             # 夹层图上没画房间的地方不是楼板，留给下层做通高。
-            if all(vertical.MEZZ.match(l['id']) for l in self.levels if l['template']==k):
+            import shells
+            bare=plan.get('implicit_rest') and plan['raw'].get('rooms') in ({},[])
+            if all(vertical.MEZZ.match(l['id']) or bare and shells.is_roof(l) for l in self.levels if l['template']==k):
                 out=overlay.surfaces(overlay.difference(out,overlay.union_all(large),grid_size=.001))
                 large=[]
         if large and not rest:

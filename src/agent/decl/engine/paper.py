@@ -111,7 +111,14 @@ def focus(pic,d):
     center=np.array([i/4,h-j/4])
     span=np.minimum([w,h],[25,25])
     low=np.clip(center-span/2,0,np.array([w,h])-span)
-    return np.round(tight(smooth,low,low+span,w,h),4).tolist()
+    area=tight(smooth,low,low+span,w,h)
+    # 认出的楼梯、井和厕所都框进来，免得只看到半个核心筒。
+    core=[project(matrix(c),b['outer']) for b in d.get('blocks',[]) if b.get('hint') or b.get('suggestion')=='service.toilet']
+    if len(core)>=3:
+        pts=np.vstack([*[np.asarray(p) for p in core],np.reshape(area,(2,2))])
+        whole=np.clip([*pts.min(0)-1.5,*pts.max(0)+1.5],0,[w,h,w,h])
+        if max(whole[2:]-whole[:2])<=50:area=whole
+    return np.round(area,4).tolist()
 
 def tight(dens,low,high,w,h):
     """把放大框从正方形收成贴着密集区的长方形，四边留 1.5 米。收不拢就用原框。"""

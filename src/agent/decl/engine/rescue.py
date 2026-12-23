@@ -372,6 +372,62 @@ def blank(b):
         b.errors.append(f"plans.{k}：{check.ranges(i for i,*_ in items)} 有 {size:.0f}㎡（{share:.0%}）没写用途，最大一块在楼轴 X {x:.0f}–{X:.0f}、Y {y:.0f}–{Y:.0f}。"
                         '改法：在 rooms 里写明这块是什么，其余写 "余":["用途代码","rest"]，本来不该有的就缩 outline')
 
+def halls(b):
+    """余区写成走廊，却是一大片，多半是丢了房间，或平面没画到外挑的那一段。"""
+    import check
+    from declare import canonical
+    rows={}
+    for l in b.levels:
+        out=l['layout']['plan']['out'].boundary.buffer(.05)
+        for v in l['layout']['cells'].values():
+            if not v['rest'] or v['core'] or canonical(v['role']) not in ('circulation.general','circulation.corridor'):continue
+            p=v['p']
+            if p.area<100:continue
+            fat=not p.buffer(-5).is_empty
+            outside=2*p.area/p.length>3.5 and p.boundary.intersection(out).length>.3*p.length
+            if not (fat and p.area>=150) and not outside:continue
+            hard=fat and p.area>=300
+            rows.setdefault((l['template'].split('@')[0],hard),[]).append((l['id'],p))
+    for (k,hard),items in rows.items():
+        _,p=max(items,key=lambda t:t[1].area)
+        x,y,X,Y=p.bounds
+        where=f"plans.{k}：{check.ranges(dict.fromkeys(i for i,_ in items))} 有一片 {p.area:.0f}㎡ 的余区写成了走廊，在楼轴 X {x:.0f}–{X:.0f}、Y {y:.0f}–{Y:.0f}"
+        if hard:b.errors.append(where+'，最宽处超过 10 米，不像走廊。改法：把里面的房间分出来；整片是一种用途就把余区改成那种用途，例如单元、商铺、停车、大堂、circulation.refuge 避难层')
+        else:b.review.append(where+'，又宽又贴着外墙，多半是平面没画到的那一段。请并进相邻房间，或写明用途')
+
+def missing_core(b):
+    """代码认出的楼梯和电梯，稿里那个位置既没画，也没说认错了。"""
+    import paper
+    from declare import role_name
+    from blocks import numbers
+    seen=set()
+    for l in b.levels:
+        plan=l['layout']['plan']
+        c=plan.get('c')
+        k=l['template'].split('@')[0]
+        if not c or k in seen or not plan['raw'].get('image'):continue
+        seen.add(k)
+        d=next((t for t in b.pack['drawings'] if t['id']==c.get('drawing')),None) or next((t for t in b.pack['drawings'] if t['file']==c['file']),None)
+        if not d:continue
+        try:drop=set(numbers(plan['raw'].get('drop') or []))
+        except (ValueError,TypeError):drop=set()
+        cells=list(l['layout']['cells'].values())
+        miss={'stairwell':[],'shaft':[]}
+        for t in d.get('blocks',[]):
+            kind={'stair.general':'stairwell','shaft.lift':'shaft'}.get(t.get('suggestion'))
+            if not kind or t['id'] in drop or t['id'] in plan.get('block_names',{}):continue
+            q=paper.geometry(paper.matrix(c),sh.Polygon(t['outer'],t.get('holes',[])))
+            if q.intersection(plan['out']).area<.5*q.area:continue
+            if sum(v['p'].intersection(q).area for v in cells if role_name(v['role'])==kind)>=.3*q.area:continue
+            if kind=='shaft' and any(role_name(v['role'])=='stairwell' and v['p'].intersection(q).area>.5*q.area for v in cells):continue
+            miss[kind].append(t['id'])
+        said=[('像楼梯' if kind=='stairwell' else '像电梯')+'的 '+'、'.join(ids) for kind,ids in miss.items() if ids]
+        if not said:continue
+        first=(miss['stairwell'] or miss['shaft'])[0]
+        role='stair.general' if miss['stairwell'] else 'shaft.lift'
+        text=f"plans.{k}：图 {d['id']} 上"+'，'.join(said)+f' 没有画。改法：照放大图补进 core，或写 "use":{{"{first}":"{role}"}}，认错了写 "drop":["{first}"]'
+        (b.errors if miss['stairwell'] else b.review).append(text)
+
 def finish(b,stats):
     report=b.stats.setdefault('rescue',{})
     groups=defaultdict(list)
@@ -381,6 +437,8 @@ def finish(b,stats):
             origin=b.origins.get(oid(l,o))
             if origin and origin[3] in ('window','curtain'):glass[origin[1][0]]+=area(o)
     blank(b)
+    halls(b)
+    missing_core(b)
     losses=Counter()
     for r in report.get('removed',[]):
         groups[r['kind'],r['reason']].append(r['where'])
@@ -424,13 +482,34 @@ def compile_building(b,plan,ws):
             if ':door:' in ref:
                 changed |= retry_opening(b,ref,why)
             elif ':' in ref:
+                # 内核一次只报一层。标准层的毛病层层相同，一并修掉，不为每层重编一遍。
+                same=twins(b,ref,refs[0] if len(refs)>1 else None)
                 changed |= retry_space(b,ref,why,refs[0] if len(refs)>1 else None)
+                for twin,other in same:
+                    if twin in handled:continue
+                    handled.add(twin)
+                    changed |= retry_space(b,twin,why,other)
             elif code=='source.floor_coverage':
                 changed |= repair_floor(b,ref)
         if not changed:return m,report
         plan.clear()
         plan.update(b.declaration())
         b.stats.setdefault('rescue',{}).setdefault('retries',[]).append(sorted(handled))
+
+def twins(b,ref,other=None):
+    l,n=local(b,ref)
+    if not l:return []
+    p=l['layout']['cells'][n]['p']
+    near=local(b,other)[1] if other else None
+    result=[]
+    for v in b.levels:
+        c=v['layout']['cells'].get(n)
+        if v is l or c is None or v['template'].split('@')[0]!=l['template'].split('@')[0] or not c['p'].equals(p):continue
+        mine,other_cells=l['layout']['cells'],v['layout']['cells']
+        if mine.keys()!=other_cells.keys() or not all(other_cells[k]['p'].equals(r['p']) for k,r in mine.items()):continue
+        key=v['owners'][n]+':'+n
+        result.append((key,v['owners'][near]+':'+near if near in v['owners'] else None))
+    return result
 
 def repair_floor(b,bid):
     """重铺一个块的未分配面片；保留原外框，不把大空缺直接从楼层剪掉。"""

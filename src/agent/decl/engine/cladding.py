@@ -94,6 +94,18 @@ def bind_surfaces(b,l):
     return result
 
 
+def finer(r,index,side):
+    """整面底稿在这面墙上分得更细时返回它的框，逐墙复量只补它没看到的窗。"""
+    if r.get('angled') or r.get('solid') or not r['boxes']:return
+    j=int(side in 'EW')
+    x=sorted(p[j] for p in r['wall'])
+    def inside(b):
+        return all(min(q[1],w[1])-max(q[0],w[0])>.6*(q[1]-q[0]) for q,w in ((b['x'],x),(b['z'],r['z'])))
+    own=[b for q in index.values() if 'wall' not in q and q['side']==side for b in q['boxes']
+         if b['kind'] in ('band','window','curtain') and inside(b)]
+    return own if len(own)>=1.5*len(r['boxes']) else None
+
+
 def expand(b,root):
     from prepare import read
     if b.pack.get('version') not in (6,7):
@@ -137,7 +149,13 @@ def expand(b,root):
                 # 普通直墙沿用四面底稿。仅局部复量或指定墙号时按深度分派。
                 if not (any('parent' not in p for p in r['boxes']) or
                         any(n==name for n,_ in edits) or r.get('solid') or r.get('angled') and r['boxes']):continue
-                b.surfaces[side].append(r)
+                own=None if any(n==name for n,_ in edits) else finer(r,index,side)
+                if own is None:b.surfaces[side].append(r)
+                else:
+                    surface=False
+                    r=dict(r,boxes=[t for t in r['boxes'] if 'parent' not in t and sum(
+                        max(0,min(t['x'][1],q['x'][1])-max(t['x'][0],q['x'][0]))
+                        for q in own if abs(sum(t['z'])-sum(q['z']))<3.8)<.3*(t['x'][1]-t['x'][0])])
             group=r['boxes']
             if surface and not group:
                 # 无贴图的空墙也能由墙号启用。高度沿用所选层，绝不默认在灰面开窗。
@@ -203,6 +221,12 @@ def audit(b,boxes):
                 if not any(name+' ' in r for r in o['source_refs']):continue
                 j=int(s in 'EW')
                 data['facades'][s].append(dict(x=sorted([o['p1'][j],o['p2'][j]]),z=[l['z']+v for v in o['z']]))
+                # 斜墙从相邻两个面都看得见，记在一面名下，另一面也算有了。
+                dx,dy=[c-a for a,c in zip(o['p1'],o['p2'])]
+                if min(abs(dx),abs(dy))<.05:continue
+                if s in 'NS':other='E' if (s=='S')==(dx*dy>0) else 'W'
+                else:other='S' if (s=='E')==(dx*dy>0) else 'N'
+                data['facades'][other].append(dict(x=sorted([o['p1'][1-j],o['p2'][1-j]]),z=[l['z']+v for v in o['z']]))
     # 显式清墙是有意为之，不反复建议补回。
     for s,rows in b.rows.items():
         for r in rows:
@@ -213,6 +237,6 @@ def audit(b,boxes):
     gaps=holes.missed(data,boxes)
     b.stats['missed']=gaps
     for d in gaps:
-        if d['kind']=='curtain':continue  # 与贴图缺口一起在 hints.glass_hints 排序
+        if d['kind']=='curtain' or d['area']<8 or str(d['item'].get('levels','')).startswith('RF'):continue  # 幕墙与贴图缺口一起在 hints.glass_hints 排序
         item=json.dumps(d['item'],ensure_ascii=False,separators=(',',':'))
         b.review.append(f"未盖洞口 {d['area']:g}㎡，核图后可在 {d['side']} 加 "+item)

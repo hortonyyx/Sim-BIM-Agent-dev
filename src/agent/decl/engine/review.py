@@ -131,6 +131,7 @@ def audit(b,m,root):
         report.append(check.SIDE[name]+str(sum(matches(o) for o in external)))
         absent=[l['id'] for l in floors if not any(kind(l,o) in ('window','louver') and matches(o) for o in l['opens'])
                 and not any(r['kind']=='blank' and l['id'] in r['selected'] for r in b.rows[s])]
+        absent=[k for k in absent if k!='G']
         if absent: review.append(f'{s} {check.ranges(absent)} 未交代窗，请看贴图，确认无窗可写 blank')
     review.insert(0,'首层对外门或开敞段 '+' '.join(report)+'，请核对入口和车道')
     samples={}

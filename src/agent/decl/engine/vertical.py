@@ -138,6 +138,8 @@ def inspect(b,m):
             pt=(gap if thick.is_empty else thick).representative_point()
             b.stats.setdefault('mesh_gaps',[]).append(dict(z=[round(x,3),round(y,3)],area=round(gap.area,2),xy=[round(pt.x,2),round(pt.y,2)]))
     gaps=b.stats.get('mesh_gaps',[])
+    # 女儿墙、檐口那种薄层和小凸块不值得模型去查。
+    gaps=[g for g in gaps if g['z'][1]-g['z'][0]>=1.5 and g['area']>=40]
     if gaps:
         worst=max(gaps,key=lambda g:g['area']*(g['z'][1]-g['z'][0]))
-        b.review.append(f"标高 {worst['z'][0]}–{worst['z'][1]}m 网格有实体，模型缺约 {worst['area']}㎡，看楼轴 {worst['xy']}，请核夹层、外框或屋面。共 {len(gaps)} 段见 audit/result.json 的 mesh_gaps")
+        b.review.append(f"标高 {worst['z'][0]}–{worst['z'][1]}m 网格有实体，模型没有，约 {worst['area']:.0f}㎡，在楼轴 {worst['xy']} 一带，请核夹层、外框或屋顶房")
