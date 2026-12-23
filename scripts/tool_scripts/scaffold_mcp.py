@@ -69,6 +69,9 @@ def engine(run, *args, check=False):
     command = [sys.executable, "-B", "-X", "utf8", "-P"]
     if check:
         command.append(str(script))
+    elif args and args[0] == "review":
+        command += ["-m", "src.agent.decl.review"]
+        args = args[1:]
     else:
         command += ["-m", "scripts.tool_scripts.decl_runner", str(script)]
     return subprocess.run([*command, *args], cwd=run, stdin=subprocess.DEVNULL,
@@ -335,7 +338,7 @@ def invoke(run, name, args):
         elif name == "patch":
             draft = patch(load(run / "building.json"), args["ops"])
         else:
-            raise ValueError("Edit 只允许 patch")
+            raise ValueError("子版只允许 patch")
         revision["keys"][key] = {"rev": rev + 1, "name": name, "args": args}
         revision.update(rev=rev + 1, passed=False, pending=draft, feedback={})
         save(run / "revision.json", revision)

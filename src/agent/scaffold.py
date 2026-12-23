@@ -15,6 +15,7 @@ import time
 import portalocker
 
 from scripts.tool_scripts.scaffold_mcp import DECL, PREVIEWS, TOOLS, engine, load, picture, recover, save, state
+from src.agent.decl.review import generate as review_images
 from src.agent_runtime import hosts
 from src.agent_runtime.scaffold_protocol import SUFFIX, user_content
 from src.workbench.custom_connections import base_url
@@ -51,10 +52,13 @@ def prompt(run):
     return result.stdout.replace(brief, adapted, 1)
 
 
-def edit_context(run, job):
+def declaration_guide():
     brief = (DECL / "agent_brief.md").read_text(encoding="utf-8-sig")
-    syntax = section(brief, "写声明") or brief.replace(section(brief, "命令"), "")
-    syntax = re.sub(r"```json.*?```", "", syntax, flags=re.S)
+    return section(brief, "写声明") or brief.replace(section(brief, "命令"), "")
+
+
+def edit_context(run, job):
+    syntax = re.sub(r"```json.*?```", "", declaration_guide(), flags=re.S)
     questions = load(run / "pack/intake.json")["said"][-len(job["text"]):]
     words = "\n".join(q["id"] + " " + q["text"] for q in questions)
     task = ("Edit，以下是父版声明（子版号已分配）。只用 patch，从 rev=0 开始。"
@@ -64,8 +68,27 @@ def edit_context(run, job):
     return task, words
 
 
+def check_context(run, parent):
+    out = run / "check"
+    images = [(caption, picture(path)) for caption, path in review_images(parent, out)]
+    questions = load(run / "pack/intake.json")["said"]
+    notes = state(parent)["feedback"]["请看一眼"]
+    review = load(parent / "audit/result.json").get("review", [])
+    notes = dict.fromkeys([*notes, *(line[:300] for line in review[:14])])
+    brief = (DECL / "check_brief.md").read_text(encoding="utf8")
+    task = brief.format(
+        said="\n".join(q["id"] + " " + q["text"] for q in questions) or "无",
+        notes="\n".join("- " + line for line in notes) or "无",
+        draft=(run / "building.json").read_text(encoding="utf8"),
+        syntax=declaration_guide(), guide=PATCH_GUIDE,
+        facts=(out / "facts.md").read_text(encoding="utf8"))
+    return task, images
+
+
 def first_message(run, job):
-    if job.get("parent"):
+    if job.get("check"):
+        task, images = check_context(run, Path(job["parent"]))
+    elif job.get("parent"):
         task, words = edit_context(run, job)
         images = edit_images(run, words)
     else:
@@ -163,7 +186,10 @@ def prepare(run, job):
             draft["delivery"] = {}
         delivery = draft["delivery"]
         delivery["revision"] = f"{delivery.get('revision', '1')}.{branch}"
-        delivery.setdefault("title", "修订版")
+        if job.get("check"):
+            delivery["title"] = "复核版"
+        elif delivery.get("title") in (None, "复核版"):
+            delivery["title"] = "修订版"
         save(run / "building.json", draft)
         (run / "audit").mkdir(exist_ok=True)
         for name in ("model-id", "space_ids.json", "geometry.json.gz"):
@@ -227,6 +253,15 @@ def prepare(run, job):
     save(run / "prepared.json", {"ready": True})
 
 
+def check_delivery(run):
+    # A text-only sign-off still needs a published package with the child's revision.
+    with portalocker.Lock(run / ".writer", timeout=None):
+        path = run / "revision.json"
+        if not path.exists():
+            save(path, dict(state(run), pending=load(run / "building.json")))
+        return recover(run)
+
+
 def execute(run, job=None):
     run = Path(run).resolve()
     if job is not None:
@@ -272,8 +307,9 @@ def execute(run, job=None):
                 prep_seconds = round(prep_seconds + time.monotonic() - start, 3)
             with portalocker.Lock(run / ".writer", timeout=None):
                 recover(run)
-            phase = "建模"
-            session = hosts.Conversation(run, job["config"], SYSTEM, task, TOOLS, state)
+            phase = "复核" if job.get("check") else "建模"
+            session = hosts.Conversation(run, job["config"], SYSTEM, task, TOOLS,
+                                         check_delivery if job.get("check") else state)
             session.progress = report
             report()
             hosts.start(session)
@@ -295,14 +331,16 @@ def execute(run, job=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("run", "edit", "resume"):
+    for action in ("run", "edit", "check", "resume"):
         cmd = commands.add_parser(action)
         cmd.add_argument("--run", type=Path, required=True, help="本次运行目录，首建和子版请给新路径")
         if action == "resume":
             continue
-        cmd.add_argument("--text", action="append", default=[], required=action == "edit")
+        if action != "check":
+            cmd.add_argument("--text", action="append", default=[], required=action == "edit")
         if action == "run":
             cmd.add_argument("--input", type=Path, action="append", default=[])
+            cmd.add_argument("--check", action="store_true", help="首版发布后另开会话复核")
         else:
             cmd.add_argument("--parent", type=Path, required=True)
         cmd.add_argument("--url", required=action == "run")
@@ -313,6 +351,7 @@ def main(argv=None):
         cmd.add_argument("--key-file", type=Path, required=action == "run")
         cmd.add_argument("--host", choices=["dsh", "stdio"])
     args = parser.parse_args(argv)
+    run = args.run.resolve()
     try:
         job = None
         if args.action == "resume" and (args.run / "scaffold/job.json").is_file():
@@ -323,8 +362,8 @@ def main(argv=None):
                 raise ValueError("该工作台任务未标记为可续跑")
             return runs.execute(directory)
         if args.action != "resume":
-            edit = args.action == "edit"
-            config = load(args.parent / "job.json")["config"].copy() if edit else {}
+            parent = args.parent.resolve() if args.action != "run" else None
+            config = load(parent / "job.json")["config"] if parent else {}
             for name in ("model", "protocol", "effort", "host", "max_tokens"):
                 if getattr(args, name) is not None:
                     config[name] = getattr(args, name)
@@ -336,16 +375,31 @@ def main(argv=None):
                 config["key_file"] = str(args.key_file.resolve(strict=True))
             if config["protocol"] == "messages" and not config.get("max_tokens"):
                 parser.error("Messages 接口还需 --max-tokens")
-            job = dict(config=config, text=args.text, parent=str(args.parent.resolve()) if edit else None,
-                       inputs=[] if edit else [str(p.resolve(strict=True)) for p in args.input])
-        metrics = execute(args.run, job)
+            job = dict(config=config, text=getattr(args, "text", []), parent=str(parent) if parent else None,
+                       inputs=[] if parent else [str(p.resolve(strict=True)) for p in args.input])
+            if args.action == "check":
+                job["check"] = True
+            elif args.action == "run" and args.check:
+                job["auto_check"] = True
+        metrics = execute(run, job)
+        print(run / "out/Sim-BIM.html", flush=True)
+        saved = job or load(run / "job.json")
+        if saved.get("auto_check"):
+            child = run.with_name(run.name + "-check")
+            check = dict(config=saved["config"], parent=str(run), text=[], inputs=[], check=True)
+            if child.exists():
+                if job or not (child / "job.json").is_file() or load(child / "job.json") != check:
+                    raise ValueError(f"复核目录已存在，{child}")
+                check = None
+            run = child
+            metrics = execute(run, check)
+            print(run / "out/Sim-BIM.html")
     except Exception as exc:
         while isinstance(exc, ExceptionGroup):
             exc = exc.exceptions[0]
         message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
-        print(f"运行未完成，{message}。可用 resume --run 续跑。", file=sys.stderr)
+        print(f'运行未完成，{message}。可用 resume --run "{run}" 续跑。', file=sys.stderr)
         return 1
-    print(args.run.resolve() / "out/Sim-BIM.html")
     print(json.dumps({k: v for k, v in metrics.items() if k != "rounds"}, ensure_ascii=False))
     return 0
 

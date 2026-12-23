@@ -1,6 +1,7 @@
 """Scripted model, real stdio and engine, no external services."""
 import base64
 import copy
+import gzip
 import io
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -16,6 +17,7 @@ import yaml
 
 from scripts.tool_scripts import scaffold_mcp as mcp
 from src.agent import scaffold
+from src.agent.decl.review import generate
 from src.agent_runtime import hosts, scaffold_protocol
 from src.workbench import runs, revisions, storage, parcel_catalog
 
@@ -152,6 +154,102 @@ def test_run_resume_edit(tmp_path, model, monkeypatch):
     assert scaffold.verified(child) and scaffold.verified(parent)
     (child / "out/materials.json").unlink()
     assert not scaffold.verified(child)
+
+
+def test_review_images(tmp_path):
+    run, out = tmp_path / "run", tmp_path / "images"
+    pack = run / "pack"
+    pack.mkdir(parents=True)
+    (run / "audit").mkdir()
+    (run / "out").mkdir()
+    data = draft()
+    data["levels"][0]["id"] = "G"
+    data["plans"]["a"].update(image="page1", up="N")
+    mcp.save(run / "building.json", data)
+    mcp.save(run / "audit/result.json", {})
+    ring = [[0, 0], [9, 0], [9, 7], [0, 7]]
+    mcp.save(run / "out/building.json", dict(
+        floors=[dict(label="G", level="L1", height=3)], levels=[dict(id="L1", z=0)],
+        spaces=[dict(function="office.general", sections=[dict(z=0, height=3, outline=dict(outer=ring))])],
+        openings=[], faces=[], facades=[]))
+    drawing = dict(id="page1", image="page1", file="page1.webp", bbox_px=[0, 0, 90, 70],
+                   candidates=[dict(rotation=0, fit=1, affine=[[.1, 0, 0], [0, -.1, 7]], walls=[])])
+    mcp.save(pack / "pack.json", dict(bounds=[[0, 0, 0], [9, 7, 3]], drawings=[drawing],
+             outlines=[dict(id=1, z=[0, 3], polygons=[dict(outer=ring, holes=[])])]))
+    for name in ["page1", "South", "North", "West", "East"]:
+        Image.new("RGB", (180, 140), "white").save(pack / (name + ".webp"))
+    texture = base64.b64encode((pack / "South.webp").read_bytes()).decode()
+    part = dict(indices=[0, 1, 2], positions=[0, 0, 0, 9, 0, 0, 0, 7, 3], texture=0, uv=[0, 0, 1, 0, 0, 1])
+    with gzip.open(pack / "texture.json.gz", "wt") as stream:
+        json.dump(dict(parts=[part], textures=["data:image/webp;base64," + texture]), stream)
+    images = generate(run, out)
+    assert [p.stem for _, p in images] == ["plan-01", *["ground-"+s for s in "SNEW"],
+                                          *["facade-"+s for s in "SNEW"], "iso", "shape", "floor-01"]
+    assert "page1" in images[0][0] and "取 G" in images[0][0]
+    for caption, path in images:
+        assert caption and path.parent == out
+        with Image.open(path) as im:
+            im.verify()
+    assert "办公室 1/63.0" in (out / "facts.md").read_text(encoding="utf8")
+
+
+def run_check(tmp_path, model):
+    url, script, _ = model
+    key = tmp_path / "key"
+    key.write_text("fake-test-secret")
+    data = draft()
+    data["levels"][0]["id"] = "G"
+    script[:0] = [call("write", rev=0, key="first", draft=data), END]
+    return scaffold.main(["run", "--check", "--run", str(tmp_path / "p"), "--text", "一层",
+                          "--host", "stdio", "--url", url, "--protocol", "responses",
+                          "--model", "test", "--key-file", str(key)])
+
+
+def test_run_check_then_edit_and_check(tmp_path, model, capsys):
+    _, script, seen = model
+    parent, child = tmp_path / "p", tmp_path / "p-check"
+    script.extend([call("patch", key="fix", rev=0, ops=[height(5)]), END])
+    assert run_check(tmp_path, model) == 0
+    paths = capsys.readouterr().out.splitlines()
+    assert paths[:2] == [str(p / "out/Sim-BIM.html") for p in (parent, child)]
+    assert scaffold.verified(parent) and scaffold.verified(child)
+    assert mcp.load(parent / "out/building.json")["floors"][0]["height"] == 3
+    assert mcp.load(child / "out/building.json")["floors"][0]["height"] == 5
+    assert mcp.load(child / "out/datapackage.json")["title"].endswith("复核版")
+    first, = seen[2]["input"]
+    task, caption, image = first["content"]
+    assert "分层平面" in caption["text"]
+    assert base64.b64decode(image["image_url"].split(",")[1]) == (child / "check/floor-01.jpg").read_bytes()
+    text = task["text"]
+    assert all(s in text for s in ["Q1 一层", "写声明", scaffold.PATCH_GUIDE, "office.general",
+               mcp.state(parent)["feedback"]["请看一眼"][0], (child / "check/facts.md").read_text(encoding="utf8")])
+    assert "go.py" not in text and "powershell" not in text
+
+    edited, same = tmp_path / "edited", tmp_path / "same"
+    script.extend([edit(), END, END])
+    assert scaffold.main(["edit", "--parent", str(child), "--run", str(edited), "--text", "层高四米"]) == 0
+    assert scaffold.main(["check", "--parent", str(edited), "--run", str(same), "--model", "other"]) == 0
+    text = seen[-1]["input"][0]["content"][0]["text"]
+    assert seen[-1]["model"] == "other" and "Q1 一层" in text and "Q2 层高四米" in text
+    before, after = [mcp.load(p / "building.json") for p in (edited, same)]
+    assert after["delivery"] == dict(revision="1.1.1.1", title="复核版")
+    assert after == dict(before, delivery=after["delivery"])
+    assert mcp.state(same)["rev"] == 0 and scaffold.verified(same)
+    assert mcp.load(same / "out/building.json")["floors"][0]["height"] == 4
+
+
+def test_run_check_failure_and_resume(tmp_path, model, monkeypatch, capsys):
+    monkeypatch.setattr(hosts, "RETRY_DELAYS", ())
+    _, script, seen = model
+    parent, child = tmp_path / "p", tmp_path / "p-check"
+    assert run_check(tmp_path, model) == 1
+    output = capsys.readouterr()
+    assert str(parent / "out/Sim-BIM.html") in output.out and str(child) in output.err
+    assert scaffold.verified(parent) and not (child / "completed.json").exists()
+    assert mcp.load(child / "metrics.json")["resumable"]
+    script.append(END)
+    assert scaffold.main(["resume", "--run", str(child)]) == 0
+    assert seen[-1] == seen[-2] and scaffold.verified(child) and scaffold.verified(parent)
 
 
 @pytest.mark.parametrize("protocol", ["chat", "messages", "responses"])
