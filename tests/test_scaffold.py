@@ -6,7 +6,10 @@ import io
 import hashlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import subprocess
+import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
@@ -538,3 +541,17 @@ def test_edit_attaches_the_drawing_of_named_storeys(tmp_path):
     assert names("4到19楼把6号和7号办公打通") == ["父版 plan.png", "父版 pack/std-1.jpg"]
     assert names("标准层的走廊加宽") == ["父版 plan.png", "父版 pack/std-1.jpg"]
     assert names("首层大堂改小一点") == ["父版 plan.png", "父版 pack/shop-1.jpg"]
+
+
+def test_doors_on_a_higher_street_and_plain_wording():
+    engine = Path(scaffold.__file__).parent / "decl/engine"
+    code = """
+import cladding, syntax
+levels = [dict(id="G", z=.345, height=3.6), dict(id="F1", z=3.945, height=4)]
+door = dict(kind="opening", x=[18, 28], z=[1.42, 5])
+land = lambda **k: [l["id"] for l, *_ in cladding.floors(door, levels, **k)]
+assert land() == [] and land(street=1.38) == ["G"] and land(asked=True) == ["G"]
+rows = [{"as": "door", "from": 18, "to": 28, "height": 3.5}, {"door": [18, 28], "height": 3.5}, {"use": "W1", "as": "open"}]
+assert syntax.facade_row(rows, 0) == rows[1] == syntax.facade_row(rows, 1) and syntax.facade_row(rows, 2) == rows[2]
+"""
+    subprocess.run([sys.executable, "-B", "-c", code], cwd=engine, check=True)

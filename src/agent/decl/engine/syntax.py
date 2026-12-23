@@ -133,9 +133,24 @@ def facade_row(rows,index,trail=()):
     if index in trail or not isinstance(index,int) or not 0<=index<len(rows):
         raise InputError('引用循环或编号超出本面范围')
     r=rows[index]
-    if not isinstance(r,dict) or '$ref' not in r: return r
-    base=facade_row(rows,r['$ref'],trail+(index,))
-    return {k:v for k,v in {**base,**r}.items() if k!='$ref' and v is not None}
+    if not isinstance(r,dict): return r
+    if '$ref' in r:
+        base=facade_row(rows,r['$ref'],trail+(index,))
+        r={k:v for k,v in {**base,**r}.items() if k!='$ref' and v is not None}
+    return plain_row(r)
+
+def plain_row(r):
+    """意思清楚的另一种写法照样认，{"as":"door","from":18,"to":28} 就是 {"door":[18,28]}。"""
+    if not isinstance(r,dict) or {'use','drop','row'} & r.keys(): return r
+    r=dict(r)
+    kinds=('door','open','loading','louver')
+    if not {*kinds,'window','curtain','blank'} & r.keys():
+        name=next((k for k in ('as','kind','type') if r.get(k) in (*kinds,'curtain','blank')),None)
+        if name is None: return r
+        r[r.pop(name)]=True
+    for k in kinds:
+        if r.get(k) is True and 'from' in r and 'to' in r: r[k]=[r.pop('from'),r.pop('to')]
+    return r
 
 def calibrate(c,pairs):
     if 'shell_px' in c and 'shell_m' in c:

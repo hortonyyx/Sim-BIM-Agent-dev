@@ -5,7 +5,7 @@ import holes, check
 from declare import selected_levels
 
 
-def floors(box,levels):
+def floors(box,levels,street=None,asked=False):
     a,c=box['z']
     center=(a+c)/2
     if box['kind']=='opening':
@@ -15,7 +15,9 @@ def floors(box,levels):
         lo,hi=max(a-z,0),min(c-z,h)
         if hi-lo<.08:continue
         if box['kind']=='opening':
-            if abs(a-z)>.95 or l['id']!=ground:continue
+            # 坡地上各面街面高低不同。门脚贴本层地面或这一面的街面都算首层，声明点了名的只要在下半层。
+            near=abs(a-z)<=.95 or a-z<.6*h and (asked or street is not None and abs(a-street)<=.95)
+            if l['id']!=ground or not near:continue
             lo=0
         elif box['kind']!='curtain' and not z<=center<z+h and hi-lo<max(.45,.25*(c-a)):
             continue
@@ -163,8 +165,13 @@ def expand(b,root):
                 x,X=[pt[j] for pt in r['wall']]
                 group=[holes._box(side,'curtain',x,X,*r['z'],.35)]
                 group[0]['default']='none'
+            asked=any(n in (name,*(p.get('parent') for p in group)) and v[0]!='none' for (n,_),v in edits.items())
+            street=(b.pack.get('street',{}).get(source) or {}).get('z_m')
             for box in group:
-                for l,lo,hi in floors(box,b.levels):
+                spots=list(floors(box,b.levels,street,asked))
+                if not spots and asked and box['kind']=='opening':
+                    review.append(f"{name} {box['x'][0]:.1f}–{box['x'][1]:.1f} 门脚 {box['z'][0]:.2f}m 对不上首层地面，没落上")
+                for l,lo,hi in spots:
                     k=l['id']
                     edit=edits.get((name,k),edits.get((box.get('parent'),k)))
                     token,purpose=edit or (box.get('default',box['kind']),None)
