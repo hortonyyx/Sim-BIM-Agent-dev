@@ -150,6 +150,34 @@ def settle(cells,large):
         else:rest.append(g)
     return rest
 
+def unhall(b,k,plan,cells,large,rest,out):
+    """余区写成走廊时，把靠外墙、三米半以上宽的大块分出来当单元。图上多半是门洞太宽没闭合，单元和走廊连成了一片。"""
+    from access import HALL
+    unit=plan['raw'].get('draft')
+    if not isinstance(unit,str) or not rest or role_name(rest[1]) not in HALL:return large
+    unit=canonical(unit)
+    if role_name(unit) in HALL or any(l['id'].split('~')[0][:1] in 'GBR' for l in b.levels if l['template']==k):return large
+    units=[v['p'].area for v in cells.values() if v['role']==unit]
+    if len(units)<3:return large
+    floor=max(25,.25*sorted(units)[len(units)//2])
+    core=[v['p'] for v in cells.values() if v['core']]
+    left=[]
+    for g in large:
+        found=[]
+        for c in pieces(g.buffer(-1.75,join_style=2)):
+            q=overlay.surfaces(overlay.intersection(g,c.buffer(1.75,join_style=2),grid_size=.001))
+            if q.geom_type!='Polygon' or q.area<floor or out.boundary.intersection(q.buffer(.3)).length<3:continue
+            # 挨着梯井的宽处是梯厅，不动。
+            if any(q.buffer(.3,join_style=2).intersection(p.boundary).length>=1 for p in core if p.dwithin(q,.3)):continue
+            found.append(q)
+        for q in found:
+            n=next(t for i in range(1,99) for t in [f'余单元{i}'] if t not in cells)
+            cells[n]=dict(role=unit,p=q.simplify(0),rest=False,base=n,core=False,guess=True)
+            b.review.append(f'plans.{k}：走廊余区里靠外墙的 {q.area:.0f}㎡ 已分成 {n}，按单元算，请核')
+        if found:left.extend(p for p in pieces(overlay.difference(g,overlay.union_all(found),grid_size=.001)) if p.area>.05)
+        else:left.append(g)
+    return left
+
 def infer(plan,cells,out,roof):
     """图上没写字、也没人认的块，按位置补一个最可能的用途，低置信。认不准的大块仍留未知。"""
     from access import HALL

@@ -207,6 +207,36 @@ def paint(im,bounds,name,rows,prepare,angles=None,ground=False):
     return pic
 
 
+def shutters(g,s,street):
+    """首层卷闸：连片细密横纹，竖向明暗起伏远大于横向。g 第 0 行是地面，返回 (x0,x1,顶)。"""
+    from scipy import ndimage as nd
+    a=max(0,round((street+.35)*s))
+    p=g[a:min(len(g),round((street+6)*s))].astype('f')
+    if s<18 or len(p)<2.4*s:return []
+    h=nd.uniform_filter1d(p,max(3,round(.45*s)),axis=1)
+    v=nd.uniform_filter1d(p,max(3,round(.45*s)),axis=0)
+    dz=abs(np.diff(h,axis=0,prepend=h[:1]))
+    dx=abs(np.diff(v,axis=1,prepend=v[:,:1]))
+    size=(round(.5*s),round(.3*s))
+    # 招牌也有几道横线，看的是连续密布。
+    dense=nd.uniform_filter((dz>1.2).astype('f'),size)
+    ez,ex=nd.uniform_filter(dz,size),nd.uniform_filter(dx,size)
+    m=(ez>1.6)&(ez>2*ex)&(dense>.55)
+    m=nd.binary_closing(m,np.ones((round(.5*s),round(.5*s))))
+    m=nd.binary_opening(m,np.ones((round(.7*s),round(.9*s))))
+    # 下段常被车和路缘挡住，高一截再看一次。
+    body=np.max([m[round(v*s):round((v+1.4)*s)].mean(0) for v in (.3,.6,1)],0)>.55
+    body=nd.binary_opening(nd.binary_closing(body,np.ones(round(.5*s))),np.ones(round(1.7*s)))
+    edge=np.flatnonzero(np.diff(np.r_[False,body,False]))
+    out=[]
+    for l,r in zip(edge[::2],edge[1::2]):
+        rows=m[:,l:r].mean(1)>.45
+        top=next((j for j in range(round(.8*s),len(rows)) if not rows[j:j+round(.25*s)].any()),len(rows))
+        # 矮的是百叶。
+        if a+top>=(street+2.4)*s:out.append((float(l/s),float(r/s),float((a+top)/s)))
+    return out
+
+
 def survey(root,pack,name,im,prepare,defer=False):
     import rows
     side=name[0]
@@ -220,6 +250,8 @@ def survey(root,pack,name,im,prepare,defer=False):
     old=rows.scan(pic,side,scale,pack) if info['valid'].any() else []
     merged,weak=combine(side,boxes,old,info)
     result=merged,weak,info['grey'],old,info
+    # 闸片只有七八厘米，要在原分辨率上看。
+    info['shutters']=shutters(np.asarray(pic.convert('L'))[::-1],scale,info.get('street',0)) if info['valid'].any() else []
     if defer:return result
     return finish(root,pack,[result],{name:im},prepare)[0]
 

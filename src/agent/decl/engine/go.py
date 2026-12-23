@@ -55,7 +55,11 @@ def annotate(b,m):
 def run(path):
     import review,facade,declare,drafts,kernel
     ws=path.resolve().parent
-    (ws/'core.png').unlink(missing_ok=True)
+    review.CORE='core.png'
+    for old in ws.glob('core*.png'):
+        # 看图工具还占着时留着旧图，新图另起名字。
+        try:old.unlink()
+        except PermissionError:review.CORE=f'core-{perf_counter():.0f}.png'
     audit=ws/'audit'
     audit.mkdir(exist_ok=True)
     history=audit/'history.jsonl'
@@ -208,7 +212,7 @@ def run(path):
     print(('已发布 out' if stats['published'] else '未发布，保留原 out')+f" · 必须改 {len(must)} · {stats['total']:g} 秒")
     for s in must:print('必须改 · '+' '.join(s.splitlines()))
     for s in summary:print('请看一眼 · '+s)
-    shown=[str(ws/n) for n in ('core.png','plan.png','facades.jpg') if (ws/n).is_file()]
+    shown=[str(ws/n) for n in (review.CORE,'plan.png','facades.jpg') if (ws/n).is_file()]
     if shown:print('图 · 一轮里一起打开 '+' '.join(shown))
     return int(not stats['published'])
 

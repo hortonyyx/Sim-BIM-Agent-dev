@@ -1329,6 +1329,22 @@ def gather(added,fixed,role_name=None,named=()):
         return n
     return [(n,*v) for n,v in rows.items()],{n:last(n) for n in gone}
 
+def loose_unit(geom,whole,out,cores=()):
+    """图上没写字的大块：靠外墙、够宽、不贴梯井、没被手写房间占去大半，多半是漏了字的单元。"""
+    if geom.is_empty or geom.area<max(25,.6*whole):return False
+    # 贴着楼梯电梯的是走廊或梯厅。
+    if any(geom.buffer(.4,join_style=2).intersection(q.boundary).length>=1 for q in cores if q.dwithin(geom,.4)):return False
+    inner=geom.buffer(-1.5,join_style=2)
+    if inner.area<.2*geom.area:return False
+    return out.boundary.intersection(geom.buffer(.8)).length>=3
+
+def ring(geom,out,cores=()):
+    """门牌常印在走廊里。不靠外墙、贴着梯井、细长的块是绕核心筒的走廊或梯厅。"""
+    if geom.is_empty or geom.area<4 or out.boundary.dwithin(geom,.9):return False
+    r=sh.maximum_inscribed_circle(geom,tolerance=.05).length
+    if r>2.1 or geom.area<2.2*np.pi*r*r:return False
+    return sum(geom.buffer(.4,join_style=2).intersection(q.boundary).length for q in cores if q.dwithin(geom,.4))>=1
+
 def draft(plan,drawings):
     """在纸面切块，再变换一次。保留手写房间的名字和优先级。"""
     from syntax import InputError
@@ -1406,8 +1422,10 @@ def draft(plan,drawings):
     manual={**plan['rooms'],**plan['core']}
     reserved=overlay.union_all([q for _,q in manual.values() if q is not None])
     built={i:[name] for i,name in labels.items()}
+    wells=[q for _,q in plan['core'].values() if q is not None]
+    wells+=[paper.geometry(world,shape(i)) for i,b in src.items() if not i.isdigit() and i not in skip]
     names=set(manual)
-    added=[]
+    added,halls=[],[]
     for i,b in src.items():
         if i in skip or i in taken and i not in groups:continue
         ids=groups.get(i,[i])
@@ -1417,27 +1435,38 @@ def draft(plan,drawings):
         role=canonical(roles.get(i,default if use=='unit' else 'unknown' if use=='?' else use))
         core=role_name(role) in ('shaft','stairwell') or role=='circulation.atrium'
         # 核心筒由模型照放大图画，代码只收单元。别的块点了名才用。
-        if use!='unit' and not roles.keys()&set(ids):continue
+        blank=use!='unit' and not roles.keys()&set(ids)
+        # 内铺也会贴着扶梯，商场的底稿不改。
+        guessed=not roles.keys()&set(ids) and use in ('unit','?') and not default.startswith(('retail','dining'))
+        if blank and use!='?':continue
+        if blank:role=canonical(default)
         try:sub=slabs(g,split.get(i))
         except (InputError,TypeError,ValueError) as e:
             note(f'split {i} {e}')
             sub=[g]
         for n,p in enumerate(sub,1):
             geom=paper.geometry(world,p)
+            whole=geom.area
             # 手写井梯或房间即使比自动块大也先占。跨层核心不能留下裁薄的碎条。
             if not reserved.is_empty and geom.intersects(reserved):
                 before=geom.area
                 geom=overlay.surfaces(overlay.difference(geom,reserved))
                 # 同一处井梯已经手画，自动块剩下的边角不再另算一口井。
                 if core and geom.area<.55*before:continue
+            if blank:
+                if not loose_unit(geom,whole,plan['out'],wells):continue
+                plan.setdefault('notices',[]).append(f"底稿 {d['id']} {i} 号块图上没写字，靠外墙，先按 {role} 收了，请核用途")
             for q in sh.get_parts(geom):
                 if q.geom_type!='Polygon' or q.area<.1 or q.buffer(-.09).is_empty:continue
                 if q.area<.04*p.area and q.buffer(-.23).is_empty:continue
                 name='B'+i+('_'+str(n) if len(sub)>1 else '')
                 while name in names:name+='_'
                 names.add(name)
-                added.append((name,role,q.simplify(.01),core))
+                hall=guessed and ring(q,plan['out'],wells)
+                if hall:halls.append(i)
+                added.append((name,'circulation.corridor' if hall else role,q.simplify(.01),core))
                 for j in ids:built.setdefault(j,[]).append(name)
+    if halls:plan.setdefault('notices',[]).append(f"底稿 {d['id']} {'、'.join(dict.fromkeys(halls))} 号块细长、不靠外墙、贴着梯井，按走廊收了，是单元就在 use 里写明")
     fixed={n for i in roles for n in built.get(i,[])}
     try:
         added,gone=gather(added,fixed)

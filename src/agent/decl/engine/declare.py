@@ -842,6 +842,9 @@ class Building:
         except sh.errors.GEOSException:
             large=pieces(remainder)
             self.review.append(f'plans.{k} 余区边界复杂，暂保留窄缝，请核单元外墙')
+        if large and rest and cells:
+            try:large=strips.unhall(self,k,plan,cells,large,rest,out)
+            except sh.errors.GEOSException:pass
         if large and not rest and cells:
             large=strips.settle(cells,large)
         if large and not rest and cells:

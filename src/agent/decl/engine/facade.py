@@ -705,6 +705,7 @@ def openings(b,root):
             except Exception as e: note(path,syntax.readable(e,'请写相邻房名和共墙坐标'),True)
         if missing_entry and not external(): note('facades','找不到首层可用外墙，请指定入口房间和 door',True)
         access.connect_halls(layout,opens,door)
+        access.hall_doors(layout,opens,door,root,scans)
         access.unit_doors(layout,opens,door,root,scans)
         # Shared layouts have identical adjacency. Connectivity still depends on this floor's doors.
         neighbours=layout.setdefault('neighbours',{})

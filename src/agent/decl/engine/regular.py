@@ -532,6 +532,29 @@ def relabel(info,boxes):
             b.update(reason='店面、门或车道待认')
 
 
+def rollers(side,info,boxes,lintel):
+    """补上底稿没框到的卷闸，车身、海报隔开的并成一樘。"""
+    z=info['street']
+    low=[b for b in boxes if b['kind'] in ('opening','curtain') and b['z'][0]<z+1.5]
+    out=[]
+    spans=[]
+    for l,r,top in info.get('shutters',[]):
+        parts=[(l,r)]
+        for b in low:
+            x,X=b['x']
+            parts=[(u,v) for a,t in parts for u,v in (((a,x),(X,t)) if a<X and x<t else ((a,t),)) if v>u]
+        # 已有的框旁边只剩窄条，就是同一樘。
+        spans+=[(a,t,top) for a,t in parts if t-a>=1.7 and t-a>=.3*(r-l)]
+    for l,r,top in spans:
+        top=min(top,lintel,z+4)
+        if out and l-out[-1]['x'][1]<1.5 and not any(overlap(b['x'],(out[-1]['x'][1],l))>.1 for b in low):
+            out[-1]['x'][1]=round(r,3)
+            out[-1]['z'][1]=max(out[-1]['z'][1],round(top,3))
+            continue
+        out.append(dict(_box(side,'opening',l,r,z,top,.6),default='loading',reason='密横纹，疑似卷闸'))
+    return out
+
+
 def compact(side,boxes):
     """保留编号约定；同一规律、用途共用一组，用 boxes 表示局部例外。"""
     from holes import rows
@@ -644,6 +667,7 @@ def regularize(pack,results):
             boxes=edge_refine(info,boxes)
         boxes=reconcile(boxes)
         relabel(info,boxes)
+        boxes+=rollers(side,info,boxes,lintel)
         walls[side]=compact(side,boxes or suggest(side,info))
     from infill import refine
     return refine(pack,infos,walls)

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 TARGET = Path(__file__).resolve().parents[2] / "src/agent/decl"
 PARTS = ("engine", "go.py", "check_output.py", "agent_brief.md")
+OWN = ("review", "check_brief.md")  # Maintained here, absent from the experiment folders.
 TEXT = {".py", ".md", ".json", ".js", ".css", ".html", ".txt"}
 
 
@@ -20,9 +21,9 @@ def sync(source: Path):
         new = staging / "decl"
         old = staging / "previous"
         new.mkdir()
-        for name in PARTS:
-            path = source / name
-            if name == "engine":
+        for name in (*PARTS, *OWN):
+            path = (TARGET if name in OWN else source) / name
+            if name in ("engine", "review"):
                 shutil.copytree(path, new / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             else:
                 shutil.copy2(path, new / name)

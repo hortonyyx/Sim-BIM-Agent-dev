@@ -68,6 +68,15 @@ def clean(out,keep_islands=False):
     if len(kept)==len(sh.get_parts(out)):return out
     return overlay.union_all(kept)
 
+def steady(row,rows,l):
+    """层中正好落在一圈深凹带，截面只剩几小块。上面还是整层，就改用本层内的大截面。"""
+    lo,hi=l['z'],l['z']+l['height']
+    if row is None or is_roof(l) or not row.get('area'):return row
+    own=[r for r in rows if min(r['z'][1],hi)-max(r['z'][0],lo)>.2*l['height']]
+    above=max((r['area'] for r in rows if row['z'][1]-.01<=r['z'][0]<hi+2),default=0)
+    best=max(own,key=lambda r:r['area'],default=row)
+    return best if best['area']>2.5*row['area'] and above>2*row['area'] else row
+
 def assign(b):
     import check
     plans=b.data.get('plans',{})
@@ -118,6 +127,10 @@ def assign(b):
         for l in levels:
             z=l['z']+l['height']/2
             row=next((r for r in rows if r['z'][0]<=z<r['z'][1]),None)
+            whole=steady(row,rows,l)
+            if whole is not row:
+                b.review.append(f"外形 {l['id']} 中部 {row['z'][0]:.1f}–{row['z'][1]:.1f} m 网格只剩 {row['area']:.0f}㎡，上下都是整层，按 {whole['area']:.0f}㎡ 的截面建，真是架空层请写 outline")
+                row,z=whole,sum(whole['z'])/2
             if not row:
                 if manual is not None:
                     inferred[k].append(l['id'])
@@ -212,10 +225,14 @@ def filter_parts(b):
         ref=p['raw'].get('core')
         if isinstance(ref,str):explicit.extend(q for _,q in b.plans.get(ref,{}).get('core',{}).values())
         for a in parts[1:]:
-            if a.area>20 or any(overlay.intersection(a,q).area>.01 for q in explicit):
+            # 房间大半落在小岛上才算点名。只沾到一角的是前场里的柱子，不留。
+            if a.area>20 or any(overlay.intersection(a,q).area>.3*min(q.area,20) for q in explicit):
                 keep.append(a)
             else:removed.append((k,a.area))
-        if len(keep)<len(parts):p['out']=overlay.union_all(keep)
+        if len(keep)<len(parts):
+            p['out']=overlay.union_all(keep)
+            for n,(_,q) in list(p['rooms'].items()):
+                if q is not None and overlay.intersection(q,p['out']).area<.5 and any(q.intersects(a) for a in parts[1:]):p['rooms'].pop(n)
     if removed:
         b.review.append(f"外形已去掉 {len(removed)} 个离开主体的独立小块（≤20㎡），涉及 "+
             '、'.join(dict.fromkeys(k for k,_ in removed))+'，需要时用房间点名或显式 outline')

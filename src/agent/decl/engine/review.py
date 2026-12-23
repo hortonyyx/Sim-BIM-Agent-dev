@@ -297,6 +297,8 @@ def plan(root,r,box=None):
         draw.line([(45+(a-x)*scale,45+(Y-z)*scale) for a,z in seg],fill='#00ae60',width=6)
     return sides(root,im,r,box,scale)
 
+CORE='core.png'
+
 def core_board(root,records,file):
     # 分离的核心筒分别放大，不把两组之间的整层空白塞进裁框。
     pairs=[]
@@ -411,7 +413,7 @@ def pictures(ws,pack,r):
         im.thumbnail((995,895))
         board.paste(im,(i%2*1000+(1000-im.width)//2,i//2*900))
     board.save(ws/'facades.jpg',quality=94,subsampling=0)
-    core_board(root,r.get('details',[]),ws/'core.png')
+    core_board(root,r.get('details',[]),ws/CORE)
 
 def ground_rows(root):
     return [a for a in prepare.read(root/'rows.json') if a.get('default') and 'extent' in a]

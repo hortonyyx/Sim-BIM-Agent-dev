@@ -89,19 +89,13 @@ def open_halls(layout,pairs,root,cache):
     doors=[set(r[:2]) for r in plan['raw'].get('doors',[]) if isinstance(r,list) and len(r)>2 and all(isinstance(v,str) for v in r[:2])]
     halls=[s for s,c in cells.items() if not upper(c) and role_name(c['role']) in HALL
            and c['role'] not in ('circulation.vestibule','circulation.refuge')]
-    c=plan.get('c')
-    source=None
-    if c and (root/c['file']).is_file():
-        import paper
-        if c['file'] not in cache:
-            with Image.open(root/c['file']) as pic:cache[c['file']]=np.asarray(pic.convert('L'))
-        source=cache[c['file']],np.linalg.inv(paper.matrix(c))
+    source=drawing(layout,root,cache)
     def gaps(line):
         """沿线每 8 厘米看一次，两侧 20 厘米内没有深色笔画的连续段。"""
         n=max(2,round(line.length/.08))
         pts=np.array([line.interpolate(t).coords[0] for t in np.linspace(0,line.length,n)])
         if source is None:return [line]
-        gray,inv=source
+        _,gray,inv=source
         u=pts[-1]-pts[0]
         side=np.array([-u[1],u[0]])/max(np.hypot(*u),1e-9)
         xy=pts[:,None,:]+side*np.linspace(-.2,.2,9)[:,None]
@@ -139,19 +133,58 @@ def connect_halls(layout,opens,door):
         if role_name(layout['cells'][t]['role'])=='shaft':continue
         if frozenset((s,t)) not in existing:door(s,t,w)
 
+def drawing(layout,root,cache):
+    c=layout['plan'].get('c')
+    if not c or not (root/c['file']).is_file():return
+    import paper
+    if c['file'] not in cache:
+        with Image.open(root/c['file']) as pic:cache[c['file']]=np.asarray(pic.convert('L'))
+    return c['file'],cache[c['file']],np.linalg.inv(paper.matrix(c))
+
+def hall_doors(layout,opens,door,root,cache):
+    """相邻的走廊、大堂、电梯厅要直接走得通，不能只靠穿过楼梯间或电梯。
+    图上有门弧的共墙都开门，没有门弧的至少接通一处。"""
+    from facade import parts
+    cells=layout['cells']
+    halls=[s for s,c in cells.items() if not upper(c) and role_name(c['role']) in HALL and not c['p'].buffer(-.39).is_empty]
+    if 'hall_doors' not in layout:
+        found=layout['hall_doors']=[]
+        source=drawing(layout,root,cache)
+        for i,s in enumerate(halls):
+            for t in halls[i+1:]:
+                # 坏边界的房间已另行提示，这里只跳过。
+                try:shared=overlay.intersection(cells[s]['p'],cells[t]['p'])
+                except sh.errors.GEOSException:continue
+                if shared.length<.9-1e-7:continue
+                for wall in parts(sh.line_merge(shared).simplify(.0001)):
+                    if wall.length<.9-1e-7:continue
+                    found.append((swing(*source[1:],wall) if source else None,wall,s,t))
+        found.sort(key=lambda v:(v[0] is not None,v[1].length),reverse=True)
+    group={s:s for s in halls}
+    def head(s):
+        while group[s]!=s:s=group[s]
+        return s
+    taken=defaultdict(list)
+    for o in opens:
+        s,t=o['space'],o['other_space']
+        if o['kind'] not in ('door','open') or s not in group or t not in group:continue
+        group[head(s)]=head(t)
+        taken[frozenset((s,t))].append(sh.LineString([o['p1'],o['p2']]))
+    for arc,wall,s,t in layout['hall_doors']:
+        if any(wall.distance(line.centroid)<.1 for line in taken[frozenset((s,t))]):continue
+        if arc:door(s,t,wall,arc[1],arc[2],arc=True)
+        elif head(s)!=head(t):door(s,t,wall)
+        else:continue
+        group[head(s)]=head(t)
+
 def unit_doors(layout,opens,door,root,cache):
     from facade import parts
     cells=layout['cells']
     if 'unit_doors' not in layout:
         proposals=layout['unit_doors']={}
+        more=layout['more_doors']=[]
         halls=routes(layout)
-        c=layout['plan'].get('c')
-        source=None
-        if c and (root/c['file']).is_file():
-            import paper
-            if c['file'] not in cache:
-                with Image.open(root/c['file']) as pic:cache[c['file']]=np.asarray(pic.convert('L'))
-            source=cache[c['file']],np.linalg.inv(paper.matrix(c))
+        source=drawing(layout,root,cache)
         for s,u in cells.items():
             if upper(u) or not unit(u):continue
             choices=[]
@@ -163,11 +196,14 @@ def unit_doors(layout,opens,door,root,cache):
                     if wall.length<.9-1e-7:continue
                     arc=None
                     if source:
-                        key=c['file'],tuple(source[1].flat),tuple(wall.coords)
-                        if key not in cache:cache[key]=swing(*source,wall)
+                        key=source[0],tuple(source[2].flat),tuple(wall.coords)
+                        if key not in cache:cache[key]=swing(*source[1:],wall)
                         arc=cache[key]
                     choices.append((arc[0] if arc else 0,wall.length,t,wall,arc))
-            if choices:proposals[s]=max(choices,key=lambda v:v[:2])
+            if choices:
+                best=proposals[s]=max(choices,key=lambda v:v[:2])
+                # 开敞的大间常有几处门，图上看得见门弧的都留下。
+                more+=[(s,*c[2:]) for c in choices if c[4] and c is not best]
     linked=set()
     for o in opens:
         s,t=o['space'],o['other_space']
@@ -178,6 +214,10 @@ def unit_doors(layout,opens,door,root,cache):
         if s not in linked:
             if arc:door(s,t,wall,arc[1],arc[2],arc=True)
             else:door(s,t,wall)
+    for s,t,wall,arc in layout['more_doors']:
+        near=[o for o in opens if o['kind'] in ('door','open') and {o['space'],o['other_space']}=={s,t}]
+        if not any(sh.LineString([o['p1'],o['p2']]).distance(arc[1])<2 for o in near):
+            door(s,t,wall,arc[1],arc[2],arc=True)
 
 def connect(b,level,door,note):
     """以已有通道为零代价，优先用公共空间到达厅、梯。"""
