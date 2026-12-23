@@ -117,6 +117,7 @@ def run(path):
         mark('parse')
         if b.levels and all(l['template'] in b.plans for l in b.levels):
             b.layout()
+            rescue.prepare_layouts(b)
             import room_audit,core_match
             core_match.audit(b)
             for layout in {id(l['layout']):l['layout'] for l in b.levels}.values():

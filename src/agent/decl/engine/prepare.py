@@ -476,7 +476,8 @@ def plot(im,c,box,limit=1460):
     size=(round((X-x)*scale)+90,round((Y-y)*scale)+90)
     screen=np.array([[scale,0,45-x*scale],[0,-scale,45+Y*scale],[0,0,1]])
     inv=np.linalg.inv(screen@np.vstack([c['affine'],[0,0,1]]))
-    pic=im.convert('RGB').transform(size,Image.Transform.AFFINE,inv[:2].flatten(),Image.Resampling.BICUBIC,fillcolor='white')
+    rgb=im if im.mode=='RGB' else im.convert('RGB')
+    pic=rgb.transform(size,Image.Transform.AFFINE,inv[:2].flatten(),Image.Resampling.BICUBIC,fillcolor='white')
     grid(pic,box,scale)
     return pic
 
@@ -1432,8 +1433,8 @@ def prompt(root):
         for r in read(root/'rows.json'):
             def span(v):return '–'.join(f'{x:g}' for x in v) if v else '-'
             if 'wall' in r:
-                if any('parent' not in b for b in r['boxes']):
-                    note=' 推断' if any(b.get('inferred') for b in r['boxes']) else ''
+                if any('parent' not in b or b.get('inferred') for b in r['boxes']):
+                    note=' 看不清，按层距补的（默认收，低把握）' if any(b.get('inferred') for b in r['boxes']) else ''
                     lines.append(f"{r['id']} {r['wall']} Z{span(r['z'])} {len(r['boxes'])}洞"+note)
                 continue
             count=len(r.get('boxes',[])) or r['repeat']*r['count']

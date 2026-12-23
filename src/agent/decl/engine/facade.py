@@ -155,7 +155,8 @@ def candidate(b,row,index):
                 interval=[lo,hi]
             yield dict(key=row['key']+'/'+name,band=j,candidate=name,confidence=source.get('confidence',0),kind='window',aperture=aperture,purpose=purpose,side=row['side'],selected={l['id']},
                        window=interval,width=width,pitch=max(width,pitch),fit=r.get('fit',False),
-                       **{'from':start,'to':end})
+                       **{'from':start,'to':end},
+                       **({'inferred':source.get('why') or '看不清，按层距补的'} if source.get('inferred') else {}))
 
 def resolve_candidates(b,root):
     if not any(r['kind']=='candidate' for rows in b.rows.values() for r in rows): return

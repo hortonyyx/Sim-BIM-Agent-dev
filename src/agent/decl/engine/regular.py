@@ -2,7 +2,9 @@
 from statistics import median
 import numpy as np
 from scipy import ndimage as nd
-from scipy.signal import find_peaks
+def find_peaks(*args,**kwargs):
+    from scipy.signal import find_peaks as peaks
+    return peaks(*args,**kwargs)
 from holes import _box, _runs, _width
 
 
@@ -563,6 +565,8 @@ def compact(side,boxes):
         def similar(g):
             first=g[0]
             if b['kind']!=first['kind']:return False
+            if (b.get('reason')=='看不清，按层距补的' or first.get('reason')=='看不清，按层距补的') and bool(b.get('inferred'))!=bool(first.get('inferred')):return False
+            if b.get('wall_domain')!=first.get('wall_domain'):return False
             if b['kind']=='opening':return first.get('default')==b.get('default')
             if b['kind']=='curtain':
                 return any((abs(a['z'][0]-b['z'][0])<.9 and abs(a['z'][1]-b['z'][1])<1.5)
@@ -670,7 +674,11 @@ def regularize(pack,results):
         boxes+=rollers(side,info,boxes,lintel)
         walls[side]=compact(side,boxes or suggest(side,info))
     from infill import refine
-    return refine(pack,infos,walls)
+    walls=refine(pack,infos,walls)
+    import regions
+    import copy
+    pack['_candidate_prior_rows']=copy.deepcopy([r for group in walls.values() for r in group])
+    return regions.refine(pack,infos,walls)
 
 
 def intervals(rows):

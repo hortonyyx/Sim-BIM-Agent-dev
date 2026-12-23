@@ -302,6 +302,7 @@ CORE='core.png'
 def core_board(root,records,file):
     # 分离的核心筒分别放大，不把两组之间的整层空白塞进裁框。
     pairs=[]
+    pages,centres={},{}
     # 没有原图的层只能看出一片空白，占掉清晰度，有图时只放有图的层。
     for r in [r for r in records if r['c']] or records:
         c=r['c']
@@ -317,7 +318,11 @@ def core_board(root,records,file):
             scale=size/span
             if c:
                 if src is None:
-                    with Image.open(root/c['file']) as page:src=page.convert('RGB')
+                    path=root/c['file']
+                    if path not in pages:
+                        if len(pages)>1:pages.pop(next(iter(pages)))
+                        with Image.open(path) as page:pages[path]=page.convert('RGB')
+                    src=pages[path]
                 left=prepare.plot(src,c['sheet'],box,limit=size+90)
             else:
                 left=Image.new('RGB',(round((X-x)*scale)+90,round((Y-y)*scale)+90),'white')
@@ -333,7 +338,8 @@ def core_board(root,records,file):
                 for a,b in check.segments(g):
                     draw.line([(45+(u-x)*scale,45+(Y-z)*scale) for u,z in (a,b)],fill=color,width=3)
                 q=max((part for part in sh.get_parts(q) if part.area),key=lambda p:p.area)
-                a,b=sh.maximum_inscribed_circle(q,tolerance=.05).coords[0]
+                if q.wkb not in centres:centres[q.wkb]=sh.maximum_inscribed_circle(q,tolerance=.05).coords[0]
+                a,b=centres[q.wkb]
                 label=v['label']
                 font=chinese(int(np.clip((q.bounds[2]-q.bounds[0])*scale/(len(label)+1),13,24)))
                 draw.text((45+(a-x)*scale,45+(Y-b)*scale),label,font=font,anchor='mm',fill=color,stroke_width=2,stroke_fill='white')

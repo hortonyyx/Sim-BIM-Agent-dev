@@ -63,8 +63,27 @@ REASONS={
     'nonblank strings':'请删除空白说明或补全 notes',
 }
 
+def cached_expander():
+    """一次展开内只复用成功的同值环校验，返回独立坐标数组。"""
+    from types import FunctionType
+    from src.agent.geometry.parametric_proposal import ring
+    checked={}
+    def cached_ring(value,*,simple_polygon=False):
+        if not isinstance(value,list) or any(not isinstance(p,list) or len(p)!=2 or
+                any(type(v) not in (int,float) for v in p) for p in value):
+            return ring(value,simple_polygon=simple_polygon)
+        key=tuple(map(tuple,value)),simple_polygon
+        if key not in checked:checked[key]=ring(value,simple_polygon=simple_polygon)
+        return [p.copy() for p in checked[key]]
+    fn=expand_parametric_proposal
+    local=FunctionType(fn.__code__,dict(fn.__globals__,ring=cached_ring),fn.__name__,fn.__defaults__,fn.__closure__)
+    local.__kwdefaults__=fn.__kwdefaults__
+    return local
+
+
 def expand(plan):
     """旧 SDK 单批容量不足时逐层展开，贯通和校验仍对全楼做。"""
+    expand_parametric_proposal=cached_expander()
     try:
         return expand_parametric_proposal(plan)
     except ValueError as exc:
@@ -103,6 +122,40 @@ def expand(plan):
     return proposal
 
 
+def height_pairs(bounds,boxes,wall,eps):
+    """Index XY within Z slabs instead of materializing all inter-storey pairs."""
+    import numpy as np
+    import shapely as sh
+    from collections import defaultdict
+    count=len(bounds)
+    pairs=[]
+    def query(indices):
+        if len(indices)<2:return
+        indices=np.asarray(indices,dtype=np.intp)
+        i,j=sh.STRtree(boxes[indices]).query(boxes[indices])
+        live=i<j
+        a,b=indices[i[live]],indices[j[live]]
+        lo,hi=np.minimum(a,b),np.maximum(a,b)
+        pairs.append(lo*count+hi)
+    # Walls with positive height overlap share at least one event interval.
+    starts,ends=defaultdict(list),defaultdict(list)
+    for i in np.flatnonzero(wall):
+        starts[bounds[i,2]].append(int(i))
+        ends[bounds[i,5]].append(int(i))
+    active=set()
+    for z in sorted(starts.keys()|ends.keys()):
+        active.difference_update(ends[z])
+        active.update(starts[z])
+        query(sorted(active))
+    # Horizontal faces can be EPS apart, so query neighbouring height buckets.
+    groups=defaultdict(list)
+    for i in np.flatnonzero(~wall):groups[int(np.floor(bounds[i,2]/eps))].append(int(i))
+    for bucket,indices in groups.items():query(indices+groups.get(bucket+1,[]))
+    if not pairs:return np.empty(0,dtype=np.intp),np.empty(0,dtype=np.intp)
+    packed=np.unique(np.concatenate(pairs))
+    return packed//count,packed%count
+
+
 def indexed_compiler():
     # 仅在本次调用的函数副本内为 SDK 提供包围盒索引，不改仓库或全局模块。
     from types import FunctionType
@@ -122,10 +175,11 @@ def indexed_compiler():
         a=np.array(bounds)
         eps=sdk.EPS*2
         boxes=sh.box(a[:,0]-eps,a[:,1]-eps,a[:,3]+eps,a[:,4]+eps)
-        i,j=sh.STRtree(boxes).query(boxes)
-        live=(i<j)&(a[i,2]<=a[j,5]+eps)&(a[j,2]<=a[i,5]+eps)
-        # 层顶浮点累加可能比相邻层底多几个 ulp，不能据此建立竖墙接触。
+        # 先按标高分段再查平面，高楼里上下隔着几层的面不必两两配对。
         wall=np.array([item.geometry_type=='wall' for item in items])
+        i,j=height_pairs(a,boxes,wall,eps)
+        live=(a[i,2]<=a[j,5]+eps)&(a[j,2]<=a[i,5]+eps)
+        # 层顶浮点累加可能比相邻层底多几个 ulp，不能据此建立竖墙接触。
         live &= (wall[i]==wall[j]) & (~wall[i] | (np.minimum(a[i,5],a[j,5])-np.maximum(a[i,2],a[j,2])>1e-9))
         i,j=i[live],j[live]
         for k in np.lexsort((j,i)):yield items[i[k]],items[j[k]]

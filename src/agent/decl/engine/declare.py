@@ -151,6 +151,7 @@ def lean(items,refs,fixed=(),signs=(),minimum=6):
     gaps=[abs(t-v) for d,v,spans in runs for s in spans if (t:=near(d,v,[s],.75,.5,2)) is not None]
     if len(gaps)<minimum or np.median(gaps)<.12:return {}
     reach=min(1,4*np.median(gaps))
+    deviation=float(np.median(gaps))
     pairs=[]
     for name,(role,p) in items.items():
         if p is None or name in fixed or p.area<.95*p.envelope.area:continue
@@ -171,6 +172,8 @@ def lean(items,refs,fixed=(),signs=(),minimum=6):
             same.append((p.intersection(whole).area,sum((i for i,_ in inside),()),whole))
         for both,i,q in same:
             share=both/(p.area+q.area-both)
+            shift=max(abs(a-b) for a,b in zip(p.bounds,q.bounds))
+            if shift>1 and shift>5*deviation and both<.25*min(p.area,q.area):continue
             if share>=.1:pairs.append((share,name,i,q.bounds))
     pins={}
     seen=set()
@@ -238,6 +241,190 @@ def lean(items,refs,fixed=(),signs=(),minimum=6):
         improving=[row for row in candidates if row[0]>current+1e-8]
         _,_,name,d=min(improving or candidates,key=lambda row:(row[1],-row[0],row[2],row[3]))
         released.add((name,d))
+
+
+def registered(plan,d,value,inverse=False):
+    registration=plan.get('registration')
+    if registration is None:return value
+    result=registration['inverse' if inverse else 'forward'][d](value)
+    return float(result) if np.ndim(result)==0 else result
+
+
+def well_nodes(cores):
+    """Prefer a registered well corner, then its wall, when collapsing nodes."""
+    polygons=[rescue.grid(q) for role,q,_ in cores.values() if core_use(role) in ('stairwell','lift','shaft')]
+    points=sh.STRtree([sh.Point(pt) for q in polygons for r in (q.exterior,*q.interiors) for pt in r.coords])
+    walls=sh.STRtree([sh.LineString([a,b]) for q in polygons for a,b in check.segments(q)])
+    def rank(pt):
+        p=sh.Point(pt)
+        if len(points.query(p,predicate='dwithin',distance=1e-8)):return 2
+        return int(bool(len(walls.query(p,predicate='dwithin',distance=1e-8))))
+    return rank
+
+
+def couple(plans,drawings):
+    """Agree on walls of vertical spaces at the same original world position."""
+    parent={};spans={};groups=defaultdict(list);anchors=set();fixed=set()
+    def find(n):
+        parent.setdefault(n,n)
+        if parent[n]!=n:parent[n]=find(parent[n])
+        return parent[n]
+    def join(a,b):parent[find(a)]=find(b)
+    originals={}
+    for k,p in plans.items():
+        own={**p['prelean_core'],**p['prelean_rooms']}
+        originals[k]=own
+        refs={'@core:'+n:row for n,row in p.get('shared_before',{}).items()}
+        held=set(p.get('block_names',{}).values())|p.get('draft_names',set())
+        for n,(role,q) in {**own,**refs}.items():
+            if q is None:continue
+            nodes=[]
+            for d,v,a,b in lines(q):
+                node=(k,n,d,v);find(node);spans.setdefault(node,[]).append((a,b));nodes.append(node)
+                if n in held:fixed.add(node)
+            use=core_use(role)
+            if use not in ('stairwell','lift','shaft'):continue
+            original=p.get('unleaned_core',{}).get(n,(None,None))[1]
+            if n.startswith('@core:'):
+                ref=p.get('raw',{}).get('core')
+                if isinstance(ref,str) and ref in plans:original=plans[ref].get('unleaned_core',{}).get(n[6:],(None,None))[1]
+            if original is None:
+                original=sh.transform(q,lambda a:np.column_stack([registered(p,d,a[:,d]) for d in (0,1)])) if p.get('registration') else q
+            groups[use,original.normalize().wkb].append((k,n,set(nodes)))
+        by_axis=defaultdict(list)
+        for node,parts in list(spans.items()):
+            if node[0]==k:
+                for a,b in parts:by_axis[node[2:]].append((a,b,node))
+        for rows in by_axis.values():
+            previous=None;end=-math.inf
+            for a,b,node in sorted(rows):
+                if previous is not None and a<=end+.3:join(previous,node)
+                previous=node;end=max(end,b) if a<=end+.3 else b
+    # The same original well can have slightly different outlines on different
+    # storeys. Join overlapping instances, but never two wells on one plan.
+    keys=list(groups)
+    for i,key in enumerate(keys):
+        if not groups[key]:continue
+        a=sh.from_wkb(key[1])
+        for other in keys[i+1:]:
+            if not groups[other] or key[0]!=other[0]:continue
+            if {k for k,_,_ in groups[key]}&{k for k,_,_ in groups[other]}:continue
+            b=sh.from_wkb(other[1])
+            threshold=.3 if key[0] in ('stairwell','lift') else .65
+            if a.intersection(b).area/max(a.area,b.area)<threshold:continue
+            groups[key].extend(groups[other]);groups[other]=[]
+    linked=set()
+    for rows in groups.values():
+        if len({k for k,_,_ in rows})<2:continue
+        if not any(any(abs(t-v)>1e-6 for (d,v),t in plans[k]['lean_moves'].get(n,{}).items())
+                   for k,n,_ in rows if not n.startswith('@core:')):continue
+        wall=defaultdict(list)
+        for k,n,nodes in rows:
+            q=originals[k][n][1] if not n.startswith('@core:') else plans[k]['shared_before'][n[6:]][1]
+            for node in nodes:
+                d,v=node[2:]
+                side=0 if abs(v-q.bounds[d])<1e-6 else 1 if abs(v-q.bounds[d+2])<1e-6 else ('inner',v)
+                wall[d,side].append(node)
+                if not n.startswith('@core:'):anchors.add(node)
+        for nodes in wall.values():
+            if len({node[0] for node in nodes})<2:continue
+            for node in nodes[1:]:join(nodes[0],node)
+            linked.update(nodes)
+    components=defaultdict(list)
+    for node in parent:components[find(node)].append(node)
+    linked={find(node) for node in linked}
+    targets={}
+    for root in linked:
+        nodes=components[root];votes=defaultdict(list)
+        for k,n,d,v in nodes:
+            if (k,n,d,v) in anchors:votes[k].append(registered(plans[k],d,plans[k]['lean_moves'].get(n,{}).get((d,v),v)))
+        values=[t for row in votes.values() for t in row]
+        if not values:continue
+        if not any(abs(plans[k]['lean_moves'].get(n,{}).get((d,v),v)-v)>1e-6
+                   for k,n,d,v in nodes if (k,n,d,v) in anchors):continue
+        v=nodes[0][3]
+        targets[root]=None if fixed.intersection(nodes) or max(values)-min(values)>.3+1e-8 else float(np.median([np.median(row) for row in votes.values()]))
+        if targets[root] is not None:targets[root]=float(sh.set_precision(sh.Point(targets[root],0),.001).x)
+    def moves_for(k):
+        result={n:at.copy() for n,at in plans[k]['lean_moves'].items() if not n.startswith('@core:')}
+        for root,t in targets.items():
+            for plan,n,d,v in components[root]:
+                if plan==k and not n.startswith('@core:'):result.setdefault(n,{})[d,v]=v if t is None else registered(plans[k],d,t,inverse=True)
+        return result
+    def moved(q,at):
+        def ring(r):return [[at.get((d,v),v) for d,v in enumerate(pt)] for pt in r.coords]
+        return sh.Polygon(ring(q.exterior),[ring(r) for r in q.interiors])
+    # Agreement must still satisfy the existing validity, size and symbol checks.
+    while True:
+        revert=set()
+        for k,p in plans.items():
+            at=moves_for(k);current={n:(role,None if q is None else moved(q,at.get(n,{}))) for n,(role,q) in originals[k].items()}
+            bad=set()
+            for n,(_,q) in originals[k].items():
+                if q is None:continue
+                r=current[n][1]
+                if not r.is_valid or any(r.bounds[d+2]-r.bounds[d]<.5*(q.bounds[d+2]-q.bounds[d]) for d in (0,1)):bad.add(n)
+            wells={n for n,(role,q) in p['prelean_core'].items() if q is not None and core_use(role) in ('stairwell','lift','shaft')}
+            for n in wells:
+                others=wells-{n}
+                q=originals[k][n][1];r=current[n][1]
+                if not others or not r.is_valid:continue
+                before=sh.union_all([originals[k][other][1] for other in others])
+                after=sh.union_all([current[other][1] for other in others if current[other][1].is_valid])
+                # A narrow well beside a stair can already overlap its hand box.
+                # Moving the exposed strip inside the stair must not erase it.
+                if q.difference(before).area>1e-6 and r.difference(after).area<1e-6:bad.add(n)
+            for n in wells:
+                old=p.get('unleaned_core',{}).get(n,(None,None))[1]
+                if old is None or not current[n][1].is_valid:continue
+                fresh=sh.transform(current[n][1],lambda a:np.column_stack([registered(p,d,a[:,d]) for d in (0,1)]))
+                for other,(role,obstacle) in p.get('unleaned_all_core',{}).items():
+                    if other in p['prelean_core'] or core_use(role) not in ('stairwell','lift','shaft'):continue
+                    if old.intersection(obstacle).area>1e-7:continue
+                    overlap=fresh.intersection(obstacle).area
+                    if overlap<=1e-7:continue
+                    choices=[]
+                    for root,t in targets.items():
+                        if t is None:continue
+                        keys=[(d,v) for plan,name,d,v in components[root] if (plan,name)==(k,n)]
+                        if not keys:continue
+                        trial=at.get(n,{}).copy()
+                        impact=sum(abs(trial.get(key,key[1])-key[1]) for key in keys)
+                        for key in keys:trial[key]=key[1]
+                        q=moved(originals[k][n][1],trial)
+                        if not q.is_valid:continue
+                        q=sh.transform(q,lambda a:np.column_stack([registered(p,d,a[:,d]) for d in (0,1)]))
+                        if q.intersection(obstacle).area<overlap-1e-7:choices.append((impact,root))
+                    # An agreed wall must not newly cut into a separate well
+                    # drawn by the survey: that would split its stack at a scope end.
+                    if choices:revert.add(min(choices)[1])
+            for what,q in marks(p,drawings) if p.get('c') else ():
+                if what not in ('stair','shaft'):continue
+                names=[n for n,(role,r) in originals[k].items() if r is not None and kind(role)==what and r.intersects(q)]
+                if not names or sh.union_all([originals[k][n][1] for n in names]).intersection(q).area<.3*q.area:continue
+                if any(not current[n][1].is_valid for n in names) or sh.union_all([current[n][1] for n in names]).intersection(q).area+1e-8<.3*q.area:bad.update(names)
+            for n in bad:
+                for node in parent:
+                    if node[:2]==(k,n) and find(node) in targets and targets[find(node)] is not None and abs(targets[find(node)]-registered(p,node[2],node[3]))>1e-9:revert.add(find(node))
+        if not revert:break
+        for root in revert:targets[root]=None
+    targets={root:t if t is None or any(abs(t-registered(plans[node[0]],node[2],node[3]))>1e-9 for node in components[root]) else None for root,t in targets.items()}
+    for k,p in plans.items():
+        p['lean_moves']={n:{key:t for key,t in at.items() if abs(key[1]-t)>1e-9} for n,at in moves_for(k).items()}
+        p['lean_moves']={n:at for n,at in p['lean_moves'].items() if at}
+        p['tie_locks']={(d,t):t for root,t in targets.items() if t is not None for plan,n,d,v in components[root] if plan==k}
+        for field in ('core','rooms'):
+            for n,(role,q) in p['prelean_'+field].items():
+                at=p['lean_moves'].get(n)
+                p[field][n]=(role,rescue.grid(moved(q,at))) if q is not None and at else (role,q)
+            p['postlean_'+field]=p[field].copy()
+    for p in plans.values():
+        ref=p.get('raw',{}).get('core')
+        source=plans.get(ref,{}) if isinstance(ref,str) else {}
+        p['inherited_moves']={n:{(d,a[d]):registered(p,d,registered(source,d,b[d]),inverse=True)
+                                for a,b in zip(q.exterior.coords,p['shared_after'][n][1].exterior.coords) for d in (0,1)
+                                if abs(a[d]-registered(p,d,registered(source,d,b[d]),inverse=True))>1e-9}
+                              for n,(_,q) in p.get('shared_before',{}).items()}
 
 def snap(items,outline,walls,stats,locked):
     groups=defaultdict(list)
@@ -568,8 +755,40 @@ class Building:
             self.review.append('未引用备料平面，请核对 image 和朝向 '+', '.join(sorted(available)))
             if any(c.get('ambiguous') for d in self.pack['drawings'] for c in d['candidates']) and not data.get('frame',{}).get('why'):
                 self.review.append('frame.why 图纸存在正反180°近似候选，请补 frame.why 说明方向或未使用原因')
-        # Lean is applied before ordinary snapping and core alignment: downstream
-        # geometry sees the same polygons as a correctly written declaration.
+        alignment=None
+        if not self.settled:
+            import core_match,copy
+            from types import SimpleNamespace
+            alignment=SimpleNamespace(plans=copy.deepcopy(self.plans),levels=self.levels,stats={},review=[])
+            for k,p in alignment.plans.items():
+                if p.get('pending_draft'):
+                    if p.get('draft_rest'):p['rooms'].pop('open',None)
+                    try:blocks.draft(p,self.pack['drawings'])
+                    except (ValueError,TypeError,KeyError,sh.errors.GEOSException):pass
+                    if p.get('block_names') and k in self.auto_shells:p['out']=blocks.clean_outline(p['out'])
+            boxes={k:overlay.union_all([q for role,q in p['core'].values() if q is not None and core_use(role) in ('stairwell','lift')]).bounds for k,p in alignment.plans.items()}
+            affines={k:np.array(p['c']['affine'],float)[:,2].copy() for k,p in alignment.plans.items() if p['c']}
+            core_match.align(alignment)
+            for k,p in self.plans.items():
+                prior=alignment.plans[k]
+                move=alignment.stats.get('aligned',{}).get(k)
+                if move:
+                    dx,dy,_=move
+                    delta=np.array(prior['c']['affine'],float)[:,2]-affines[k]
+                    if np.any(delta):dx,dy=delta
+                    forward=core_match.warp(prior['out'],boxes[k],dx,dy)
+                    inverse=[]
+                    for d in (0,1):
+                        lo,hi=prior['out'].bounds[d],prior['out'].bounds[d+2]
+                        a,c=boxes[k][d],boxes[k][d+2]
+                        knots=np.array(sorted({lo-1e4,a-1e4,lo,a,c,hi,c+1e4,hi+1e4}))
+                        values=forward[d](knots)
+                        inverse.append(lambda t,x=knots,y=values:np.interp(t,y,x))
+                    p['registration']=dict(forward=forward,inverse=inverse)
+                baseline={**prior['core'],**prior['rooms']}
+                snap(baseline,prior['out'],prior['c']['walls'] if prior['c'] else [],[],{})
+                p['unleaned_core']={n:baseline[n] for n in p['core'] if n in baseline}
+                p['unleaned_all_core']={n:baseline[n] for n in prior['core']}
         for p in self.plans.values():
             p['prelean_core']=p['core'].copy()
             p['prelean_rooms']=p['rooms'].copy()
@@ -630,6 +849,11 @@ class Building:
             p['postlean_rooms']=p['rooms'].copy()
             visited.add(k)
         for k in self.plans:lean_plan(k)
+        if not self.settled:
+            couple(self.plans,self.pack['drawings'])
+            self.stats.pop('moves',None)
+            for k,p in self.plans.items():
+                if p['lean_moves']:self.stats.setdefault('moves',{})[k]={n:[[d,v,t] for (d,v),t in at.items()] for n,at in p['lean_moves'].items()}
         # Draft cells are cut around handwritten cores. Build them from the
         # leaned cores, just as they will be built from a settled declaration.
         import blocks
@@ -646,8 +870,22 @@ class Building:
             if not p['rooms']:
                 p['rooms']['open']=('unknown',None)
                 p['implicit_rest']=True
-        import core_match
-        if not self.settled:core_match.align(self)
+        if alignment is not None:
+            self.stats.update(alignment.stats)
+            self.review.extend(alignment.review)
+            # Replay the original registration after drafting, so a wall proposal
+            # cannot change the building coordinate frame used for agreement.
+            for k,p in self.plans.items():
+                if not p.get('registration'):continue
+                for field in ('core','rooms'):
+                    for n,(role,q) in list(p[field].items()):
+                        if q is None:continue
+                        moved=sh.transform(q,lambda a:np.column_stack([registered(p,d,a[:,d]) for d in (0,1)]).round(6))
+                        if not moved.is_valid:moved=max(sh.get_parts(sh.make_valid(moved)),key=lambda t:t.area)
+                        if moved.geom_type=='Polygon' and moved.area>.3*q.area:
+                            rounded=pieces(rescue.grid(moved))
+                            if rounded:p[field][n]=(role,rounded[0])
+                p['c']=alignment.plans[k]['c']
         for k,p in self.plans.items():
             ref=p['raw'].get('core')
             if isinstance(ref,str) and ref not in self.plans:self.errors.append('plans.'+k+'.core 找不到 '+ref+'，请核引用模板名')
@@ -663,7 +901,7 @@ class Building:
                     p['snap_moves']={n:p['locks'] for n in active}
                     together.update(active)
                     p['locked_names']=set(together)-set(active)
-                else:p['locks']=snap(together,p['out'],p['c']['walls'] if p['c'] else [],self.stats['snap'],{})
+                else:p['locks']=snap(together,p['out'],p['c']['walls'] if p['c'] else [],self.stats['snap'],p.get('tie_locks',{}))
                 for name in p['core']:p['core'][name]=together[name]
                 for name in p['rooms']:p['rooms'][name]=together[name]
             except ValueError as e:self.errors.append('plans.'+k+' '+syntax.readable(e,'请核吸附边'))
@@ -747,8 +985,7 @@ class Building:
                 for name,(r,v,origin) in self.cores.items():
                     if core_use(r)!=use or (use not in ('shaft','lift','stairwell','atrium') and n!=name): continue
                     raw=self.plans[origin]['original_core'][self.aliases[origin,name]][1]
-                    overlap=max(overlay.intersection(q,v).area/max(q.area,v.area),
-                                float(p['original_core'][n][1].equals(raw)))
+                    overlap=max(overlay.intersection(q,v).area/max(q.area,v.area),float(p['original_core'][n][1].equals(raw)))
                     # 井梯对齐后仍差一点是画法粗细，同位置不会并排有两口。
                     # 两口电梯不会只重叠一半。同位置画法有粗细，仍是一口。
                     if overlap>=(.3 if use in ('lift','stairwell') and taken[name]<overlap else .65): matches.append((overlap,name))
@@ -831,6 +1068,16 @@ class Building:
                         scope is None and any(core_use(v[0])==use for v in p['core'].values())):
                     ranges[name,'不同位置，分段贯通'].append(l['id'])
                     continue
+                source=self.plans[origin]
+                original=source.get('unleaned_core',{}).get(self.aliases[origin,name])
+                if not self.settled and not local and isinstance(ref,str) and ref not in self.core_plans[name] and original and origin not in self.stats.get('aligned',{}):
+                    old=original[1]
+                    if p['out'].covers(q) and not p['out'].covers(old):
+                        # Narrowing a neighbouring core must not introduce an
+                        # extra well into a plan referencing a different core.
+                        above=any(t['template'] in self.core_plans[name] and t['z']<l['z'] for t in ordered)
+                        cuts=pieces(overlay.intersection(old,p['out']))
+                        if scope is None and (not cuts or cuts[0].area<.5*old.area or above):continue
                 part=q
                 through=self.plans[origin]['specs'].get(self.aliases[origin,name],{}).get('through')
                 if not p['out'].covers(q) and not (through and not local):
@@ -1093,7 +1340,8 @@ class Building:
         if rest and not large and not plan.get('implicit_rest'):
             removed.add(rest[0])
             # rescue.soft 汇总同一模板各层的空余区。
-        out=rescue.partition(self,k,cells,out)
+        locked=well_nodes(self.cores) if not self.settled and self.stats.get('moves') else None
+        out=rescue.partition(self,k,cells,out,locked)
         strips.tidy(self,k,cells)
         import shells
         try:strips.infer(plan,cells,out,all(shells.is_roof(l) for l in self.levels if l['template']==k))

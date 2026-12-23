@@ -93,7 +93,7 @@ def open_halls(layout,pairs,root,cache):
     def gaps(line):
         """沿线每 8 厘米看一次，两侧 20 厘米内没有深色笔画的连续段。"""
         n=max(2,round(line.length/.08))
-        pts=np.array([line.interpolate(t).coords[0] for t in np.linspace(0,line.length,n)])
+        pts=sh.get_coordinates(sh.line_interpolate_point(line,np.linspace(0,line.length,n)))
         if source is None:return [line]
         _,gray,inv=source
         u=pts[-1]-pts[0]

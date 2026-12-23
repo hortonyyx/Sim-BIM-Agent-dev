@@ -265,9 +265,14 @@ def validate(D):
         for i in o['regions']: at[i].append(o)
     for i, (r, f) in R.items():
         n = pvec(poly(i)); A = ln(n); u = [x / A for x in n] if A > 1e-9 else [0, 0, 1]; q = [(o['id'], *flat(o['polygon'], u)) for o in at[i]]
-        for a in range(len(q)):
-            for b in range(a):
-                if overlay.intersection(q[a][1],q[b][1]).area * q[a][2] > 0.001: no('开口重叠', (i, q[b][0], q[a][0]))
+        if len(q)>=8:
+            import shapely as sh
+            shapes=[row[1] for row in q]
+            pairs=sh.STRtree(shapes).query(shapes).T
+            candidates=sorted((int(a),int(b)) for a,b in pairs if a>b)
+        else:candidates=((a,b) for a in range(len(q)) for b in range(a))
+        for a,b in candidates:
+            if overlay.intersection(q[a][1],q[b][1]).area * q[a][2] > 0.001: no('开口重叠', (i, q[b][0], q[a][0]))
         if r.get('open'): continue
         full = at[i] and A - sum(x.area * k for _, x, k in q) <= max(0.01, A * 1e-3); body = 'body' in M['regions'].get(i, {})
         if not full and not body: no('有实体没有主体材料', i)

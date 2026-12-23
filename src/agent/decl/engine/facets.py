@@ -134,7 +134,7 @@ def atlas(root,strips,groups):
         tile=Image.new('RGB',(max(116,im.width)+8,im.height+36),'white')
         tile.paste(im,(4,33))
         label=ImageDraw.Draw(tile)
-        label.text((4,0),f['id'],fill='#00416a',font_size=16)
+        label.text((4,0),f['id']+('~' if any(b.get('inferred') for b in groups.get(f['id'],[])) else ''),fill='#00416a',font_size=16)
         label.text((4,17),'Z %g-%g'%tuple(round(t,1) for t in f['z']),fill='#00416a',font_size=12)
         tiles.append(tile)
     files=[]
@@ -164,6 +164,10 @@ def inherited(f,rgb,s,rows):
     for r in rows:
         if f['side']!=r['side'] or r.get('default')=='none':continue
         for b in r['boxes']:
+            if 'wall_plane' in b:
+                m,c=b['wall_plane']
+                mid=(max(start,b['x'][0])+min(end,b['x'][1]))/2
+                if abs(m-f['slope'])>.065 or abs(m*mid+c-f['slope']*mid-f['base'])>.45:continue
             l,t=max(start,b['x'][0]),min(end,b['x'][1])
             a,h=max(z,b['z'][0]),min(Z,b['z'][1])
             if t-l<.22 or h-a<.3:continue
@@ -187,7 +191,165 @@ def courses(rows):
             yield run,step,h
 
 
+def single_rows(f,rgb,s,street):
+    """Short recessed walls are measured from their own texture without a floor grid."""
+    import regions
+    valid=np.any(rgb!=128,2)
+    info=dict(rgb=rgb,g=rgb.mean(2,dtype='f'),valid=valid,scale=s,street=street-f['z'][0])
+    domain=dict(x=[0,rgb.shape[1]],z=[0,rgb.shape[0]],mask=valid,
+                plane=[f['slope'],f['base']],edge_wall=True)
+    scale=(f['end']-f['start'])*s/rgb.shape[1]
+    measured=regions.measure(f['side'],info,domain)
+    for pane in measured:
+        if not regions.new_support(info,pane,measured,edge_wall=True):continue
+        yield dict(pane,x=[round(f['start']+x*scale,3) for x in pane['x']],
+                   z=[round(f['z'][0]+z,3) for z in pane['z']])
+
+
 def local_bands(f,rgb,s,templates,lintel):
+    """沿本墙法向量窗带。跨面参考仍需本面有重复的明暗或冷暖变化。"""
+    z,Z=f['z']
+    valid=np.any(rgb!=128,2)
+    if Z-z<7 or valid.mean()<.09:return []
+    minimum=2 if Z-z<12 and valid.mean()>.5 else 3
+    g=rgb.mean(2,dtype='f')
+    color=rgb[:,:,2].astype('f')-rgb[:,:,0]
+    signal=g-.52*color
+    w=g.shape[1]
+    # 归一化本墙有效像素，避免灰色缺口本身产生一排窗。
+    def profile(values):
+        live=valid.sum(1)
+        means=(values*valid).sum(1)/np.maximum(1,live)
+        good=np.flatnonzero(live>0)
+        return np.interp(np.arange(len(live)),good,means[good])
+    line=profile(signal)
+    y=nd.gaussian_filter1d(line,.12*s)
+    peaks,props=find_peaks(-y,prominence=5,width=(.48*s,2.7*s),distance=2.25*s)
+    centers=z+(props['left_ips']+props['right_ips']+1)/(2*s)
+    own=[]
+    if len(centers)>=minimum:
+        for d in np.unique(np.round(np.diff(centers),1)):
+            if not 2.55<d<5.15:continue
+            for seq in np.split(np.arange(len(centers)),np.flatnonzero(abs(np.diff(centers)-d)>.16*d)+1):
+                if len(seq)>=minimum:
+                    own.append((centers[seq],d,np.median(props['widths'][seq])/s))
+    # 暗墙上玻璃反而比墙亮，色差的局部峰可佐证这种反相窗。
+    cool=nd.gaussian_filter1d(profile(color),.12*s)
+    p,props=find_peaks(cool,prominence=4.5,width=(.45*s,2.65*s),distance=2.3*s)
+    zs=z+(props['left_ips']+props['right_ips']+1)/(2*s)
+    if len(zs)>=minimum and np.median(props['prominences'])>=6:
+        d=np.median(np.diff(zs))
+        if 2.5<d<5 and np.all(abs(np.diff(zs)-d)<.24*d):
+            own.append((zs,d,np.median(props['widths'])/s))
+    mixed=[]
+    if minimum==2 and not own:
+        # Tint can reverse between neighboring panes (for example a blind or a
+        # reflection). Independently bounded colour peaks still locate the rows.
+        candidates=[]
+        for sign in (-1,1):
+            _,q=find_peaks(sign*cool,prominence=12,width=(.6*s,2.7*s),distance=2.25*s)
+            candidates.extend(zip(z+(q['left_ips']+q['right_ips']+1)/(2*s),q['widths']/s))
+        candidates.sort()
+        if len(candidates)==2:
+            zs,hs=np.array(candidates).T
+            d=zs[1]-zs[0]
+            if 2.5<d<5:mixed.append((zs,d,np.median(hs)))
+    bright=[]
+    light=nd.gaussian_filter1d(profile(g),.12*s)
+    _,q=find_peaks(light,prominence=12,width=(.6*s,2.7*s),distance=2.25*s)
+    zs=z+(q['left_ips']+q['right_ips']+1)/(2*s)
+    if len(zs)>=minimum:
+        d=np.median(np.diff(zs))
+        if 2.5<d<5:
+            for seq in np.split(np.arange(len(zs)),np.flatnonzero(abs(np.diff(zs)-d)>.24*d)+1):
+                if len(seq)>=minimum:bright.append((zs[seq],d,np.median(q['widths'][seq])/s))
+    best=(0,[])
+    for index,(c,d,h) in enumerate([*templates,*own,*mixed,*bright]):
+        c=c[(c>=max(z+.1,lintel+.4))&(c<Z-.15)]
+        if len(c)<minimum or len(c)<best[0]*.58:continue
+        h=np.clip(h,.29*d,.59*d)
+        ids=(c-z)*s
+        # 退台将窗带切在边缘时，只在本排高度内将采样点移到实有贴图上。
+        missing=valid.mean(1)<.1
+        if missing.any():
+            for i,row in enumerate(ids):
+                if not missing[min(len(g)-1,int(row))]:continue
+                low=max(0,round(row-.65*h*s))
+                high=min(len(g),round(row+.65*h*s))
+                hit=np.flatnonzero(~missing[low:high])
+                if len(hit)>.36*h*s:ids[i]=low+np.mean(hit)+.5
+        half=round(.44*d*s)
+        def sample(offset):
+            return np.rint(ids[:,None]+offset+np.arange(-round(.09*d*s),round(.09*d*s)+1)-.5).astype(int).clip(0,len(g)-1)
+        a,m,b=sample(-half),sample(0),sample(half)
+        def contrast(array):
+            return .5*(array[a].mean(1)+array[b].mean(1))-array[m].mean(1)
+        diff=contrast(signal)
+        light_panes=index>=len(templates)+len(own)+len(mixed)
+        mixed_tint=len(templates)+len(own)<=index<len(templates)+len(own)+len(mixed)
+        if light_panes:diff=-diff
+        reflected=-contrast(color)
+        if mixed_tint:diff=abs(reflected)*2.1
+        reverse=not mixed_tint and not light_panes and (reflected.mean(1)>2.3).mean()>.48
+        if reverse:diff=np.maximum(diff,reflected*2.1)
+        peer=index<len(templates)
+        ok=valid[m].mean(1)>.75
+        weight=(diff*ok).sum(1)/np.maximum(ok.sum(1),1)
+        strong=(weight>5)&(ok.mean(1)>.28)
+        shared=peer and len(c)>=8 and np.median(np.abs(diff).mean(1))>9
+        if shared:
+            # 同楼多面通长横窗，转角反光使局部明暗翻转，保留相位。
+            flips=((abs(diff)>7)&ok).sum(1)/np.maximum(ok.sum(1),1)
+            shared=(flips>.42).mean()>.64
+        if not shared and strong.sum()<max(minimum,.36*len(c)):continue
+        if len(c)<6 and np.median(weight)<(5 if reverse else 9):continue
+        columns=((diff>5)&ok).sum(0)>.43*np.maximum(2,ok.sum(0))
+        spans=smooth_runs(columns,.68*s)
+        if not shared and columns.sum()<.35*(ok.any(0)).sum():continue
+        if shared or columns.mean()>.64 or len(c)>8 and strong.mean()>.72:
+            spans=[(0,w)]
+        spans=[(l,r) for l,r in spans if r-l>1.45*s]
+        if not spans:continue
+        panes=[]
+        for i,level in enumerate(z+ids/s):
+            if weight[i]<2 and (i==0 or i==len(c)-1) and not shared:continue
+            if weight[i]<3 and np.std(g[m[i]])<5:continue
+            for l,r in spans:
+                rows=smooth_runs(ok[i,l:r],.5*s)
+                for p,q in rows:
+                    if q-p<1.25*s:continue
+                    from regions import foliage
+                    if foliage(rgb[m[i],l+p:l+q]):continue
+                    if light_panes and np.ptp(np.percentile(g[m[i],l+p:l+q],[10,90]))<12:continue
+                    x,X=[f['start']+v*(f['end']-f['start'])/w for v in (l+p,l+q)]
+                    pane=_box(f['side'],'band',x,X,max(z,level-h/2),min(Z,level+h/2),.75)
+                    if weight[i]<6:pane.update(inferred=True,reason='推断：同列上下及邻面窗带',confidence=.48)
+                    panes.append(pane)
+        score=(strong.sum()+.25*len(c))*columns.mean()**.25 if not shared else len(c)+.35*strong.sum()
+        if not peer and reverse and strong.mean()>=.75:score*=1.3
+        if panes and score>best[0]:best=(score,panes)
+    return best[1]
+
+
+def _retained_inherited(f,rgb,s,rows,missing=False):
+    """把主面测量裁到本墙。保留原编号，使原来的 use / drop 仍能控制该排。"""
+    z,Z=f['z']
+    start,end=f['start'],f['end']
+    scale=rgb.shape[1]/(end-start)
+    valid=np.any(rgb!=128,2)
+    for r in rows:
+        if f['side']!=r['side'] or r.get('default')=='none':continue
+        for b in r['boxes']:
+            l,t=max(start,b['x'][0]),min(end,b['x'][1])
+            a,h=max(z,b['z'][0]),min(Z,b['z'][1])
+            if t-l<.22 or h-a<.3:continue
+            if b['kind']=='opening' and a-b['z'][0]>.7:continue
+            image=valid[round((a-z)*s):round((h-z)*s),round((l-start)*scale):round((t-start)*scale)]
+            if not image.size or (image.mean()<.18)!=missing:continue
+            yield dict(b,x=[l,t],z=[a,h],parent=r['id'])
+
+
+def _retained_bands(f,rgb,s,templates,lintel):
     """沿本墙法向量窗带。跨面参考仍需本面有重复的明暗或冷暖变化。"""
     z,Z=f['z']
     valid=np.any(rgb!=128,2)
@@ -282,7 +444,7 @@ def local_bands(f,rgb,s,templates,lintel):
     return best[1]
 
 
-def draft(root,pack,strips,rows):
+def _retained_draft(root,pack,strips,rows):
     """图和编号同源。楼轴坐标用于手写覆盖，实际投放再匹配墙所在的直线。"""
     refs=list(courses(rows))
     groups={}
@@ -291,7 +453,7 @@ def draft(root,pack,strips,rows):
     if not refs and not pack.get('screened'):
         measured=[]
         for f,rgb,s in strips:
-            panes=local_bands(f,rgb,s,[],pack['lintel'])
+            panes=_retained_bands(f,rgb,s,[],pack['lintel'])
             zs=np.array(sorted({center(p['z']) for p in panes}))
             if len(zs)>=4:measured.append((zs,np.median(np.diff(zs)),np.median([np.ptp(p['z']) for p in panes])))
         for zs,d,h in measured:
@@ -299,7 +461,7 @@ def draft(root,pack,strips,rows):
             if len(votes)>=2 and not any(len(other)==len(zs) and np.median(abs(other-zs))<.4 for other,_,_ in refs):
                 refs.append((np.median(votes,axis=0),d,h))
     for f,rgb,s in strips:
-        boxes=list(inherited(f,rgb,s,rows))
+        boxes=list(_retained_inherited(f,rgb,s,rows))
         angled=abs(f['slope'])>.045
         valid=np.any(rgb!=128,2)
         glass=sum(_width(b)*np.ptp(b['z']) for b in boxes if b['kind']=='curtain')
@@ -309,7 +471,7 @@ def draft(root,pack,strips,rows):
         tint=np.median(blue[valid]) if valid.any() else 0
         reflective=fraction>.32 and (tint>10 or not any(len(v)>5 for v,_,_ in refs) and np.ptp(f['z'])>25)
         if not pack.get('screened') and not reflective and abs(tint)<44:
-            local=local_bands(f,rgb,s,refs,pack['lintel'])
+            local=_retained_bands(f,rgb,s,refs,pack['lintel'])
             old=[b for b in boxes if b['kind'] in ('band','window')]
             existing=len({tuple(p['z']) for p in old})
             measured=len({tuple(p['z']) for p in local})
@@ -353,5 +515,85 @@ def draft(root,pack,strips,rows):
         coverage=valid.sum()*(f['end']-f['start'])/(s*rgb.shape[1]*max(.001,area))
         output.append(dict(id=f['id'],side=f['side'],kind='facet',wall=f['wall'],z=f['z'],
                            pieces=f['pieces'],boxes=boxes,angled=angled,solid=bool(not boxes and coverage<.04)))
+    return output
+
+def uncertain_patch(f,rgb,s,box):
+    """Missing pixels and dark imagery cannot sustain measured confidence."""
+    l,r=[round((v-f['start'])*rgb.shape[1]/(f['end']-f['start'])) for v in box['x']]
+    a,b=[round((v-f['z'][0])*s) for v in box['z']]
+    patch=rgb[max(0,a):b,max(0,l):r]
+    if not patch.size:return True
+    valid=np.any(patch!=128,2)
+    return valid.mean()<.9 or float(patch[valid].mean())<55
+
+
+def draft(root,pack,strips,rows):
+    """Retain the previous layout unless this wall supplies positive replacement evidence."""
+    from regions import infer
+    prior=pack.pop('_candidate_prior_rows',rows)
+    output=_retained_draft(root,pack,strips,prior)
+    names={r['id'].rstrip('~'):r['id'] for r in rows}
+    groups={}
+    for row,(f,rgb,s) in zip(output,strips):
+        valid=np.any(rgb!=128,2)
+        old=row['boxes']
+        # Missing-texture inference is appended after the legacy measurement.
+        # Counting those guesses as measured rows would change its phase choice.
+        coordinates=np.array([[*b['x'],*b['z']] for b in old],dtype=float).reshape(-1,4)
+        areas=(coordinates[:,1]-coordinates[:,0])*(coordinates[:,3]-coordinates[:,2])
+        seen={tuple(v) for v in coordinates}
+        for box in _retained_inherited(f,rgb,s,prior,missing=True):
+            x,X=box['x'];z,Z=box['z']
+            if (x,X,z,Z) in seen:continue
+            covered=np.maximum(0,np.minimum(X,coordinates[:,1])-np.maximum(x,coordinates[:,0]))*np.maximum(
+                0,np.minimum(Z,coordinates[:,3])-np.maximum(z,coordinates[:,2]))
+            if np.any(covered>.28*np.minimum((X-x)*(Z-z),areas)):continue
+            old.append(infer(box));seen.add((x,X,z,Z))
+        def deleted(box):
+            for change in pack.get('candidate_deletions',[]):
+                if change['side']!=f['side'] or change.get('plane') is None:continue
+                m,c=change['plane']
+                if abs(m-f['slope'])>.065 or abs(c-f['base'])>.45:continue
+                x,X=change['x'];z,Z=change['z']
+                bounds=[max(x,f['start']),min(X,f['end']),max(z,f['z'][0]),min(Z,f['z'][1])]
+                if max(abs(a-b) for a,b in zip([*box['x'],*box['z']],bounds))<.15:return True
+            return False
+        old=[b for b in old if not deleted(b)]
+        for box in old:
+            if 'parent' in box:
+                parent=names.get(box['parent'].rstrip('~'))
+                if parent:box['parent']=parent
+                else:box.pop('parent')
+            for change in pack.get('candidate_repairs',[]):
+                if change['side']!=f['side']:continue
+                m,c=change['plane']
+                if abs(m-f['slope'])>.065 or abs(c-f['base'])>.45:continue
+                x,X,z,Z=change['before']
+                before=[max(x,f['start']),min(X,f['end']),max(z,f['z'][0]),min(Z,f['z'][1])]
+                if max(abs(a-b) for a,b in zip([*box['x'],*box['z']],before))>.15:continue
+                x,X,z,Z=change['after']
+                box.update(x=[max(x,f['start']),min(X,f['end'])],z=[max(z,f['z'][0]),min(Z,f['z'][1])])
+        # Measure independently before considering an inherited layout on another plane.
+        foreign=any('wall_plane' in b and abs(b['wall_plane'][1]-f['base'])>.45 for b in old)
+        clear=valid.mean()>.95 and rgb.mean(2).std()>25
+        measurable=np.ptp(f['z'])>2.4 and f['end']-f['start']>1.4 and valid.mean()>.09
+        if measurable and (not old or foreign and clear):
+            street=(pack.get('street',{}).get(f['side']) or {}).get('z_m',0) or 0
+            own=list(single_rows(f,rgb,s,street))
+            local=local_bands(f,rgb,s,[],pack['lintel'])
+            # A partial local detection is not evidence that the remaining old
+            # windows vanished. Keep the old layout as inference in that case.
+            if own and (not old or len(own)>=len(old)):old=own
+            elif not old:old=local
+        kept=[]
+        for box in old:
+            # Legacy layouts remain default-on; weak images only lower confidence.
+            if box.get('inferred') or 'parent' not in box or foreign or uncertain_patch(f,rgb,s,box):
+                box=infer(box)
+            kept.append(box)
+        row['boxes']=kept
+        if any(b.get('inferred') for b in kept):row['id']=row['id'].rstrip('~')+'~'
+        row['solid']=False if kept else row['solid']
+        groups[f['id']]=kept
     pack['facet_images']=atlas(root,strips,groups)
     return output

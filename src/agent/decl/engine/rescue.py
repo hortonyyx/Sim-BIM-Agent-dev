@@ -59,7 +59,13 @@ def split_holes(p):
                 return
     yield p
 
-def partition(b,k,cells,out):
+def collapse(a,c,locked=None):
+    a,c=sorted((a,c))
+    if locked is not None and locked(c)>locked(a):return c,a
+    return a,c
+
+
+def partition(b,k,cells,out,locked=None):
     """在同一组节点消短边，复原外框，保留斜墙上的 T 形接点。"""
     import check
     from shapely.ops import transform
@@ -68,7 +74,7 @@ def partition(b,k,cells,out):
     for p in flat.values():
         for a,c in check.segments(p):
             if a!=c and math.dist(a,c)<.01-1e-9:
-                a,c=sorted((a,c))
+                a,c=collapse(a,c,locked)
                 mapping[c]=a
     def move(x,y):
         if isinstance(x,tuple):raise TypeError
@@ -95,8 +101,8 @@ def partition(b,k,cells,out):
     shapes=[r['p'] for r in new.values()]
     union=overlay.union_all(shapes)
     if mapping or sum(p.area for p in shapes)-union.area>1e-8 or not union.equals(out) and not sh.coverage_is_valid(shapes):
-        new=network(new,out)
-    short_edges(new)
+        new=network(new,out,locked)
+    short_edges(new,locked)
     for name in list(new):
         if new[name]['p'].is_empty:
             new.pop(name)
@@ -114,6 +120,59 @@ def partition(b,k,cells,out):
     ordered=list(sh.get_parts(out))
     blocks.sort(key=lambda g:next((i for i,t in enumerate(ordered) if t.covers(g.representative_point())),len(ordered)))
     return sh.MultiPolygon([grid(q) for q in blocks])
+
+
+def prepare_layouts(b):
+    """分区完成后收回斜外墙反折的薄刺，并合并井梯零头。"""
+    seen=set()
+    for l in b.levels:
+        layout=l['layout']
+        if id(layout) in seen:continue
+        seen.add(id(layout))
+        cells=layout['cells']
+        before={n:r['p'].wkb for n,r in cells.items()}
+        out=layout['plan']['out']
+        for r in cells.values():
+            excess=overlay.difference(r['p'],out)
+            if excess.area<=1e-9 or not residual(excess):continue
+            clipped=overlay.intersection(r['p'],out)
+            if clipped.geom_type!='GeometryCollection':continue
+            group=sorted(parts(clipped),key=lambda p:-p.area)
+            if group and all(residual(t) for t in group[1:]):r['p']=group[0].simplify(0)
+        merge_fragments(b,l['template'],cells)
+        if before!={n:r['p'].wkb for n,r in cells.items()}:
+            layout.update(b.layout_cells(l['template'],layout['plan'],cells,layout['removed']))
+    for l in b.levels:
+        l['owners']={s['id']:bid for bid,block in b.blocks(l) for s in block['spaces']}
+
+
+def merge_fragments(b,k,cells):
+    """井梯主体还在时，把裁出来的小零头交还给共边最长的邻房。"""
+    for name in list(cells):
+        r=cells[name]
+        main=cells.get(r['base'])
+        if not r['core'] or name==r['base'] or main is None:continue
+        from declare import role_name
+        if role_name(r.get('role',''))=='atrium':continue
+        p=r['p']
+        if p.area>1.:continue
+        # 为避开相切内孔而分片的同一核心仍共墙，不能吞掉它们之间的门。
+        if any(n!=name and c['base']==r['base'] and
+               overlay.intersection(p.boundary,c['p'].boundary).length>.01 for n,c in cells.items()):continue
+        candidates=[]
+        for n,c in cells.items():
+            if n==name or c['base']==r['base']:continue
+            shared=overlay.intersection(p.boundary,c['p'].boundary).length
+            if shared<.01:continue
+            q=overlay.union(p,c['p'])
+            if q.geom_type=='Polygon' and q.is_valid:
+                candidates.append((not c['core'],shared,n,q))
+        # 只有一个邻房时，共墙可能是这片唯一的门位；保留分片交给贯通兜底。
+        if len(candidates)<2:continue
+        _,_,neighbor,q=max(candidates)
+        cells[neighbor]['p']=q.simplify(0)
+        cells.pop(name)
+        drop(b,'井梯零头',k+'.'+name,'主体保留，小片并入 '+neighbor)
 
 def drop(b,kind,where,why,side='',area=0):
     if not re.search('[一-龥]',why) or re.search('Exception|Traceback|Error:|^\\{',why):why='边界、尺寸或字段格式无效，请核对该项'
@@ -274,6 +333,128 @@ def remove_opening(b,l,o,reason):
     l['opens'].remove(o)
 
 def fit(b,l):
+    fit_diagonal(b,l)
+    for o in list(l['opens']):
+        clip_opening(b,l,o)
+
+
+def opening_spans(l,o,b=None):
+    """每段必须同时落在两侧各一条直边上，不把折线的弦当墙。"""
+    import check
+    from shapely.geometry.polygon import orient
+    layout=l['layout']
+    edges=layout.setdefault('_opening_edges',{})
+    for name in (o['space'],o['other_space']):
+        if name not in edges:
+            p=layout['cells'][name]['p'] if name else layout['plan']['out']
+            edges[name]=list(check.segments(orient(p.simplify(0),1) if p.geom_type=='Polygon' else p.simplify(0)))
+    a,c=o['p1'],o['p2']
+    length=math.dist(a,c)
+    if length<GRID-1e-9:return []
+    line=sh.LineString([a,c])
+    internal=None
+    if o['other_space'] is None:
+        contacts=layout.setdefault('_opening_contacts',{})
+        name=o['space']
+        levels=[level for level in (b.levels if b else [l])
+            if min(l['z']+o['z'][1],level['z']+level['height'])-max(l['z']+o['z'][0],level['z'])>1e-7]
+        # 标准层的同一分区复用测量；相邻独立体量随标高进入键。
+        key=name,tuple(id(level['layout']) for level in levels if level is not l)
+        if key not in contacts:
+            p=layout['cells'][name]['p']
+            contacts[key]=[edge for level in levels
+                for n,r in level['layout']['cells'].items()
+                if (level is not l or n!=name) and p.intersects(r['p'])
+                for edge in check.segments(orient(r['p'].simplify(0),1))]
+        internal=contacts[key]
+    spans=[]
+    for p,q in edges[o['space']]:
+        size=math.dist(p,q)
+        if not size:continue
+        dx,dy=((q[i]-p[i])/size for i in (0,1))
+        # 毫米网格可能把长共墙折成几段，沿真实边投影，不沿折线的弦切。
+        if abs((c[0]-a[0])*dy-(c[1]-a[1])*dx)>length*.001:continue
+        lo,hi=sorted((v[0]-p[0])*dx+(v[1]-p[1])*dy for v in (a,c))
+        lo,hi=max(0,lo),min(size,hi)
+        if hi-lo<GRID-1e-9:continue
+        if any(line.distance(sh.Point(p[0]+dx*t,p[1]+dy*t))>.002 for t in (lo,hi)):continue
+        for u,v in edges[o['other_space']]:
+            if o['other_space'] is not None and any(abs((w[0]-p[0])*dy-(w[1]-p[1])*dx)>1e-7 for w in (u,v)):continue
+            left,right=sorted((w[0]-p[0])*dx+(w[1]-p[1])*dy for w in (u,v))
+            left,right=max(lo,left),min(hi,right)
+            if right-left<GRID-1e-9:continue
+            pts=[(p[0]+dx*t,p[1]+dy*t) for t in (left,right)]
+            if o['other_space'] is None and any(sh.LineString([u,v]).distance(sh.Point(pt))>.002 for pt in pts):continue
+            if (c[0]-a[0])*dx+(c[1]-a[1])*dy<0:pts.reverse()
+            if not internal:
+                if pts not in spans:spans.append(pts)
+            else:
+                # 用投影区间扣掉对着别房的部分，避免浮点坐标使线差集漏扣。
+                cuts=[]
+                for u,v in internal:
+                    if (v[0]-u[0])*dx+(v[1]-u[1])*dy>=0:continue
+                    coords=[u,v]
+                    if any(abs((w[0]-p[0])*dy-(w[1]-p[1])*dx)>1e-7 for w in coords):continue
+                    cuts.append(sorted((w[0]-p[0])*dx+(w[1]-p[1])*dy for w in (coords[0],coords[-1])))
+                free=[(left,right)]
+                for lo,hi in cuts:
+                    free=[(a,b) for start,end in free for a,b in
+                          ((start,min(end,lo)),(max(start,hi),end)) if b-a>=GRID-1e-9]
+                for start,end in free:
+                    pair=[(p[0]+dx*t,p[1]+dy*t) for t in (start,end)]
+                    if (c[0]-a[0])*dx+(c[1]-a[1])*dy<0:pair.reverse()
+                    if pair not in spans:spans.append(pair)
+    return sorted(spans,key=lambda pts:line.project(sh.Point(pts[0])))
+
+
+def clip_opening(b,l,o):
+    line=sh.LineString([o['p1'],o['p2']])
+    spans=opening_spans(l,o,b)
+    if any(math.dist(o['p1'],a)<1e-7 and math.dist(o['p2'],z)<1e-7 for a,z in spans):return False
+    choices=[(a,z,o['space']) for a,z in spans]
+    if o['other_space'] is None:
+        # 分区时毫米级窄片可能抢到宿主。沿同一外墙重新找实际占有者。
+        for name,r in l['layout']['cells'].items():
+            if name==o['space'] or r['p'].distance(line)>.002:continue
+            choices.extend((a,z,name) for a,z in opening_spans(l,dict(o,space=name),b))
+        occupied=[]
+        spans=[]
+        for a,z,name in sorted(choices,key=lambda v:-math.dist(v[0],v[1])):
+            lo,hi=sorted(line.project(sh.Point(pt)) for pt in (a,z))
+            if any(min(hi,v)-max(lo,u)>1e-7 for u,v in occupied):continue
+            occupied.append((lo,hi))
+            spans.append((a,z,name))
+        spans.sort(key=lambda v:line.project(sh.Point(v[0])))
+    else:spans=choices
+    minimum=.01 if o['other_space'] is None else GRID
+    spans=[(a,z,name) for a,z,name in spans if math.dist(a,z)>=minimum-1e-9]
+    key=oid(l,o)
+    if not spans:
+        remove_opening(b,l,o,'两侧完整墙段裁切后不足最小尺寸')
+        return True
+    if o['kind']=='door':spans=[max(spans,key=lambda v:math.dist(v[0],v[1]))]
+    origin=b.origins.get(key)
+    detail=b.aperture_details.get(key)
+    used={v['id'] for v in l['opens']}
+    b.origins.pop(key,None)
+    b.aperture_details.pop(key,None)
+    for i,(a,z,name) in enumerate(spans):
+        piece=dict(o,space=name,p1=list(a),p2=list(z))
+        if i:
+            name=o['id']+'_'+str(i+1)
+            while name in used:name+='_' 
+            used.add(name)
+            piece['id']=name
+            l['opens'].append(piece)
+        else:first=piece
+        if origin:b.origins[oid(l,piece)]=origin
+        if detail:b.aperture_details[oid(l,piece)]=dict(detail)
+    o.update(first)
+    b.review.append(f'{key} 已按两侧完整墙段裁切'+(f'，保留 {len(spans)} 段' if len(spans)>1 else ''))
+    return True
+
+
+def fit_diagonal(b,l):
     layout=l['layout']
     segments=layout.setdefault('_segments',{})
     for o in list(l['opens']):
@@ -461,7 +642,24 @@ def finish(b,stats):
 
 def compile_building(b,plan,ws):
     import kernel
+    # 有门的中庭分片保留；原 core 在相邻层上的等截面小片提前声明贯通。
+    groups=defaultdict(list)
+    for l in b.levels:
+        for n,c in l['layout']['cells'].items():
+            if c['core'] and n!=c['base'] and c['p'].area<=1.:
+                groups[n,c['base'],c['role'],c['p'].normalize().wkb,l['part']].append(l)
+    for (name,*_),levels in groups.items():
+        run=[]
+        for l in sorted(levels,key=lambda l:l['z']):
+            if run and abs(run[-1]['z']+run[-1]['height']-l['z'])>1e-6:
+                stack_fragments(b,[v['owners'][name]+':'+name for v in run])
+                run=[]
+            run.append(l)
+        stack_fragments(b,[v['owners'][name]+':'+name for v in run])
     while True:
+        for stack in getattr(b,'_fragment_stacks',[]):
+            if not any(s['id']==stack['id'] for s in plan['continuous_spaces']):plan['continuous_spaces'].append(stack)
+            b.spanning.update({bid+':'+stack['space']:stack['id']+':'+stack['space'] for bid in stack['instance_ids']})
         m,report=kernel.compile_plan(plan)
         if report['source_geometry_ready']:return m,report
         changed=False
@@ -472,29 +670,60 @@ def compile_building(b,plan,ws):
             why=next((v.split('，')[0] for k,v in kernel.REASONS.items() if k in raw),
                      kernel.HINTS.get(code,'边界或开口几何无效').split('，')[0])
             refs=issue.get('opening_ids') or issue.get('space_ids') or [issue.get('opening_id') or issue.get('space_id') or issue.get('floor_id')]
-            ref=refs[-1]
-            if not ref:
+            if code=='source.vertical_continuity_decision_required' and stack_fragments(b,refs):
+                handled.update(refs)
+                changed=True
+                continue
+            if not any(refs):
                 if changed:continue
                 ref=next((k for k in kernel.index(b,plan) if ':' in k and k+':' in raw),None)
                 if not ref:ref=kernel.locate(plan,issue)
-            if ref in handled:continue
-            handled.add(ref)
-            if ':door:' in ref:
-                changed |= retry_opening(b,ref,why)
-            elif ':' in ref:
-                # 内核一次只报一层。标准层的毛病层层相同，一并修掉，不为每层重编一遍。
-                same=twins(b,ref,refs[0] if len(refs)>1 else None)
-                changed |= retry_space(b,ref,why,refs[0] if len(refs)>1 else None)
-                for twin,other in same:
-                    if twin in handled:continue
-                    handled.add(twin)
-                    changed |= retry_space(b,twin,why,other)
-            elif code=='source.floor_coverage':
-                changed |= repair_floor(b,ref)
+                refs=[ref]
+            # 相交的两房只修一侧；贯通判定的一串楼层则每层都要处理。
+            targets=refs if code=='source.vertical_continuity_decision_required' or issue.get('opening_ids') else refs[-1:]
+            for ref in targets:
+                if not ref or ref in handled:continue
+                handled.add(ref)
+                if ':door:' in ref:
+                    changed |= retry_opening(b,ref,why)
+                elif ':' in ref:
+                    other=refs[0] if len(refs)>1 and code!='source.vertical_continuity_decision_required' else None
+                    same=twins(b,ref,other)
+                    changed |= retry_space(b,ref,why,other)
+                    for twin,peer in same:
+                        if twin in handled:continue
+                        handled.add(twin)
+                        changed |= retry_space(b,twin,why,peer)
+                elif code=='source.floor_coverage':
+                    changed |= repair_floor(b,ref)
         if not changed:return m,report
+        for l in b.levels:fit(b,l)
         plan.clear()
         plan.update(b.declaration())
         b.stats.setdefault('rescue',{}).setdefault('retries',[]).append(sorted(handled))
+
+
+def stack_fragments(b,refs):
+    """同一核心为避孔分成的相邻片，按原核心用途贯通，保留其共墙门。"""
+    rows=[]
+    for ref in refs:
+        l,n=local(b,ref)
+        if not l:return False
+        c=l['layout']['cells'][n]
+        if not c['core'] or n==c['base']:return False
+        rows.append((l,n,c))
+    if len(rows)<2:return False
+    rows.sort(key=lambda row:row[0]['z'])
+    first,name,cell=rows[0]
+    if any(n!=name or c['base']!=cell['base'] or c['role']!=cell['role'] or not c['p'].equals(cell['p']) for l,n,c in rows):return False
+    if any(abs(a['z']+a['height']-c['z'])>1e-6 or a['part']!=c['part'] for (a,_,_),(c,_,_) in zip(rows,rows[1:])):return False
+    stacks=b.__dict__.setdefault('_fragment_stacks',[])
+    members=[l['owners'][n] for l,n,c in rows]
+    if any(s['space']==name and s['instance_ids']==members for s in stacks):return False
+    from declare import evidence
+    stacks.append(dict(id='FragmentStack_'+str(len(stacks)+1),space=name,instance_ids=members,
+        **evidence('inference: '+cell['base'],'同一核心相邻层等截面分片贯通','中')))
+    return True
 
 def twins(b,ref,other=None):
     l,n=local(b,ref)
@@ -533,11 +762,12 @@ def repair_floor(b,bid):
     blocks[bid]=dict(block,spaces=spaces)
     l['layout']=dict(layout,cells={**layout['cells'],**fresh},blocks=list(blocks.values()),
                      template=dict(spaces=[s for part in blocks.values() for s in part['spaces']]))
+    for key in ('_segments','_opening_edges','_opening_contacts'):l['layout'].pop(key,None)
     b.review.append(f'{bid} 按相邻房间共墙补齐外框内的未分配面片')
     return True
 
 
-def network(cells,out):
+def network(cells,out,locked=None):
     """共墙、短边及重叠一起处理，逐轮合并至少一对节点。"""
     import check
     from shapely.ops import transform
@@ -552,7 +782,7 @@ def network(cells,out):
         for q in faces:
             for a,c in check.segments(q):
                 if a!=c and math.dist(a,c)<.01-1e-9:
-                    a,c=sorted((a,c))
+                    a,c=collapse(a,c,locked)
                     nodes[c]=a
         key=tuple(sorted(nodes.items()))
         if not nodes or key in seen:break
@@ -617,6 +847,16 @@ def retry_opening(b,key,reason):
     for l in b.levels:
         for o in l['opens']:
             if oid(l,o)!=key:continue
+            clipped=b.__dict__.setdefault('_clipped_retry',set())
+            if key not in clipped and reason!='洞口重叠':
+                clipped.add(key)
+                if clip_opening(b,l,o):return True
+                # 相邻层顶与洞口底只差浮点尾数时，接触区仍可能有极薄面积。
+                # 沿标高收回一微米，毫米成品尺寸不变，不先缩掉整扇宽度。
+                if reason=='洞口两侧不通' and o['z'][1]-o['z'][0]>2e-6:
+                    o['z']=[o['z'][0]+1e-6,o['z'][1]-1e-6]
+                    b.review.append(f'{key} 已按宿主标高收边')
+                    return True
             done=b.__dict__.setdefault('_shortened',set())
             line=sh.LineString([o['p1'],o['p2']])
             if key not in done and line.length>2*END+GRID and reason!='洞口重叠':
@@ -689,6 +929,7 @@ def retry_space(b,ref,reason,other=None):
                 for field in ('space','other_space'):
                     if o[field]==n:o[field]=neighbor
     l['layout']=dict(layout,blocks=blocks,cells=cells,template=dict(spaces=[s for block in blocks for s in block['spaces']]))
+    for key in ('_segments','_opening_edges','_opening_contacts'):l['layout'].pop(key,None)
     l['owners']=dict(l['owners'])
     if victim:l['owners'].pop(n)
     return True
@@ -716,7 +957,7 @@ def delivery_issue(b,message,original):
     return False
 
 
-def short_edges(cells):
+def short_edges(cells,locked=None):
     import check
     # 只处理短边，不能用 simplify(0.01) 抹掉相邻房间的整条墙。
     while True:
@@ -724,7 +965,7 @@ def short_edges(cells):
         for r in cells.values():
             for a,c in check.segments(r['p']):
                 if a!=c and math.dist(a,c)<.01-1e-9:
-                    a,c=sorted((a,c))
+                    a,c=collapse(a,c,locked)
                     nodes[c]=a
         if not nodes:return
         def replace(coords):
