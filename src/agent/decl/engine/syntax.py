@@ -119,11 +119,11 @@ def expand(plans,k,field,trail=()):
         elif field=='rooms' and isinstance(item,dict) and set(item)=={'role','box','levels'}:
             out[name]=item
         elif field=='core' and isinstance(item,dict) and 'split' not in item:
-            if not {'role','box'}<=item.keys() or item.keys()-{'role','box','levels','cars','part'}:
-                raise InputError(name+' 请写 role、box，可加 levels、part 限定楼层和 cars 指定轿厢数')
+            if not {'role','box'}<=item.keys() or item.keys()-{'role','box','levels','cars','part','stops'}:
+                raise InputError(name+' 请写 role、box，可加 levels、part、cars、stops')
             out[name]=item
         elif field=='core' and isinstance(item,dict):
-            extra={i:t for i,t in item.items() if i in ('levels','part','cars')}
+            extra={i:t for i,t in item.items() if i in ('levels','part','cars','stops')}
             for key,row in split_row(name,{i:t for i,t in item.items() if i not in extra}):
                 out[key]=dict(role=row[0],box=row[1:],**extra)
         else: out.update(split_row(name,item))

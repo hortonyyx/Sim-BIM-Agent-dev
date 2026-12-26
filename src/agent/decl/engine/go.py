@@ -119,7 +119,13 @@ def run(path):
             import core_enclosure
             core_enclosure.configure(b,ws)
             b.layout()
+            import public
+            public.apply(b,ws/'pack')
+            try:public.margins(b)
+            except public.sh.errors.GEOSException:pass
             rescue.prepare_layouts(b)
+            import authoring
+            authoring.part_hint(b)
             import room_audit,core_match
             core_match.audit(b)
             for layout in {id(l['layout']):l['layout'] for l in b.levels}.values():
@@ -216,7 +222,8 @@ def run(path):
         import reading_units
         reading_units.recount(ws, stats)
         must, review_list = stats['errors'], stats['review']
-        reading_policy.package_notes(ws, stats)
+        # 内部问题清单留在运行夹，不是交给用户的模型资源。
+    if b and must and getattr(b,'clipping_causes',None):must[0]='；'.join(dict.fromkeys(b.clipping_causes))+'。'+must[0]
     must=list(dict.fromkeys(must))
     stats['content']=drafts.content(b)
     losses=drafts.compare(stats['content'],best)

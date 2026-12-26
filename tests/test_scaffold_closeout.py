@@ -195,7 +195,7 @@ def test_patch_rejection_resume_and_two_rejections_keep_exact_base(tmp_path,read
     assert guard.load(ws/'read/closeout.json')['exhausted']
     assert result['通过'] and mcp.load(ws/'uncertainties.json')
     assert mcp.engine(ws,'out',check=True).returncode==0
-    assert mcp.load(ws/'out/uncertainties.json')
+    assert not (ws/'out/uncertainties.json').exists()
 
 
 def test_unnamed_wall_core_window_and_invalid_baseline_exception(tmp_path,reader_engine):

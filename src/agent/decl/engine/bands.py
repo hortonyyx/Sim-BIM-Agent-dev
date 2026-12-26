@@ -262,7 +262,7 @@ def assess(b,root):
 
 
 
-def draft(pack):
+def legacy_draft(pack):
     """只拟有周期支撑的层表。截面退台和图名是独立证据，冲突保留给读图人。"""
     import re
     groups=pack.get('storeys',[])
@@ -348,3 +348,94 @@ def draft(pack):
     if not hints:segment(names[lower:],(main-start)/count,'std',f'{evidence}，约 {step:g} 米一层，上段 {start:.2f} 至主屋面 {main:g}'+('，没把握，请看立面' if abs(count-sum(g['bands'] for g in related))>1 or best['bands']<5 else ''))
     if (hints['why'][-1]=='屋顶构架待核' if hints else top-main>=1.8):add('RF',top-main,'roof',f'主屋面至顶 {top:g}，核实是机房还是构架')
     return ['','## 层表底稿 · 核对后复制，plan 改成自己的模板名','```json',json.dumps({'levels':levels},ensure_ascii=False,separators=(',',':')),'```',*reasons,*notes]
+
+
+def draft(pack):
+    tables=pack.get('level_drafts')
+    if not tables:return legacy_draft(pack)
+    lines=['','## 层表底稿 · A/B 待读图选择，plan 自改']
+    for i,t in enumerate(tables):
+        lines += [f"{'AB'[i]}：{t['reason']}", '```json',
+                  json.dumps({'levels':t['levels']},ensure_ascii=False,separators=(',',':')), '```']
+    if pack.get('level_basements'):
+        lines.append('地库独立待核：'+json.dumps(pack['level_basements'],ensure_ascii=False,separators=(',',':')))
+    lines.extend(pack.get('level_notes',[]))
+    return lines
+
+
+def openings(rows,pack):
+    """Ordinary windows and ground openings; facade copies never count twice.
+
+    Continuous curtain walls are exempt. Short ground glazing and transoms
+    remain protected together; a sign/lintel is not by itself a floor.
+    """
+    seen=set(); base=min((v['z_m'] for v in pack.get('street',{}).values() if v),default=0)
+    rise=(pack.get('level_hints') or {}).get('rise') or 3.5
+    for r in rows:
+        if r.get('kind')=='facet' or r.get('default')=='none':continue
+        side=r.get('side',r.get('id','?')[0])
+        boxes=r.get('boxes')
+        if boxes is None:
+            boxes=[dict(kind=r.get('kind'),z=[r.get('sill',0)+i*r.get('rise',0),r.get('head',0)+i*r.get('rise',0)],
+                        x=[r.get('start',0),r.get('stop',r.get('width',1)*r.get('count',1))])
+                   for i in range(r.get('repeat',1))]
+        for b in boxes:
+            kind=b.get('kind'); a,t=b['z'];x,X=b['x']
+            if kind not in ('window','band','opening','curtain') or t<=a or X<=x:continue
+            if kind=='curtain' and (a>base+rise or t-a>1.65*rise):continue
+            key=(side,round(x,2),round(X,2),round(a,2),round(t,2),kind)
+            if key in seen:continue
+            seen.add(key)
+            yield dict(side=side,x=[x,X],z=[a,t],kind=kind,id=r['id'],inferred=b.get('inferred',False),offset=b.get('offset',False))
+
+
+def phase_lines(pack,root):
+    """Bright inter-window strips corroborate a periodic run's phase.
+
+    These are image measurements, not printed heights. Keep them separate
+    from the openings so a curtain mullion can still be rejected by a reader.
+    """
+    from PIL import Image
+    from scipy.ndimage import gaussian_filter1d,uniform_filter1d
+    from scipy.signal import find_peaks
+    root=Path(root);cache={};out=[]
+    for g in pack.get('storeys',[]):
+        if g.get('bands',0)<5:continue
+        for side in g.get('sides',[]):
+            if side not in 'NESW':continue
+            name=dict(N='North',E='East',S='South',W='West')[side]
+            if side not in cache:
+                path=root/(name+'.webp')
+                if not path.exists():continue
+                with Image.open(path) as im:
+                    scale=(max(im.size)-88)/max(pack['bounds'][1][int(side in 'EW')],pack['bounds'][1][2])
+                    pic=im.crop((44,44,im.width-44,im.height-44)).convert('L')
+                    if pic.width>256:pic=pic.resize((256,pic.height),Image.Resampling.BILINEAR)
+                    cache[side]=(np.asarray(pic,dtype='f')[::-1],scale)
+            gray,scale=cache[side];d=g['rise'];lo,hi=g['z']
+            a=max(0,round(lo*scale));b=min(len(gray),round(hi*scale))
+            if b-a<4*d*scale:continue
+            slab=gray[a:b];columns=np.std(slab,axis=0)>6
+            if columns.sum()<12:continue
+            profile=np.quantile(slab[:,columns],.65,axis=1)
+            response=gaussian_filter1d(profile,max(.5,.035*d*scale))-uniform_filter1d(profile,max(3,round(.65*d*scale)))
+            ix,_=find_peaks(response,distance=.68*d*scale,prominence=max(4,.35*float(np.std(response))))
+            z=(ix+a)/scale
+            if len(z)<4:continue
+            step=median(np.diff(z))
+            if abs(step/d-1)>.035:continue
+            out.append(dict(side=side,z=[round(float(v),3) for v in z],rise=d,interval=g['z'],kind='亮带相位候选'))
+    return out
+
+
+def line_hits(lines,observations,margin=.03,include_inferred=False):
+    """One conflict per side and floor, irrespective of panes or row IDs."""
+    observations=[b for b in observations if include_inferred or not b.get('inferred')]
+    out=[]
+    for z in sorted(set(lines)):
+        sides={b['side'] for b in observations if b['z'][0]+margin<z<b['z'][1]-margin}
+        for s in sorted(sides):
+            hits=[b for b in observations if b['side']==s and b['z'][0]+margin<z<b['z'][1]-margin]
+            out.append(dict(z=round(z,3),side=s,ids=sorted({b['id'] for b in hits}),
+                            kinds=sorted({b['kind'] for b in hits})))
+    return out

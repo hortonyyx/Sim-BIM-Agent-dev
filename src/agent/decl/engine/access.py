@@ -12,7 +12,7 @@ UNIT={'office','retail','industrial','education','hotel','residential','dormitor
 OLD={'office','office/enclosed','retail','manufacturing','workshop','classroom/lecture/training',
      'guest room','living quarters','sleeping quarters','multifamily'}
 
-def swing(gray,inv,wall):
+def _swing(gray,inv,wall,dashed=False):
     """四分之一圆弧应有径向门扇，弧内外应有反差。"""
     a,b=np.array(wall.coords)
     tangent=(b-a)/wall.length
@@ -24,29 +24,87 @@ def swing(gray,inv,wall):
     angle=np.linspace(.17,1.4,19)
     def ink(u,v):
         x,y=origin[:,None,None]+along[:,None,None]*u+across[:,None,None]*v
-        return gray[np.rint(y).astype(int).clip(0,gray.shape[0]-1),np.rint(x).astype(int).clip(0,gray.shape[1]-1)]<204
+        return gray[np.rint(y).astype(int).clip(0,gray.shape[0]-1),np.rint(x).astype(int).clip(0,gray.shape[1]-1)]<(218 if dashed else 204)
     best=None
     for side in (-1,1):
         leaf=np.logical_or.reduce([ink(hinges+d,side*np.linspace(.15,.74,12))
                                   for d in (-.04,0,.04)]).mean(1)
-        if leaf.max()<.5:continue
+        threshold=.25 if dashed else .5
+        if leaf.max()<threshold:continue
         for sign in (-1,1):
             dx,dy=sign*np.cos(angle),side*np.sin(angle)
             for radius in np.arange(.75,1.26,.05):
                 middle=hinges[:,0]+sign*radius/2
-                valid=(middle>=.39)&(middle<=wall.length-.39)&(leaf>=.5)
+                valid=(middle>=.39)&(middle<=wall.length-.39)&(leaf>=threshold)
                 if not valid.any():continue
                 def curve(r):return ink(hinges[valid]+dx*r,dy*r)
                 arc=np.logical_or.reduce([curve(radius+d) for d in (-.04,0,.04)]).mean(1)
                 contrast=arc-.5*(curve(radius-.17).mean(1)+curve(radius+.17).mean(1))
-                score=np.where((arc>=.63)&(contrast>.46),contrast+.3*leaf[valid],0)
+                score=np.where((arc>=(.28 if dashed else .63))&(contrast>(.18 if dashed else .46)),contrast+.3*leaf[valid],0)
                 i=score.argmax()
                 if score[i] and (not best or score[i]>best[0]):
                     best=float(score[i]),wall.interpolate(middle[valid][i]),float(radius)
     return best
 
+_SWINGS={}
+_SWING_IMAGES={}
+
+def swing(gray,inv,wall,dashed=False):
+    key=(id(gray),tuple(inv.flat),tuple(wall.coords),dashed)
+    _SWING_IMAGES[id(gray)]=gray
+    if key not in _SWINGS:_SWINGS[key]=_near_swing(gray,inv,wall,dashed)
+    return _SWINGS[key]
+
+
+def _near_swing(gray,inv,wall,dashed=False):
+    """模型墙线允许偏图 0.3m，近处没有再看到 0.5m；结果投回宿主墙，不改变墙的位置。"""
+    from shapely.affinity import translate
+    found=_swing(gray,inv,wall,dashed)
+    if found and not dashed:return found
+    a,b=np.asarray(wall.coords)
+    normal=np.array([-(b-a)[1],(b-a)[0]])/wall.length
+    choices=[found] if found else []
+    for step in (.2,.4):
+        for offset in (-step,step):
+            shifted=translate(wall,xoff=offset*normal[0],yoff=offset*normal[1])
+            hit=_swing(gray,inv,shifted,dashed)
+            if hit:
+                score,point,width=hit
+                choices.append((score-.08*abs(offset),wall.interpolate(wall.project(point)),width))
+        # 虚线门弧淡，放远了会认错；近处找到的也不再往远处找。
+        if choices or dashed:break
+    return max(choices,key=lambda v:v[0],default=None)
+
+
 def unit(c):
     return c['role'].split('.')[0] in UNIT or role_name(c['role']) in OLD
+
+
+def observed_doors(layout,opens,door,root,cache):
+    """服务间及楼梯朝公共空间的门，逐段用图上门弧优先。"""
+    from facade import parts
+    cells=layout['cells']
+    if 'observed_doors' not in layout:
+        found=layout['observed_doors']=[]
+        source=drawing(layout,root,cache)
+        if source:
+            for s,c in cells.items():
+                if upper(c) or c['role'].split('.')[0] not in ('service','plant','stair'):continue
+                for t,v in cells.items():
+                    if t==s or role_name(v['role']) not in HALL:continue
+                    for wall in parts(sh.line_merge(overlay.intersection(c['p'],v['p'])).simplify(.0001)):
+                        if wall.length<.85:continue
+                        arc=swing(*source[1:],wall)
+                        if arc:found.append((s,t,wall,arc))
+            best={}
+            for proposal in found:
+                s,t,wall,arc=proposal
+                if s not in best or arc[0]>best[s][3][0]:best[s]=proposal
+            layout['observed_doors']=list(best.values())
+    for s,t,wall,arc in layout['observed_doors']:
+        if any(o['kind']=='door' and s in (o['space'],o['other_space']) and
+               sh.LineString([o['p1'],o['p2']]).distance(arc[1])<.7 for o in opens):continue
+        door(s,t,wall,arc[1],arc[2],arc=True)
 
 def upper(c):
     return c.get('over') or c.get('above')
@@ -73,7 +131,9 @@ def routes(layout):
             p=cells[s]['p']
             if not p.intersects(q):continue
             edge=sh.line_merge(overlay.intersection(p,q)).simplify(.0001)
-            w=max(parts(edge),key=lambda e:e.length,default=None)
+            walls=parts(edge)
+            if 'plan' in layout and not layout['plan'].get('c'):walls=[e for e in (roomy(p,q,e) for e in walls) if e is not None]
+            w=max(walls,key=lambda e:e.length,default=None)
             if w is None or w.length<.8-1e-7:continue
             paths[s]=(t,w)
             queue.append(s)
@@ -121,7 +181,10 @@ def open_halls(layout,pairs,root,cache):
             try:edge=overlay.intersection(cells[s]['p'],cells[t]['p'])
             except sh.errors.GEOSException:continue
             if edge.length<.9:continue
-            found=[g for w in parts(sh.line_merge(edge).simplify(.0001)) if w.length>=.9-1e-7 for g in gaps(w)]
+            lines=[w for w in parts(sh.line_merge(edge).simplify(.0001)) if w.length>=.9-1e-7]
+            # 一两米宽的接口上画着门弧，就是有门，不是敞开。
+            if source is not None and edge.length<3 and any(swing(*source[1:],w) for w in lines):continue
+            found=[g for w in lines for g in gaps(w)]
             if found:pairs[s,t]=found
 
 def connect_halls(layout,opens,door):
@@ -197,7 +260,10 @@ def unit_doors(layout,opens,door,root,cache):
                     arc=None
                     if source:
                         key=source[0],tuple(source[2].flat),tuple(wall.coords)
-                        if key not in cache:cache[key]=swing(*source[1:],wall)
+                        virtual=layout.get('dashed',{}).get((s,t),[])+layout.get('dashed',{}).get((t,s),[])
+                        is_dashed=any(seg.intersection(wall.buffer(.01)).length>.5*wall.length for seg in virtual)
+                        key=(*key,is_dashed)
+                        if key not in cache:cache[key]=swing(*source[1:],wall,dashed=is_dashed)
                         arc=cache[key]
                     choices.append((arc[0] if arc else 0,wall.length,t,wall,arc))
             if choices:
@@ -211,20 +277,172 @@ def unit_doors(layout,opens,door,root,cache):
         if t in layout['routes']:linked.add(s)
         if s in layout['routes']:linked.add(t)
     for s,(_,_,t,wall,arc) in layout['unit_doors'].items():
-        if s not in linked:
-            if arc:door(s,t,wall,arc[1],arc[2],arc=True)
-            else:door(s,t,wall)
+        virtual=layout.get('dashed',{}).get((s,t),[])+layout.get('dashed',{}).get((t,s),[])
+        schematic=arc and any(seg.distance(arc[1])<.01 for seg in virtual)
+        if arc and (s not in linked or schematic):
+            near=[o for o in opens if o['kind']=='door' and {o['space'],o['other_space']}=={s,t}]
+            if not any(sh.LineString([o['p1'],o['p2']]).distance(arc[1])<2 for o in near):
+                door(s,t,wall,arc[1],arc[2],arc=True)
+        elif s not in linked:door(s,t,wall)
     for s,t,wall,arc in layout['more_doors']:
-        near=[o for o in opens if o['kind'] in ('door','open') and {o['space'],o['other_space']}=={s,t}]
+        virtual=layout.get('dashed',{}).get((s,t),[])+layout.get('dashed',{}).get((t,s),[])
+        schematic=any(seg.distance(arc[1])<.01 for seg in virtual)
+        near=[o for o in opens if (o['kind']=='door' or o['kind']=='open' and not schematic) and {o['space'],o['other_space']}=={s,t}]
         if not any(sh.LineString([o['p1'],o['p2']]).distance(arc[1])<2 for o in near):
             door(s,t,wall,arc[1],arc[2],arc=True)
+
+def lift_stops(b,level,s):
+    """井道经过的楼层与实际停靠分开；对象 stops 只限定门。"""
+    from authoring import selected_levels
+    cell=level['layout']['cells'][s]
+    plan=level['layout']['plan']
+    spec=plan.get('specs',{}).get(cell.get('local',cell['base']),{})
+    if 'stops' not in spec:
+        for name,(_,_,origin) in b.cores.items():
+            if name==cell['base']:
+                spec=b.plans[origin].get('specs',{}).get(b.aliases.get((origin,name),name),{})
+                break
+    if 'stops' not in spec:return True
+    stops=spec['stops']
+    if not isinstance(stops,list) or not all(isinstance(v,str) for v in stops):
+        from syntax import InputError
+        raise InputError('core.stops 请写层号或层段数组')
+    return level['id'] in selected_levels(','.join(stops),b.levels,part=level['part'])
+
+
+def lift_gap(source,wall):
+    """墙中间连续的白缺口，两端必须仍看得见墙；留白整面不能算门。"""
+    if source is None:return
+    _,gray,inv=source
+    n=max(3,round(wall.length/.08)+1)
+    pts=sh.get_coordinates(sh.line_interpolate_point(wall,np.linspace(0,wall.length,n)))
+    u=pts[-1]-pts[0];side=np.array([-u[1],u[0]])/wall.length
+    xy=pts[:,None,:]+side*np.linspace(-.1,.1,5)[:,None]
+    px=np.rint(xy@inv[:2,:2].T+inv[:2,2]).astype(int)
+    valid=(px[...,0]>=0)&(px[...,0]<gray.shape[1])&(px[...,1]>=0)&(px[...,1]<len(gray))
+    ink=(gray[px[...,1].clip(0,len(gray)-1),px[...,0].clip(0,gray.shape[1]-1)]<160).any(1)
+    i=0;gaps=[]
+    while i<n:
+        j=i
+        while j<n and not ink[j] and valid[j].all():j+=1
+        width=(j-i-1)*wall.length/(n-1)
+        if 0<i<j<n and width>=1.1-1e-7 and ink[i-1] and ink[j]:
+            gaps.append((width,wall.interpolate((i+j-1)*wall.length/(2*(n-1)))))
+        i=max(i+1,j+1)
+    return max(gaps,key=lambda v:v[0],default=None)
+
+
+def roomy(p,q,w):
+    """共墙上前后都有净深的一段。井与井之间的窄缝开不了门；整间都窄的房照旧。"""
+    import plan_doors
+    if w is None or w.length<.6 or p.buffer(-.4).is_empty or q.buffer(-.4).is_empty:return w
+    a,b=np.array(w.coords)[[0,-1]]
+    n=round(w.length/.1)+2
+    pts=a+np.linspace(0,1,n)[:,None]*(b-a)
+    tangent=(b-a)/w.length
+    ok=plan_doors.clearance(p,q,pts,np.array([-tangent[1],tangent[0]]))
+    runs=np.flatnonzero(np.diff(np.r_[False,ok,False])).reshape(-1,2)
+    if not len(runs):return
+    i,j=max(runs,key=lambda r:r[1]-r[0])
+    return w if i<=1 and j>=n-1 else sh.LineString([pts[i],pts[j-1]])
+
+
+def home_sides(b,level,lifts,root,cache):
+    """同一口井在画了图的那层，门朝哪侧。"""
+    import plan_doors
+    layout=level['layout']
+    found={}
+    for s in lifts:
+        base=layout['cells'][s]['base']
+        origin=b.cores[base][2] if base in b.cores else None
+        ref=next((l for l in b.levels if l.get('template')==origin and l['layout'] is not layout),None)
+        if ref is None:continue
+        if 'lift_doors' not in ref['layout']:
+            plan_doors.ready(ref['layout'])
+            lift_doors(b,ref,None,root,cache,None)
+        row=next((r for k,r in ref['layout'].get('lift_doors',{}).items() if ref['layout']['cells'][k]['base']==base),None)
+        if row:found[s]=row[-1]
+    return found
+
+
+def lift_doors(b,level,door,root,cache,note):
+    from declare import core_use
+    from facade import parts
+    layout=level['layout'];cells=layout['cells'];plan=layout['plan']
+    lifts=[s for s,c in cells.items() if core_use(c['role'])=='lift' and not upper(c)]
+    if not lifts:return
+    if 'lift_doors' not in layout:
+        source=drawing({'plan':dict(c=plan.get('c') or plan.get('basis'))},root,cache)
+        choices={s:[] for s in lifts}
+        whole=[s for s,c in cells.items() if unit(c)]
+        for s in lifts:
+            p=cells[s]['p']
+            for t,c in cells.items():
+                if upper(c) or t==s:continue
+                role=c['role'];r=role_name(role)
+                rank={'circulation.lift_lobby':0,'circulation.vestibule':1,'circulation.lobby':2}.get(role)
+                if rank is None:
+                    if r=='corridor':rank=3
+                    elif role.startswith('parking.') or (len(whole)==1 and t in whole and c['p'].area>=.5*plan['out'].area):rank=4
+                    else:continue
+                for wall in parts(sh.line_merge(overlay.intersection(p,c['p'])).simplify(.0001)):
+                    if not plan.get('c'):wall=roomy(p,c['p'],wall)
+                    if wall is None or wall.length<1.1-1e-7:continue
+                    d=np.array(wall.centroid.coords[0])-np.array(p.centroid.coords[0])
+                    axis=int(abs(d[1])>abs(d[0]));side=(axis,int(d[axis]>0))
+                    gap=lift_gap(source,wall)
+                    if layout.get('dense'):
+                        import plan_doors
+                        if not plan_doors.lift_clear(layout,s,t,wall,gap):continue
+                    choices[s].append((gap is None,rank,-wall.length,t,wall,gap,side))
+        # 同排相邻的井以共同可开的方向为准；不可为了统一方向开进禁用空间。
+        homes=home_sides(b,level,lifts,root,cache) if not plan.get('c') else {}
+        groups=[]
+        for s in lifts:
+            group={s}
+            for other in list(groups):
+                if any(cells[s]['p'].distance(cells[t]['p'])<.4 and min(abs(cells[s]['p'].centroid.x-cells[t]['p'].centroid.x),abs(cells[s]['p'].centroid.y-cells[t]['p'].centroid.y))<.35 for t in other):
+                    group|=other;groups.remove(other)
+            groups.append(group)
+        proposals=layout['lift_doors']={}
+        for group in groups:
+            available=[{r[-1] for r in choices[s]} for s in group if choices[s]]
+            common=set.intersection(*available) if available else set()
+            manual_sides=[]
+            for s in group:
+                names={s,cells[s]['base'],cells[s].get('local')}
+                for raw in plan['raw'].get('doors',[]):
+                    if not isinstance(raw,list) or len(raw)<3 or not any(n in names for n in raw[:2]):continue
+                    target=next((n for n in raw[:2] if n not in names),None)
+                    manual_sides.extend(r[-1] for r in choices[s] if target in (r[3],cells[r[3]]['base'],cells[r[3]].get('local')))
+            def score(d):
+                return (d not in manual_sides,bool(homes) and d not in {homes[s] for s in group if s in homes},sum(min((r[0],r[1]) for r in choices[s] if r[-1]==d)[0]*10+min(r[1] for r in choices[s] if r[-1]==d) for s in group if choices[s]))
+            direction=min(common,key=score,default=None)
+            for s in group:
+                rows=[r for r in choices[s] if direction is None or r[-1]==direction]
+                if rows:proposals[s]=min(rows,key=lambda r:r[:3])
+    if door is None:return
+    missing=[]
+    manual=plan['raw'].get('doors',[])
+    for s in lifts:
+        if not lift_stops(b,level,s):continue
+        names={s,cells[s]['base'],cells[s].get('local')}
+        if any(isinstance(r,list) and len(r)>2 and any(n in names for n in r[:2]) for r in manual):continue
+        if any(o['kind']=='door' and s in (o['space'],o['other_space']) for o in level['opens']):continue
+        row=layout['lift_doors'].get(s)
+        if row is None:missing.append(cells[s].get('local',cells[s]['base']));continue
+        _,_,_,t,wall,gap,_=row
+        door(s,t,wall,gap[1] if gap else None,1.1,lift=True,observed=gap is not None)
+    if missing:note('core.lift', '电梯 '+ '、'.join(sorted(missing))+' 未邻接可设门的公共空间，未补门，请核井位或停层')
+
 
 def connect(b,level,door,note):
     """以已有通道为零代价，优先用公共空间到达厅、梯。"""
     from facade import parts
     cells=level['layout']['cells']
     roles={s:role_name(c['role']) for s,c in cells.items()}
-    targets={s for s,r in roles.items() if r in ('stairwell','lobby')}
+    from declare import core_use
+    targets={s for s,r in roles.items() if r in ('stairwell','lobby') or core_use(cells[s]['role'])=='lift' and lift_stops(b,level,s)}
     if not targets:return
     entry=set()
     doors=set()
@@ -247,7 +465,8 @@ def connect(b,level,door,note):
         s,t=keys[i],keys[j]
         if t in walls[s] or s in level['layout']['isolated'] or t in level['layout']['isolated']:continue
         if level['layout']['has_halls'] and (unit(cells[s]) or unit(cells[t])) and roles[s] not in HALL and roles[t] not in HALL:continue
-        wall=max(parts(overlay.intersection(polygons[i],polygons[j])),key=lambda w:w.length,default=None)
+        wall=max((w for w in (roomy(polygons[i],polygons[j],w) for w in parts(overlay.intersection(polygons[i],polygons[j]))) if w),
+                 key=lambda w:w.length,default=None)
         if wall and wall.length>=.8:walls[s][t]=walls[t][s]=wall
     queue=[(0,start)]
     dist={start:0}

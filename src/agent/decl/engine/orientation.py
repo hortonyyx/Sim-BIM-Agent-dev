@@ -66,7 +66,8 @@ def guide(pack):
     lines=[]
     for k,v in pack.get('labels',{}).items():
         lines.append(v if k=='warning' else k+' 图上字样（请核） '+'、'.join(t for t,*_ in v))
-    return lines
+    import streets
+    return lines+streets.describe(pack)
 
 def ground(pack,mesh,root,rows=()):
     import elevation

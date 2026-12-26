@@ -83,6 +83,20 @@ def attach(ap,planes,byspace):
     if len(hits)!=1:raise ValueError('不能唯一定位宿主')
     return hits[0]
 
+
+def published_wall_parts(pl,q):
+    """接土裁切产生的零宽回折，在实际发布的毫米坐标上消掉。"""
+    p=pl.lift(q);axis=int(abs(pl.dy)>abs(pl.dx))
+    def ring(r):return [(v[axis],v[2]) for v in r]
+    flat=sh.Polygon(ring(p['outer']),[ring(h) for h in p.get('holes',[])])
+    if flat.is_valid and flat.area>0:return [q]
+    scale=(pl.dx,pl.dy)[axis]
+    result=[]
+    for piece in parts(flat.buffer(0)):
+        def local(r):return [((x-pl.a[axis])/scale,z) for x,z in r.coords]
+        result.append(sh.Polygon(local(piece.exterior),[local(h) for h in piece.interiors]))
+    return result
+
 def surfaces(b,m,B,ids,config):
     planes,faces,byspace={}, {},defaultdict(list)
     for x in m['boundaries']:
@@ -136,7 +150,9 @@ def surfaces(b,m,B,ids,config):
             mask=overlay.union_all(openings)
             areas=[(overlay.intersection(p,mask),True),(overlay.difference(p,mask),False)]
         for area,isopen in areas:
-            for q in parts(area):
+            chunks=list(parts(area))
+            if pl.wall and j is None:chunks=[p for q in chunks for p in published_wall_parts(pl,q)]
+            for q in chunks:
                 if pl.wall and q.area<.05:
                     x,y,X,Y=q.bounds
                     if pl.xyz(x,y)==pl.xyz(X,y) or mm(y)==mm(Y):continue
@@ -173,6 +189,9 @@ def surfaces(b,m,B,ids,config):
     zero=B['site']['zero_level']
     base=min(l['z'] for l in b.levels)
     ground=config.get('ground',{})
+    measured={}
+    sampler=getattr(b,'wall_ground',None)
+    entrance=next((l['z'] for l in b.levels if l['id']=='G'),base)
     for i,pl in planes.items():
         f=faces[i]
         left=pl.base
@@ -183,13 +202,15 @@ def surfaces(b,m,B,ids,config):
             mask=overlay.union_all(contact[i],grid_size=.001)
             left=overlay.difference(pl.base,mask,grid_size=.001)
         if pl.wall:
-            line=ground.get(f['id'],[[0,zero],[pl.length,zero]])
+            line=ground.get(f['id']) or (sampler(pl.a,pl.b,entrance) if sampler and not left.is_empty else [[0,entrance],[pl.length,entrance]])
+            line=[list(v) for v in line]
+            line[0][0]=0.;line[-1][0]=pl.length
             if not left.is_empty and max(v for u,v in line)>left.bounds[1]:
                 low=min(base,min(v for u,v in line))-1
                 mask=sh.Polygon([*line,[line[-1][0],low],[line[0][0],low]])
                 split(i,overlay.intersection(left,mask),'ground')
                 left=overlay.difference(left,mask)
-        soil=f['kind']=='floor' and pl.a[2]<=min(zero,base)+.002
+        soil=f['kind']=='floor' and pl.a[2]<=base+.002  # ±0 是基准，不能拿来判断接土。
         split(i,left,'ground' if soil else 'outdoor')
         rs=f['regions']
         if len(rs)>1:rs.sort(key=lambda r:(geom[id(r)].bounds,r['boundary'],bool(r.get('open'))))
@@ -230,10 +251,9 @@ def surfaces(b,m,B,ids,config):
             for q in parts(overlay.intersection(geom[id(r)],p)):
                 rid=r['id']
                 if r['boundary']=='ground':
-                    if q.area<1e-8:continue
-                    raise ValueError(f"{old.get('id',rid)} {rid} 洞口接土，核地面线、下沉庭院和标高")
-                if id(r) in virtual:
-                    # 旧 delivery 可另挂示意门。显式 dashed 优先，仅跳过落在虚边界的部分。
+                    total+=q.area
+                    continue  # 仅保留地面线以上的开口，不挪首层楼面或房界。
+                if id(r) in virtual and fields['kind']!='door':
                     total+=q.area
                     b.review.append('delivery.apertures：已去掉虚边界上的开口，请核 dashed')
                     continue
@@ -284,8 +304,10 @@ def surfaces(b,m,B,ids,config):
             start,_,first,u=group[0]
             stop=max(v[1] for v in group)
             r,f,pl,p=regions[first]
-            line=ground.get(f['id'],[[0,zero],[mm(stop-start),zero]])
+            baseline=[pl.xyz(t-u,0)[:2] for t in (start,stop)]
+            line=sampler(*baseline,entrance) if sampler else [[0,entrance],[mm(stop-start),entrance]]
+            if f['id'] in ground:line=ground[f['id']]
             eid='E'+str(len(B['facades'])+1)
-            B['facades'].append(dict(id=eid,name='立面 '+eid,baseline=[pl.xyz(t-u,0)[:2] for t in (start,stop)],ground_line=line))
+            B['facades'].append(dict(id=eid,name='立面 '+eid,baseline=baseline,ground_line=line))
             for _,_,rid,_ in group:regions[rid][0]['facade']=eid
     return regions,outer,filled,source

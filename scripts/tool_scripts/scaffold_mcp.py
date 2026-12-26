@@ -20,11 +20,16 @@ from mcp import types
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
-from src.utils.save_file import patiently, save_json as save
+from src.utils.save_file import patiently, save_json as _save
+
+
+def save(path, value):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    _save(path, value)
 
 ROOT = Path(__file__).resolve().parents[2]
 DECL = ROOT / "src/agent/decl"
-PREVIEWS = ("plan.png", "facades.jpg")
+PREVIEWS = ("plan.png", "facades.jpg", "core.png")
 TEXT = {"type": "string"}
 REV = {"type": "integer", "minimum": 0}
 
@@ -37,9 +42,9 @@ def schema(name, description, required, **properties):
 
 
 TOOLS = [
-    schema("read", "无参数读目录与原话。id 取目录中的文字、building.json 或 audit/result.json。", "",
+    schema("read", "读一份文字，常用 id 是 building.json。资料已在首条消息里，一般不用读；无参数给目录。", "",
            id=TEXT),
-    schema("view", "area 为米 [x0,y0,x1,y1]，id 用 W/E/S/N、plan 或 图号:摆法如 page1+1:1。"
+    schema("view", "落地后 area 为米 [x0,y0,x1,y1]，id 用 W/E/S/N 或 plan；落笔前用文件 id。"
            "文件 id 用原图左上起像素 box [左,上,右,下]。turn 为顺时针度数。", "id",
            id=TEXT, box={"type": "array", "items": REV, "minItems": 4, "maxItems": 4},
            area={"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
@@ -65,18 +70,35 @@ def engine(run, *args, check=False):
     command = [sys.executable, "-B", "-X", "utf8", "-P"]
     if check:
         command.append(str(script))
-    elif args and args[0] == "review":
-        command += ["-m", "src.agent.decl.review"]
+    elif args and args[0] in ("review", "inspect"):
+        command += ["-m", "src.agent.decl.review" + (".inspection" if args[0] == "inspect" else "")]
         args = args[1:]
     else:
         command += ["-m", "scripts.tool_scripts.decl_runner", str(script)]
     return subprocess.run([*command, *args], cwd=run, stdin=subprocess.DEVNULL,
                           capture_output=True, encoding="utf8", errors="replace",
-                          env={**os.environ, "PYTHONPATH": str(ROOT)})
+                          env={**os.environ, "PYTHONPATH": os.pathsep.join(filter(None,[str(ROOT),os.environ.get('PYTHONPATH')]))})
 
 
-def patch(draft, ops):
+def patch(draft, ops, notices=None):
+    # Protected metadata is checked before any mutation.
     for change in ops:
+        path=change.get('path',[])
+        if path[:2]==['delivery','revision'] or (path==['delivery'] and ('delivery' in draft or 'revision' in change.get('value',{}))):
+            raise ValueError('请定位到 delivery 内的字段，版本号由宿主分配')
+    notices = notices if notices is not None else []
+    for index,change in enumerate(ops,1):
+        try:
+            before=len(notices)
+            _patch_step(draft, change, notices)
+            for note in notices[before:]:note.setdefault('步骤',index)
+        except (KeyError,IndexError,TypeError,ValueError) as exc:
+            skipped=change.get('op')=='remove' and isinstance(exc,(KeyError,IndexError))
+            notices.append(dict(步骤=index,路径=change.get('path'),原因='不存在，已跳过' if skipped else str(exc)))
+    return draft
+
+
+def _patch_step(draft, change, notices):
         op, path = change["op"], change["path"]
         if path[:2] == ["delivery", "revision"]:
             raise ValueError("版本号由宿主分配")
@@ -91,31 +113,31 @@ def patch(draft, ops):
         if isinstance(obj, list):
             if k == "-" and op == "add":
                 k = len(obj)
-            if type(k) is not int or not 0 <= k < len(obj) + (op == "add"):
-                raise ValueError("数组下标超出范围")
+            if type(k) is not int or k < 0:
+                raise ValueError("数组下标从零开始")
+            if k>=len(obj) and op in ('add','replace'):
+                obj.append(change['value']);return
+            if k>=len(obj) and op=='remove':
+                notices.append(dict(路径=path,原因='不存在，已跳过'));return
         elif not isinstance(obj, dict) or not isinstance(k, str):
             raise ValueError("请定位到对象或数组内")
         if op == "add":
             if isinstance(obj, list):
                 obj.insert(k, change["value"])
-            elif k in obj:
-                raise ValueError("字段已存在，请用 replace")
             else:
                 obj[k] = change["value"]
         elif op == "remove":
-            del obj[k]
+              if isinstance(obj,dict) and k not in obj:
+                  notices.append(dict(路径=path,原因='不存在，已跳过'))
+              else:del obj[k]
         elif op == "replace":
-            if isinstance(obj, dict) and k not in obj:
-                raise ValueError("字段不存在，请用 add")
             obj[k] = change["value"]
         else:
             raise ValueError("未知操作")
-    return draft
-
-
 def catalog(run):
     files = {"room_types.json": DECL / "engine/room_types.json"}
     for name in ("building.json", "audit/result.json", "audit/hosts.json", "audit/space_ids.json",
+                 "inspection/issues.json",
                  "best/building.json", "uncertainties.json", *PREVIEWS):
         path = run / name
         if path.is_file() and path.resolve().is_relative_to(run):
@@ -128,6 +150,8 @@ def catalog(run):
         path = Path(original).resolve()
         if path.is_relative_to(run / "originals") and path.is_file():
             files["pack/raw/images/" + name] = path
+    for path in (run/'inspection/batches').rglob('*.jpg'):
+        if path.resolve().is_relative_to(run):files[path.relative_to(run).as_posix()]=path
     return files
 
 
@@ -240,6 +264,11 @@ def explain_repeats(revision, errors):
 
 def build(run, revision):
     start = time.monotonic()
+    previous_build_seconds = revision.get('build_seconds',0)
+    from src.agent import inspection
+    inspecting = inspection.enabled(run)
+    if inspecting:
+        inspection.remember_build(run, revision['rev'])
     report = run / "audit/result.json"
     report.unlink(missing_ok=True)
     for name in PREVIEWS:
@@ -284,6 +313,11 @@ def build(run, revision):
                if r.get('status') == '待核对']
     revision.update(passed=not errors, feedback={"必须改": errors, "请看一眼": list(dict.fromkeys(pending+review)) if pending else review[:12],
                     "叠图": [p for p in PREVIEWS if (run / p).is_file()]})
+    if inspecting:
+        revision['feedback']['改后退步'] = inspection.regressions(run, revision['rev'], audit)
+        seconds=round(time.monotonic()-start,3)
+        revision['build_seconds']=round(previous_build_seconds+seconds,3)
+        revision.setdefault('landing_rounds', []).append(dict(rev=revision['rev'],seconds=seconds,passed=not errors))
     revision.pop("pending", None)
     save(run / "revision.json", revision)
 
@@ -335,6 +369,10 @@ def invoke(run, name, args):
             data.pop("image_sources", None)
             for item in data.get("inputs", []):
                 item["path"] = Path(item["path"]).name
+        if ident == "audit/result.json" and isinstance(data, dict) and (run / "job.json").exists() \
+                and load(run / "job.json").get("flow_version") == 2:
+            # 坐标流水账有几万字，看回执用不上，只给结论。
+            data = {k: data[k] for k in ("published", "ok", "errors", "summary", "content") if k in data}
         return {"rev": rev, "id": ident, "内容": data}, []
 
     key = args["key"]
@@ -354,9 +392,17 @@ def invoke(run, name, args):
         if name == "write" and not (run / "parent.json").exists():
             draft = args["draft"]
         elif name == "patch":
-            draft = patch(load(run / "building.json"), args["ops"])
+            notices=[]
+            draft = patch(load(run / "building.json"), args["ops"],notices)
+            revision['patch_notices']=notices
         else:
             raise ValueError("子版只允许 patch")
+        from src.agent import inspection
+        if inspection.enabled(run):
+            draft = dict(draft)
+            delivery = dict(draft.get('delivery') or {})
+            delivery['title'] = re.sub('首版|复核版|修订版', '', delivery.get('title', '')).strip() or '模型'
+            draft['delivery'] = delivery
         from src.agent import scaffold_closeout as closeout
         guard_path = run/'read/closeout.json'
         if guard_path.exists():
@@ -379,6 +425,12 @@ def invoke(run, name, args):
         save(run / "revision.json", revision)
         revision = recover(run)
     feedback = revision["feedback"]
+    if revision.get('patch_notices'):feedback['补丁提示']=revision['patch_notices']
+    if (run / "job.json").exists() and load(run / "job.json").get("flow_version") == 2:
+        if not revision["passed"]:
+            return {"通过": False, "必须改": feedback["必须改"], "补丁提示":revision.get('patch_notices',[]), "改后退步": feedback.get('改后退步',[]), "rev": revision["rev"]}, []
+        return {"通过": True, **feedback, "rev": revision["rev"]}, [
+            picture(run / p, limit=1600) for p in feedback["叠图"]]
     if revision["passed"] and (run/'read/closeout.json').exists():
         left = load(run/'audit/result.json').get('unit_mismatch')
         if left:

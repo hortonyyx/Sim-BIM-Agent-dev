@@ -332,6 +332,34 @@ def ground_glass(info,boxes):
     return boxes
 
 
+def plain(info,b):
+    """口的两侧总有门框、墙柱或明暗差；有一侧里外一个样，就是墙面。"""
+    s=info['scale'];g=info['g'];z=b['z'][0]
+    lo,hi=round((z+.5)*s),round(min(b['z'][1]-.2,z+2.4)*s)
+    for x,k in ((b['x'][0],1),(b['x'][1],-1)):
+        i,o=sorted((round((x+k*.1)*s),round((x+k*.6)*s))),sorted((round((x-k*.6)*s),round((x-k*.1)*s)))
+        inside,outside=g[lo:hi,max(0,i[0]):max(0,i[1])],g[lo:hi,max(0,o[0]):max(0,o[1])]
+        if min(inside.size,outside.size)>=4 and abs(float(np.median(inside))-float(np.median(outside)))<8:return True
+    return False
+
+
+def on_wall(info,boxes):
+    """落地口的下沿收到有贴图的地方；大半在路面以下、收完不够一人高的不是口。"""
+    s=info['scale'];valid=info['valid'];out=[]
+    for b in boxes:
+        if b['kind']!='opening' or b.get('measured'):
+            out.append(b);continue
+        if b.get('default')=='待认' and plain(info,b):continue
+        l,r=[round(v*s) for v in b['x']];u,v=[max(0,round(t*s)) for t in b['z']]
+        rows=valid[u:v,l:r].mean(1)>.7 if v>u and r>l else np.zeros(0,bool)
+        if not len(rows) or rows.mean()>.9:
+            out.append(b);continue
+        start=int(np.argmax(rows)) if rows.any() else len(rows)
+        if rows.mean()<.6 or (len(rows)-start)/s<1.9:continue
+        out.append(dict(b,z=[round((u+start)/s,3),b['z'][1]]))
+    return out
+
+
 def street(side,info,boxes):
     """店铺上亮窗下的明暗广告可打断玻璃。仅在落地开口接商业房间时启用。"""
     s=info['scale']
@@ -345,6 +373,8 @@ def street(side,info,boxes):
         x,X=[round(t*s) for t in b['x']]
         patch=g[:,x:X]
         if patch.shape[1]<s:continue
+        # 半截在路面以下时，贴图边缘本身就是一道横纹，不能当卷闸。
+        if info['valid'][l:r,x:X].mean()<.9:continue
         dx=abs(np.diff(patch,axis=1)).mean(0)
         dy=abs(np.diff(patch,axis=0)).mean(0)
         if (np.median(dy)>6 and np.median(dy)>1.9*np.median(dx)
@@ -553,6 +583,6 @@ def refine(pack,infos,walls):
             boxes=extend_glass(info,boxes)
             boxes=framed(side,info,boxes)
             boxes=ground_glass(info,boxes)
-            boxes=street(side,info,boxes)
-        if boxes:walls[side]=regroup(pack,side,walls[side],boxes)
+            boxes=on_wall(info,street(side,info,boxes))
+        if boxes or raw[side]:walls[side]=regroup(pack,side,walls[side],boxes)
     return walls

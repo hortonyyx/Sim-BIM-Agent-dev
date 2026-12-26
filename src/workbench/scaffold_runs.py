@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 from src.agent.viewer_publication import VIEWER_FILENAME
 from . import runs
@@ -16,7 +17,7 @@ from .custom_connections import _output_parameter, freeze_custom_connection
 from .storage import ROOT, InputError, inside, read_json, save_json
 
 
-def configure(prepared, directory, executable, catalog, parent=None):
+def configure(prepared, directory, executable, catalog, parent=None, *, submitted_at=None):
     frozen = read_json(prepared / "input.json")
     frozen.update(mode="declaration")
     save_json(prepared / "input.json", frozen)
@@ -52,11 +53,15 @@ def configure(prepared, directory, executable, catalog, parent=None):
         branch = 1 + sum(read_json(p).get("parentRunId") == parent.name
                          for p in directory.parent.glob("run-*/input.json"))
     save_json(prepared / "scaffold/job.json", {
+        "flow_version": 2,
+        "submitted_at": time.time() if submitted_at is None else submitted_at,
+        **{key: frozen[key] for key in ("fast", "split_reading") if key in frozen},
         "config": config, "text": [t for t in text if t.strip()], "inputs": assets,
         "parent": str(parent / "scaffold") if parent else None, "branch": branch})
 
 
 def revise(root, parent, original, model_id, edits, request_id, connection_view):
+    submitted_at=time.time()
     from .revisions import _digest, _freeze_inputs
     model = read_json(inside(parent, "scaffold/out/building.json"))
     expected = hashlib.sha256((model["model"] + "/" + model["revision"]).encode()).hexdigest()
@@ -73,7 +78,7 @@ def revise(root, parent, original, model_id, edits, request_id, connection_view)
         frozen = read_json(prepared / "input.json")
         frozen.update(parentRunId=parent.name, parentModelId=model_id, edits=edits, editRequestId=request_id)
         save_json(prepared / "input.json", frozen)
-        configure(prepared, directory, runs.workbench_executable(), indexed, parent)
+        configure(prepared, directory, runs.workbench_executable(), indexed, parent, submitted_at=submitted_at)
         started = dict(id=directory.name, status="running", parentRunId=parent.name, mode="declaration", message="")
         save_json(prepared / "status.json", started)
         prepared.rename(directory)

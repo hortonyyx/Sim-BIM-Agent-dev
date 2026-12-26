@@ -32,9 +32,11 @@ class Questions:
             answers[path.stem] = row
         return answers
 
-    def __init__(self, run, config, progress=None):
+    def __init__(self, run, config, progress=None, *, directory=None):
         self.run, self.config, self.progress = Path(run).resolve(), config, progress
-        self.directory = self.run / "read"
+        self.directory = (self.run / directory).resolve() if directory else self.run / "read"
+        if not self.directory.is_relative_to(self.run):
+            raise ValueError("答卷目录越界")
         for name in ("answers", "calls"):
             (self.directory / name).mkdir(parents=True, exist_ok=True)
         self.rounds = []

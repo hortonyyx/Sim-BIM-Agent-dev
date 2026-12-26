@@ -168,6 +168,8 @@ def projection():
     return plane
 
 def geometry(B,M):
+    import records
+    require(not records.roof_conflicts(B),'屋面用途重叠')
     from rescue import residual
     def overlaps(shapes,union):
         if sum(q.area for q in shapes)-union.area<=1e-9:return False
@@ -232,6 +234,7 @@ def geometry(B,M):
         except ValueError as e:raise ValueError(f['id']+' '+str(e)) from e
 
 def package(root,P):
+    require(not (root/'uncertainties.json').exists(),'内部清单不能进包')
     rows=P['resources']
     allrows=rows+P.get('omitted',[])
     require(len({r['name'] for r in allrows})==len(allrows),'清单重名')

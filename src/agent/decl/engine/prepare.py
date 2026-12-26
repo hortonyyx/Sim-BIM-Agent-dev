@@ -86,8 +86,20 @@ def snap_ring(ring):
 
 
 def resolve_north(pack,c,ws):
+    # 声明不是原话；包括旧备料已算出的角度，也必须重新核原话。
+    import authoring
+    declared=authoring.user_crs(pack.get('said',[]))
     frame=pack.get('mesh_frame')
     cs=c.get('coordinate_system',{})
+    old=pack.get('bearings') or {}
+    if not declared:
+        c.pop('coordinate_system',None)
+        c['assumptions']=[a for a in c.get('assumptions',[]) if not re.search(
+            r'EPSG\s*[:：]?\s*\d+|香港\s*1980|HK\s*1980',str(a),re.I)]
+        pack['bearings']=bearings({},frame['yaw_degrees'] if frame else 0,dict(
+            grid=old.get('grid'),source='用户未说明坐标系'))
+        return
+    cs=c['coordinate_system']=dict(cs,crs=declared)
     if not frame:
         if cs:c['warn'].add('坐标系缺网格参照')
         return
@@ -99,6 +111,7 @@ def resolve_north(pack,c,ws):
     if grid and not old.get('grid'):
         pack['bearings']=dict(bearings({},frame['yaw_degrees'],dict(old,grid=grid)),**old)
     if not cs:return
+    pack['bearings']=bearings({},frame['yaw_degrees'],dict(grid=grid,source='用户坐标系待网格核实'))
     crs=cs.get('crs')
     code=str(crs).strip().upper().removeprefix('EPSG:')
     angle=site_info.convergence(grid['east_m'],grid['north_m'],code) if grid and isinstance(crs,(str,int)) else None
@@ -667,6 +680,8 @@ def emit(out,pack,name,short,im,source,tilt,parts,hint=None,manual=False,unit=No
         c=choices[0]
         c['shell_m']=pack['outlines'][c['outline']]['polygons'][c['part']]['outer']
     d['paper']=paper.frame(d)
+    import public
+    public.preview(pic,d)
     d['focus']=paper.focus(pic,d)
     d['zooms']=paper.zooms(pic,d)
     view=plot(pic,d['paper'],d['paper']['box'],limit=1590)
@@ -1095,7 +1110,7 @@ def bearing_label(angles):
         g=angles['grid']
         a=angles['mesh_deg']
         return (f"节点投影坐标约 E {g['east_m']:.2f}、N {g['north_m']:.2f} 米。楼轴相对格网北顺时针 +X {a['E']:.3f}°、+Y {a['N']:.3f}°。"
-                "无真方位。按地址和坐标量级判断坐标系，能确认再填 about.crs（EPSG 代码）。")
+                "仅在用户原话说明坐标系时采用并核网格；未说明就留空，北向暂定并列入假定。")
     if not true: return angles.get('source','无地理参照')+'，无真方位，只是楼的轴向。东 +X，北 +Y。'
     status='候选，坐标系待核' if angles.get('tentative') else '已知'
     gamma=angles.get('convergence_deg')
@@ -1105,11 +1120,14 @@ def bearing_label(angles):
 
 
 def guide(pack,compact=False):
+    resolve_north(pack,{'warn':set()},Path('.'))
     lines=['# 备料 · 米','', '|原图|楼层或用途|图号|四向截面 · 中位/P90 米|表格自读|',
            '|---|---|---|---|---|']
     if compact:lines[2]='|原图|图名|图号|框·块号用途㎡/读字（依号列，×为重复数，单=单元，电=电梯，?待核）|表|'
     project=pack.get('project',{})
     lines[1:1]=[f"项目 {project.get('name','未提供')} · 地址 {project.get('address','未提供')}"]
+    import edges
+    lines.append(edges.summary(pack))
     for name,info in pack['reading'].items():
         title=str(pack['captions'].get(name) or '核标题').replace('|','/').replace('\n',' ')
         table=('有 ' if info['ruled_px'] else '疑有文字栏 ')+info['table'] if info['table'] else '未检出'
@@ -1133,10 +1151,11 @@ def guide(pack,compact=False):
     if not pack['reading']: lines.append('无图片。')
     if not pack['drawings']: lines.append('缺可用平面。室内布局待补。')
     else:
-        lines.append('图号-1.jpg 先核框和方向，红虚线是候选虚边界。')
+        lines.append('图号-1.jpg 先核框和方向，红虚线是候选虚边界，青色补走廊。绿线 d1… 自动开门，漏的写 doors，错的用 "drop":["d3"]。')
         if any(d.get('provisional') for d in pack['drawings']):
             lines.append('暂用米格缺可靠尺度。用尺寸链核对，frame.scale 填实际米数除以示意米数。')
-    import orientation,bands
+    import orientation,bands,plan_landing
+    lines.extend(plan_landing.bay_guide(pack))
     lines.extend(orientation.guide(pack))
     lines.extend(pack.get('core_angles',[]))
     if pack['mesh_frame']:
@@ -1152,6 +1171,15 @@ def guide(pack,compact=False):
             from quantities import ranges
             draft=draft[:stop]+[(ranges(ids)+' ' if ids else '')+why for why,ids in reasons.items()]
         lines.extend(draft)
+        striped={}
+        for hint in pack.get('window_rows',{}).get('texture_hints',[]):
+            near=next((k for k in striped if k[0]==hint['row'] and abs(k[1]-hint['z'][0])<1),(hint['row'],hint['z'][0]))
+            striped.setdefault(near,[]).append(hint['order'])
+        if striped:
+            one=next(iter(striped))
+            lines.append('像百叶或花格（暗底密横条，对着图定）：'+'；'.join(
+                f"{row} 窗脚 {z:.1f} 米那层第 {'、'.join(map(str,sorted(set(n))))} 个" for (row,z),n in striped.items())+
+                f'。序号在同一层里从坐标小端数。是就写 {{"use":"{one[0]}","as":"louver","levels":"那一层","only":{sorted(set(striped[one]))}}}，整排都是就不写 only。')
         for side,spans in pack.get('grey',{}).items():
             if spans:lines.append(side+' 灰面没有底稿 Z '+ '、'.join(f'{a:g}–{b:g}' for a,b in spans))
         lines+=['',bearing_label(pack['bearings']),
@@ -1213,6 +1241,7 @@ def build(run=Path('run'),out=Path('pack')):
     pack=dict(mesh_frame=None,bounds=None,outlines=[],missing_z=[],drawings=[],facts=facts,
               captions=captions,reading={},notes=[v for v in notes if v])
     pack.update(project=site_info.identity(dec,get('project.json'),manifest),version=7)
+    pack['said']=read(out/'intake.json').get('said',[]) if (out/'intake.json').is_file() else []
     if run.resolve()!=(out.parent/'run').resolve(): pack['input_dir']=str(run.resolve())
     timings={}
     def timed(key,func,*args):
@@ -1230,6 +1259,12 @@ def build(run=Path('run'),out=Path('pack')):
             mesh=timed('load',MeshObservation,path)
             doc=site_info.header(path)
             ref=site_info.reference(manifest,doc)
+            import authoring
+            crs=authoring.user_crs(pack['said'])
+            grid=ref.get('grid')
+            angle=site_info.convergence(grid['east_m'],grid['north_m'],crs) if grid and crs else None
+            ref=dict(grid=grid,source='用户未说明可核实的坐标系')
+            if angle is not None:ref.update(crs=crs,north_deg=angle,convergence_deg=angle,source='用户坐标系 '+crs)
             frame,pts=timed('frame',frame_for,mesh,ref.get('north_deg',0))
             bounds=[pts.min(0).tolist(),pts.max(0).tolist()]
             pack.update(mesh_frame=frame,bounds=bounds,bearings=bearings(manifest,frame['yaw_degrees'],ref),street=site_info.street(mesh,frame))
@@ -1265,8 +1300,15 @@ def build(run=Path('run'),out=Path('pack')):
             texture.result()
             records,weak,old=[],[],[]
             pack['grey']={}
+            def bay_texture(side):
+                bounds=np.array(pack['bounds'],float)
+                base=(pack.get('street',{}).get(side) or {}).get('z_m',0) or 0
+                bounds[1,2]=min(bounds[1,2],base+8)
+                name=next(n for n in SIDES if n[0]==side)
+                pic=render(mesh,frame,bounds,name,out,limit=88+round(max(np.ptp(bounds,axis=0))*25))
+                return pic,bounds
             ready=timed('regular',elevation.finish,out,pack,[job.result() for job in detection.values()],
-                        {s:views[s].result() for s in detection},sys.modules[__name__])
+                        {s:views[s].result() for s in detection},sys.modules[__name__],bay_texture)
             for name,(groups,pending,grey,legacy) in zip(detection,ready):
                 records.extend(groups)
                 weak.extend(pending)
@@ -1276,12 +1318,30 @@ def build(run=Path('run'),out=Path('pack')):
             pack['storeys']=bands.summarize(pack,out,old)
             import regular
             pack["level_hints"]=regular.level_hints(pack,records)
+            import heights
+            # Optional already-read diagram facts use the same generic height
+            # solver as later readers. Their datum is never the mesh zero.
+            pack['level_facts']=dec.get('level_facts') or manifest.get('level_facts') or {}
+            heights.prepare_levels(pack,records,out)
+            import transom
+            pack['window_rows']=timed('window rows',transom.window_rows,out,pack,records,None,
+                                     {s:views[s].result() for s in detection})
+            weak.extend(pack['window_rows']['pending'])
+            write(out/'pending.json',weak)
+            for name in detection:
+                elevation.paint(elevation.reduced(views[name].result()),bounds,name,
+                                [r for r in records if r['side']==name[0]],sys.modules[__name__],
+                                pack.get('bearings')).save(out/(name+'.jpg'),quality=91)
             orientation.ground(pack,mesh,out,records)
             segments=timed('wall drafts',facets.draft,out,pack,strips.result(),records)
             write(out/'rows.json',records+segments)
         else:
             write(out/'rows.json',[])
             write(out/'pending.json',[])
+    import plan_landing
+    pack['covered_bays']=plan_landing.covered_bays(pack)
+    import edges
+    timed('roof edges',edges.measure,pack)
     sections=[]
     for r in pack['outlines']:
         def summary(p):
@@ -1546,9 +1606,9 @@ def prompt(root):
     pack=read(root/'pack.json')
     for k,v in dict(reading={},captions={},drawings=[],mesh_frame=None,notes=[],bounds=None,missing_z=[],outlines=[]).items():
         pack.setdefault(k,v)
-    resolve_north(pack,{},root.parent)
     if (root/'intake.json').exists():
         pack['said']=read(root/'intake.json').get('said',pack.get('said',[]))
+    resolve_north(pack,{'warn':set()},root.parent)
     brief=(Path(__file__).resolve().parents[1]/'agent_brief.md').read_text(encoding='utf-8-sig')
     lines=['# 用户原话',*[q['id']+' '+q['text'] for q in pack.get('said',[])],brief,guide(pack,compact=True)]
     for d in pack.get('inputs',[]):
@@ -1571,7 +1631,12 @@ def prompt(root):
         lines.append('## 立面 编号 种类 高度 横向 洞数 暂定 把握')
         reasons={}
         for r in read(root/'rows.json'):
+            if r.get('mesh_rejected'):continue
             def span(v):return '–'.join(f'{x:g}' for x in v) if v else '-'
+            if r.get('measured'):
+                import bays
+                lines.append(bays.describe(r))
+                continue
             if 'wall' in r:
                 if any('parent' not in b or b.get('inferred') for b in r['boxes']):
                     note=' 看不清，按层距补的（默认收，低把握）' if any(b.get('inferred') for b in r['boxes']) else ''
@@ -1582,8 +1647,12 @@ def prompt(root):
             if r.get('default'):text+=' '+r['default']
             if 'confidence' in r:text+=f" {r['confidence']:.2f}"
             if r.get('why'):reasons.setdefault(r['why'],[]).append(r['id'])
+            added=sum(bool(b.get('row_added')) for b in r.get('boxes',[]))
+            if added:text+=f' 补排{added}扇（推断，框边有贴图证据）'
             lines.append(text)
         lines.extend('、'.join(ids)+' '+reason for reason,ids in reasons.items())
+        import transom
+        lines.extend(transom.draft(root,pack,read(root/'rows.json')))
     lines.append('## 附件')
     lines.append('同张按从左到右、从上到下读。首层放大图含米格和底稿编号。')
     for n,a in enumerate(attachments(pack,root),1):

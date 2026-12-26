@@ -78,16 +78,17 @@ def documents(ws,b,out,c,header):
     omitted=[]
     refs=ledger.resolve(b,docs)
     ledger.materials(c)
-    b.drawings={d['id']:refs.get(d['image']) for d in b.pack['drawings']}
+    b.drawings={key:refs.get(d['image']) for d in b.pack['drawings'] for key in (d['id'],d['image'],d.get('file')) if key}
     b.mesh=[dict(input=d['name']) for d in docs if d['type'] in ('glb','obj')] if b.pack.get('mesh_frame') else []
     valid={f'F{i}' for i in range(1,len(b.levels)+1)}|{f'P{i}' for i in range(1,len({l['part'] for l in b.levels})+1)}
     b.originals=[]
     (out/'inputs').mkdir()
     images=defaultdict(list)
     for i,l in enumerate(b.levels,1):
-        key=b.plans[l['template']]['raw'].get('image')
+        import records
+        key=records.image(b.plans[l['template']])
         for drawing in b.pack['drawings']:
-            if drawing['id']==key:images[drawing['image']].append('F'+str(i))
+            if key and key in (drawing['id'],drawing['image'],drawing.get('file')):images[drawing['image']].append('F'+str(i))
     for n,d in enumerate(docs,1):
         p=Path(d['path'])
         name=d['name']
@@ -95,18 +96,24 @@ def documents(ws,b,out,c,header):
         target=out/'inputs'
         if repeated[p.name.lower()]>1:target=target/str(n)
         target=target/p.name
-        detail=ledger.keep(c.get('inputs',{}).get(name,c.get('inputs',{}).get(p.name,{})),'what used covers',c['warn'])
+        raw_detail=c.get('inputs',{}).get(name,c.get('inputs',{}).get(p.name,{}))
+        if isinstance(raw_detail,str):raw_detail={'what':raw_detail}
+        detail=ledger.keep(raw_detail,'what used covers',c['warn'])
         if 'used' in detail and type(detail['used'])!=bool:c['warn'].add('资料采用');detail.pop('used')
         if 'what' in detail and not ledger.string(detail['what']):c['warn'].add('资料说明');detail.pop('what')
         caption=b.pack.get('captions',{}).get(p.name)
-        what=detail.get('what') or caption or d['type'].upper()
+        used_plan=bool(images.get(p.name) or any(k.startswith(name+'-') for k in images))
+        from authoring import input_what
+        what=input_what(detail.get('what'),p.name,d['type'],b.pack['said'],used_plan)
         entry=dict(name=name,path=target.relative_to(out).as_posix(),role='input',what=what,used=detail.get('used',bool(caption or d['type']=='glb')))
         matching=images.get(p.name,[])+[v for k in images if k.startswith(name+'-') for v in images[k]]
         if matching:entry.update(covers=list(dict.fromkeys(matching)),used=True)
-        if detail.get('covers'):
+        if detail.get('covers') and not matching and d['type'] not in ('glb','obj'):
             covers=[x for x in ledger.many(detail['covers']) if isinstance(x,str) and x in valid]
             if covers!=detail['covers']:c['warn'].add('图纸覆盖层号')
             if covers:entry['covers']=covers
+        if d['type'] in ('glb','obj'):entry.update(covers=['F'+str(i) for i in range(1,len(b.levels)+1)],used=True)
+        if not matching and d['type'] not in ('glb','obj'):entry.pop('covers',None)
         if omit:
             omitted.append(entry)
             b.originals.append((p,d['sha256'],None))
@@ -126,9 +133,14 @@ def building(ws,b,m,c,B,ev,refs):
     geographic_refs=[]
     if cs:
         geographic_refs=c['resolve'](cs.get('from'))
+        geographic_refs += [dict(input='words',where=q['id']) for q in b.pack.get('said',[]) if str(cs.get('crs','')).upper() in q['text'].upper()]
     actual=(north.get('true_deg') or {}).get('N')
     grid=north.get('grid')
     user=c.get('north')
+    import authoring
+    stated=user
+    user,conflict=authoring.north_override(actual,user,bool(grid and north.get('crs')))
+    if conflict:ev.summary('conflicts',text=f'声明北向 {stated}°，坐标系推得 {actual}°，按坐标系建',refs=b.mesh,targets=['site'])
     site['y_axis_azimuth']=user if user is not None else actual or 0
     mesh=b.mesh
     if actual is not None and user is None:
@@ -251,19 +263,8 @@ def building(ws,b,m,c,B,ev,refs):
         if cell.get('rest'):b.__dict__.setdefault('rest_ids',set()).add(sid)
         space.update(extra)
         B['spaces'].append(space)
-        observations=[drawings.get(x[9:].split(' / ')[0]) for x in s['source_refs'] if x.startswith('drawing: ')]
-        observations=[x for x in observations if x]
-        if not observations:
-            for fid in floors:
-                level=b.levels[int(fid[1:])-1]
-                image=b.plans[level['template']]['raw'].get('image')
-                if drawings.get(image) and drawings[image] not in observations:observations.append(drawings[image])
-        if observations:
-            ev.record(sid,'geometry',basis='observed',support='measured',refs=observations,note='按平面图量取分区')
-            ev.record(sid,'function',basis='observed',refs=observations,note='按平面图用途')
-        else:
-            ev.record(sid,'geometry',note='按声明分区和贯通关系推断')
-            ev.record(sid,'function',note='按声明用途和空间关系推断')
+        import records
+        records.space_evidence(b,cell,floors,sid,ev)
     if extensions:
         spaces={s['id']:s for s in B['spaces']}
         for s,target in extensions:
@@ -327,7 +328,7 @@ def materials(b,c,B,M,ev,regions,outer,filled,source,mesh):
     def by_role(k,target,field):
         cat,desc=defaults[k]
         info=b.data.get('materials',{}).get(k)
-        data=dict(category=cat,description=info if isinstance(info,str) else desc)
+        data=dict(category=cat,description=info if isinstance(info,str) and info.lower() not in ('unknown','未知') else desc)
         if field=='exterior':data['tone']='medium'
         return material(k,data,target,field)
     for rid,(r,f,pl,q) in regions.items():
@@ -351,7 +352,12 @@ def materials(b,c,B,M,ev,regions,outer,filled,source,mesh):
         origin=next(iter(old.get('source_refs',[])),'')
         drawing=b.drawings.get(origin.removeprefix('drawing: ').split(' / ')[0])
         face=re.match(r'mesh: (South|East|North|West) (.+)',origin)
-        if drawing:ev.record(i,'geometry',basis='observed',support='measured',refs=[drawing],note='按平面图量取洞口')
+        transom_note=next((s for s in old.get('assumptions',[]) if '按横梃量得' in s or '推断：按 spandrel' in s),None)
+        if transom_note:
+            ev.record(i,'geometry',**(dict(basis='observed',support='measured',refs=mesh) if transom_note.startswith('按横梃量得') else {}),note=transom_note)
+        elif drawing:
+            import records
+            ev.record(i,'geometry',**(records.opening_evidence(b,old,o,regions) or dict(note='按声明推断洞口')))
         elif face and mesh and ('/' in face[2] or face[1] in b.textured):
             ev.record(i,'geometry',basis='observed',support='measured',refs=mesh,note=face[1]+(' 候选窗排量取' if '/' in face[2] else ' 立面贴图量取'))
         else:ev.record(i,'geometry',note='按声明或相邻空间推定洞口')
@@ -359,8 +365,8 @@ def materials(b,c,B,M,ev,regions,outer,filled,source,mesh):
             M['openings'][i]=by_role(o['kind'],i,'material')
     for h in B['shades']:
         M['shades'][h['id']]=by_role('shade',h['id'],'material')
-        ev.record(h['id'],'geometry',note='按遮挡声明和支承位置')
-    for x in B['facades']:ev.record(x['id'],'ground_line',note='按入口标高或局部地面线推定')
+        ev.record(h['id'],'geometry',note=getattr(b,'shade_purposes',{}).get(h['id'],'按遮挡声明和支承位置'))
+    for x in B['facades']:ev.record(x['id'],'ground_line',**(dict(basis='derived',refs=mesh,note='按网格墙脚最低边取折线，0.15米内简化') if b.wall_ground else dict(note='无网格，按入口楼面暂定室外地面线')))
     patches=defaultdict(list)
     for j,p in enumerate(c.get('patches',[])):
         nid=seq('N',M['patches'])
@@ -445,6 +451,12 @@ def build(ws,b,m,out):
     E=dict(header,file='evidence',records=[],assumptions=[],conflicts=[])
     ev=Evidence(E,c)
     ids,mesh=building(ws,b,m,c,B,ev,refs)
+    import site_info
+    entry=next((l for l in b.levels if l['id']=='G'),b.levels[0])
+    b.wall_ground=site_info.wall_ground(b.pack,ws/'audit',entry['z']+entry['height'])
+    import authoring
+    authoring.short_links(b,B,ids,c)
+    authoring.uses(b,B,ev)
     ledger.expand(ws,b,B,T,{v:k for k,v in ids.items()})
     if b.errors:return
     write(ws/'audit/space_ids.json',ids)
@@ -455,8 +467,19 @@ def build(ws,b,m,out):
     b.component_refs.update({k:v['id'] for k,v in source.items() if 'id' in v})
     write(ws/'audit/hosts.json',{i:dict(space=f['space'],face=f['id'],kind=f['kind'],region=r,
            polygon=r.get('polygon',f['polygon'])) for i,(r,f,_,_) in regions.items()})
+    authoring.roof_and_shades(b,B,regions)
     extras(b,B,regions)
+    import records
+    records.exclusive_roofs(B,regions)
     materials(b,c,B,M,ev,regions,outer,filled,source,mesh)
+    b.edge_pack_dir=ws/'pack'
+    authoring.apply_materials(b,B,M,ev,regions,source)
+    if b.stats.get('small_windows') or b.stats.get('small_doors'):
+        lost=[f'{n} {what}' for n,what in ((b.stats.get('small_windows',0),'截被隔墙切出的窄窗'),
+                                           (b.stats.get('small_doors',0),'扇墙段不足 0.6 米放不下的门')) if n]
+        ev.summary('assumptions',text='没有建 '+'、'.join(lost))
+    if b.stats.get('shut_faces'):
+        ev.summary('assumptions',text='、'.join(dict(N='北',S='南',E='东',W='西')[s]+'面 '+k for s,k in b.stats['shut_faces'].items())+' 没有贴图，看不出有没有窗，按实墙处理')
     for key in ('assumptions','conflicts'):
         for row in c.get(key,[]):ev.summary(key,**row)
     replaced={i for t in T['items'] for i in t.get('replaces',[])}

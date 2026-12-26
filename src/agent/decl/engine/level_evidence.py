@@ -5,6 +5,42 @@ import math
 import re
 
 
+def caption_scopes(pk):
+    """Filename/title scopes describe labels, never a physical storey count."""
+    out={}
+    for source,title in pk.get('captions',{}).items():
+        text=str(title)
+        if re.search(r'cockloft|mezzanine|夹层|夾層|閣樓|阁楼',text,re.I):out[source]=['M'];continue
+        if re.search(r'basement|地库|地庫|地下室',text,re.I):out[source]=['B1'];continue
+        if re.search(r'ground|首层|首層|地面层|地面層',text,re.I):out[source]=['G'];continue
+        hit=re.search(r'(?:^|[^a-z])(?:f|floors?[-_ ]?)0*(\d+)(?:\s*[-_~至到]\s*f?0*(\d+))?|(?<!\d)(\d+)\s*[-~至到]\s*(\d+)\s*(?:f|楼|樓|层|層)',text,re.I)
+        if hit:
+            a=int(hit[1] or hit[3]);b=int(hit[2] or hit[4] or a)
+            if a<=b:
+                out[source]=['F'+str(n) for n in range(a,b+1)]
+                for extra in re.findall(r'(?:and|及|和|、|,)\s*[-_ ]?f?0*(\d+)',text,re.I):
+                    name='F'+str(int(extra))
+                    if name not in out[source]:out[source].append(name)
+    return out
+
+
+def pack_facts(pk):
+    """Consume already-read facts and legible caption OCR, never invent text."""
+    facts=deepcopy(pk.get('level_facts') or {})
+    scopes=caption_scopes(pk)
+    for source,labels in pk.get('labels',{}).items():
+        if not isinstance(labels,list):continue
+        for item in labels:
+            if not isinstance(item,(list,tuple)) or not item:continue
+            text=str(item[0])
+            if not re.search(r'层高|層高|楼高|樓高|净高|淨高|樓底高度|楼底高度|floor.to.floor|clear\s*height',text,re.I):continue
+            f=dict(kind='height',quantity='clear_height' if re.search(r'净|淨|樓底|楼底|clear',text,re.I) else 'floor_height',
+                   scope_ids=scopes.get(source,[]),text=text)
+            if f['scope_ids'] and metres(f) is not None:
+                facts.setdefault(source,dict(scope_ids=scopes[source],facts=[])).setdefault('facts',[]).append(f)
+    return facts
+
+
 def names(value):
     from declare import ids
     try:
@@ -24,15 +60,20 @@ def metres(fact):
         return None
     for char, fraction in [('½', '.5'), ('¼', '.25'), ('¾', '.75')]:
         text = text.replace(char, fraction)
+    imperial=re.search(r'(\d+(?:\.\d+)?)\s*(?:英尺|呎|尺)\s*(?:[-—]\s*)?(\d+(?:\.\d+)?)?\s*(?:英寸|吋|寸)?',text)
+    if imperial:
+        return (float(imperial[1])*12+float(imperial[2] or 0))*.0254
     hit = re.search(r"(?<![\d.\-])(\d+(?:\.\d+)?)\s*'\s*[-—]?\s*(\d+(?:\.\d+)?)?\s*\"?", text)
     if hit:
         return (float(hit[1])*12+float(hit[2] or 0))*.0254
     unit = str(fact.get('unit') or '').lower()
     value = number(fact.get('value'))
     if value is None:
-        hit = re.search(r'(?<![\d.\-])(\d+(?:\.\d+)?)\s*(mm|毫米|米|m)\b', text, re.I)
+        hit = re.search(r'(?<![\d.])([+\-]?\d+(?:\.\d+)?)\s*(mm|毫米|米|m)(?![a-z])', text, re.I)
         if hit:
             value, unit = float(hit[1]), hit[2].lower()
+        elif fact.get('kind')=='elevation' and re.fullmatch(r'[+\-]?\d+(?:\.\d+)?',text.strip()):
+            value=float(text.strip())
     if value is None:
         return None
     if unit in ('m', '米') or not unit and fact.get('kind') == 'elevation':
@@ -46,6 +87,8 @@ def metres(fact):
 
 def collect(facts):
     heights, elevations = defaultdict(list), defaultdict(list)
+    clear_heights = defaultdict(list)
+    slabs = defaultdict(list)
     sequences, scopes, units, skipped, unit_gaps, sections = [], {}, [], set(), [], []
     for source, answer in facts.items():
         if not isinstance(answer, dict):
@@ -72,14 +115,18 @@ def collect(facts):
                     ns = {int(v) for v in re.findall(r'\d+', text)}
                     if len(ns) >= 6 and min(ns) == 1:
                         unit_gaps.append(sorted(set(range(1,max(ns)+1))-ns))
-            target = heights if f.get('quantity') == 'floor_height' else elevations if f.get('kind') == 'elevation' else None
+            clear = f.get('quantity') == 'clear_height' or bool(re.search(r'净高|淨高|净空|淨空|樓底高度|楼底高度|clear\s*height|floor.to.ceiling', str(f.get('text','')), re.I))
+            target = slabs if f.get('quantity')=='slab_thickness' else clear_heights if clear else heights if f.get('quantity') == 'floor_height' else elevations if f.get('kind') == 'elevation' else None
             if target is None:
                 continue
             value = metres(f)
-            if value is None or target is heights and value <= 0:
+            if value is None or target is not elevations and value <= 0:
                 continue
             for n in names(f.get('scope_ids')):
                 target[n].append(dict(value=round(value, 6), source=source, text=f.get('text')))
+                thickness=number(f.get('slab_thickness_m'))
+                if clear and thickness is not None and thickness>0:
+                    slabs[n].append(dict(value=thickness,source=source,text=f.get('text')))
     def unique(table):
         return {n: rows[0]['value'] for n, rows in table.items()
                 if max(r['value'] for r in rows)-min(r['value'] for r in rows) <= .01}
@@ -94,7 +141,9 @@ def collect(facts):
     explicit = {n for scope in scopes.values() if len(scope) == 1 for n in scope}
     skip_conflicts = sorted(skipped & explicit)
     skipped.difference_update(explicit)
-    return dict(heights=h, elevations=e, height_sources=dict(heights), elevation_sources=dict(elevations),
+    return dict(heights=h, clear_heights=unique(clear_heights), clear_height_sources=dict(clear_heights),
+                slab_thicknesses=unique(slabs),
+                elevations=e, height_sources=dict(heights), elevation_sources=dict(elevations),
                 conflicts=conflicts, sequence=sequence, skipped=sorted(skipped),
                 skip_conflicts=skip_conflicts, scopes=scopes, units=units, unit_gaps=unit_gaps,sections=sections)
 
@@ -114,13 +163,17 @@ def mesh_height(pk, raw):
 
 def printed_candidate(raw, ev, rise):
     h, e = ev['heights'], ev['elevations']
-    if not (h or len(e) >= 2 or ev['skipped'] or ev['sequence']):
+    if not (h or ev.get('clear_heights') or len(e) >= 2 or ev['skipped'] or ev['sequence']):
         return None
     lookup = {r['id']: r for r in raw}
     seq = [n for n in ev['sequence'] if not n.startswith('B')]
     known = {n for scope in ev['scopes'].values() for n in scope} | set(h) | set(e)
     if not seq:
         seq = [r['id'] for r in raw if above(r)]
+    # A mezzanine is a physical storey, even when the geometric detector missed it.
+    mezz = sorted(n for n in known if re.fullmatch(r'M\d*',n) and n not in seq)
+    for n in reversed(mezz):
+        seq.insert(seq.index('G')+1 if 'G' in seq else 0,n)
     highest = max((int(n[1:]) for n in known if re.fullmatch(r'F\d+', n)), default=0)
     seq_high = max((int(n[1:]) for n in seq if re.fullmatch(r'F\d+', n)), default=0)
     seq = [n for n in seq if not n.startswith(('R', 'PH'))]
@@ -128,11 +181,18 @@ def printed_candidate(raw, ev, rise):
     seq = [n for n in seq if n not in ev['skipped']]
     rows = []
     for n in seq:
-        r = dict(id=n, h=h.get(n, lookup.get(n, {}).get('h', rise)))
+        # When thickness is unknown this is an explicit hypothesis. enrich()
+        # and preparation retain the companion thickness instead of calling
+        # a clear height a printed floor-to-floor dimension.
+        clear=ev.get('clear_heights',{}).get(n)
+        thickness=ev.get('slab_thicknesses',{}).get(n,ev.get('slab_hypothesis',.2))
+        r = dict(id=n, h=h.get(n, clear+thickness if clear else lookup.get(n, {}).get('h', rise)))
         rows.append(r)
     if not rows:
         return None
     provenance = {r['id']: '图上写明' if r['id'] in h else '拟合' for r in rows}
+    provenance.update({n:'净高加假定板厚，待核' for n in ev.get('clear_heights',{}) if n in seq and n not in h})
+    provenance.update({n:'净高加图注板厚' for n in ev.get('clear_heights',{}) if n in seq and n in ev.get('slab_thicknesses',{}) and n not in h})
     constraints = []
     anchors = [(i, e[r['id']]) for i, r in enumerate(rows) if r['id'] in e]
     for (i, low), (j, high) in zip(anchors, anchors[1:]):
@@ -157,6 +217,15 @@ def printed_candidate(raw, ev, rise):
 
 
 def enrich(choices, pk, raw, facts):
+    # Keep preparation's genuinely different phase/datum hypotheses when the
+    # later reader asks for choices. Recreating only the first JSON table and
+    # deleting a seam would otherwise silently discard the second proposal.
+    prepared=pk.get('level_drafts') or []
+    if prepared:
+        hypotheses=[dict(levels=deepcopy(t['levels']),hypothesis=t['reason'],
+                         provenance={r['id']:'备料拟合，待读图' for r in t['levels']}) for t in prepared[:2]]
+        choices=[*hypotheses,*choices[:1]]
+        for i,c in enumerate(choices):c['choice']='ABCD'[i]
     ev = collect(facts)
     ev['terraces']=[dict(source=source,scope=names(f.get('scope_ids') or a.get('scope_ids')),text=f.get('text'))
                     for source,a in facts.items() for f in a.get('facts',[]) if isinstance(f,dict) and re.search(r'FLAT ROOF|平台|露台',str(f.get('text','')),re.I)]
@@ -178,6 +247,11 @@ def enrich(choices, pk, raw, facts):
         # Four choices are the reader contract. Keep three geometric alternatives.
         choices = choices[:3]
         choices.append(dict(printed, choice='ABCD'[len(choices)]))
+        if set(ev.get('clear_heights',{}))-set(ev.get('slab_thicknesses',{})):
+            companion=printed_candidate(raw,dict(ev,slab_hypothesis=.3),rise)
+            printed['hypothesis']='图注净高加0.20m板厚假设；板厚待核'
+            companion['hypothesis']='图注净高加0.30m板厚假设；板厚待核'
+            choices=choices[:2]+[dict(printed,choice='C'),dict(companion,choice='D')]
     ranges = [s for s in ev['scopes'].values() if len(s)>1 and all(re.fullmatch(r'F\d+', n) for n in s)]
     # Only range captions can locate the first repeated plan. A named single
     # floor alone does not claim a standard floor starts there.
@@ -213,7 +287,8 @@ def enrich(choices, pk, raw, facts):
                              numbering_support=numbering_support,
                              conflicts=ev['conflicts'])
         c.setdefault('provenance', {r['id']:'拟合' for r in c['levels']})
-        c['basement_note'] = dict(printed_ids=[n for n in ev['sequence'] if n.startswith('B')],
+        c['basement_note'] = dict(printed_ids=sorted({n for n in ev['sequence'] if n.startswith('B')}|
+                                                   {n for ns in ev['scopes'].values() for n in ns if n.startswith('B')}),
                                   confidence='低；独立记录，地下层高度不得从地上推断')
         complete = printed is not None and c.get('printed') and all(r['id'] in ev['heights'] for r in main)
         known = {n for scope in ev['scopes'].values() for n in scope if not n.startswith(('B','R','PH'))}
@@ -236,7 +311,10 @@ INSTRUCTION = ('各候选 evidence 是事实对照，provenance 逐行区分图�
                '先联合标高差、露出平屋面、总高、窗排和小剖面的高矮关系试物理层数，不能把楼号差当层数。标准层与稳定窗排应相差不超过5%，余高给有依据的裙楼相邻高层。'
                'joint_checks逐项列出标高差、露出平屋面和窗排的数值差；只有无法共同满足时才按窗排保留标准层并列出冲突。'
                '跳号位置没有证据时优先考虑4、13、14，保留连续范围图，必须写进待核对；不能为楼号拉伸层高。'
-               '地库独立记低置信度，不参与地上候选的取舍。')
+               '净高须加板厚；板厚未标时保留不同板厚的候选，不把净高直接写成层高。'
+               '地库及夹层有图就列出，未标高度独立待核，不从地上均分。'
+               '首层按主要临街入口门槛，并注明面向和依据；各街面不等高须保留另一基准。'
+               '楼板应落在相邻窗排间，不切门洞、店面或招牌下玻璃；店面连招牌横披算同层。')
 
 
 def audit(levels, facts, scopes=None, plans=None, pack=None):
@@ -245,12 +323,14 @@ def audit(levels, facts, scopes=None, plans=None, pack=None):
     lookup = {r['id']:r for r in levels}
     if pack:
         import storey_physics
-        spacing=storey_physics.spacing(pack)
-        if spacing and spacing['stable']:
-            for row in levels:
-                repeated=sum(abs(r['h']-row['h'])<.01 for r in levels)>=3
-                if repeated and row['id'].startswith('F') and abs(row['h']/spacing['rise']-1)>.05:
-                    issues.append(dict(path='levels/'+row['id'],reason='重复层层高与稳定窗排间距相差超过5%',height_m=row['h'],window_rise_m=spacing['rise']))
+        z=0
+        for row in levels:
+            z=row.get('z',z)
+            spacing=storey_physics.spacing(pack,z+row['h']/2)
+            repeated=sum(abs(r['h']-row['h'])<.01 for r in levels)>=3
+            if spacing and spacing['stable'] and repeated and row['id'].startswith('F') and row['id'] not in ev['heights'] and abs(row['h']/spacing['rise']-1)>.05:
+                issues.append(dict(path='levels/'+row['id'],reason='重复层层高与稳定窗排间距相差超过5%',height_m=row['h'],window_rise_m=spacing['rise']))
+            z+=row['h']
     z, anchors = 0, []
     for row in levels:
         z = row.get('z', z)
@@ -268,6 +348,9 @@ def audit(levels, facts, scopes=None, plans=None, pack=None):
         for obs in observations:
             if n in lookup and abs(lookup[n]['h']-obs['value'])/obs['value'] > .03:
                 issues.append(dict(path='levels/'+n, reason='层高与图上写明相差超过3%', printed_m=obs['value'], selected_m=lookup[n]['h'], source=obs['source']))
+    for n,value in ev.get('clear_heights',{}).items():
+        if n in lookup and lookup[n]['h']<=value+.01:
+            issues.append(dict(path='levels/'+n,reason='图注明确为净高，层高还须加板厚',clear_height_m=value,selected_m=lookup[n]['h']))
     for conflict in ev['conflicts']:
         issues.append(dict(path='levels/'+conflict['id'], reason='图上写明的数互相矛盾', observations=conflict['observations']))
     for source, scope in (scopes or ev['scopes']).items():

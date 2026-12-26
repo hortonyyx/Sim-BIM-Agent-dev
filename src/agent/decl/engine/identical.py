@@ -2,7 +2,7 @@
 from collections import defaultdict
 import json
 
-def identical(B,M):
+def identical(B,M,signatures=None):
     z={l['id']:l['z'] for l in B['levels']}
     spaces=defaultdict(list)
     faces=defaultdict(list)
@@ -34,7 +34,7 @@ def identical(B,M):
                     i=r['id']
                     p=r.get('polygon',face['polygon'])
                     lo,hi=min(v[2] for v in p['outer']),max(v[2] for v in p['outer'])
-                    if across and (hi<=base or lo>=top):continue
+                    if across and (hi<=base+.0005 or lo>=top-.0005):continue
                     geometry=local(p)
                     if across:
                         for ring in geometry:
@@ -49,5 +49,7 @@ def identical(B,M):
             vs=h['polygon']['outer']
             if h['on']==fid or min(v[2] for v in vs)<top and max(v[2] for v in vs)>=base:
                 entries.append([local(h['polygon']),fields(h,['id','polygon','on']),M['shades'][h['id']]])
-        groups[dump(entries)].append(f)
+        signature=dump(entries)
+        if signatures is not None:signatures[fid]=signature
+        groups[signature].append(f)
     return [v for v in groups.values() if len(v)>1]

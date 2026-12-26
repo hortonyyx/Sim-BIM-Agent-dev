@@ -2,6 +2,10 @@
   "schema": 1,
   "default": "fast",
   "modules": {
+    "tests/test_inspection.py": {
+      "group": "targeted",
+      "reason": "Scaffold v2 default, fast, same-session inspection, scoped rechecks, durable answers and legacy resume"
+    },
     "tests/test_scaffold_questions.py": {
       "group": "targeted",
       "reason": "Parallel streamed questions, overload recovery, hedging, durable answers, next engine and scoped repair"
@@ -1193,6 +1197,58 @@
     "tests/test_reading_units.py": {
       "group": "targeted",
       "reason": "Synthetic floor unit labels, immutable paired overlays, caption binding, located repairs, missing reads and nonblocking review"
+    },
+    "tests/test_scaffold_patch.py": {
+      "group": "targeted",
+      "reason": "Partial JSON Patch application and protected delivery metadata"
+    },
+    "tests/test_authoring_spec.py": {
+      "group": "targeted",
+      "reason": "Whole-building declaration landing: walls, cores, halls, doors and materials written by one session"
+    },
+    "tests/test_bays.py": {
+      "group": "targeted",
+      "reason": "Facade bay rows and repeated window spacing"
+    },
+    "tests/test_edges.py": {
+      "group": "targeted",
+      "reason": "Drawn outer edge and mesh edge agreement"
+    },
+    "tests/test_opening_spec.py": {
+      "group": "targeted",
+      "reason": "Windows, doors and glazing cut to rooms and storeys"
+    },
+    "tests/test_plan_landing.py": {
+      "group": "targeted",
+      "reason": "Plan drawing landed on the storeys it covers"
+    },
+    "tests/test_public.py": {
+      "group": "targeted",
+      "reason": "Shared corridors, halls and leftover strips"
+    },
+    "tests/test_records.py": {
+      "group": "targeted",
+      "reason": "Room records, cores and vertical continuity"
+    },
+    "tests/test_sheets.py": {
+      "group": "targeted",
+      "reason": "Check pictures and their labels"
+    },
+    "tests/test_transom.py": {
+      "group": "targeted",
+      "reason": "Mullion and transom measurement"
+    },
+    "tests/test_window_rows.py": {
+      "group": "targeted",
+      "reason": "Window rows against storey heights"
+    },
+    "tests/test_decl_fixes.py": {
+      "group": "targeted",
+      "reason": "One regression per landing, corridor, door and check fix"
+    },
+    "tests/test_plan_minor_rules.py": {
+      "group": "targeted",
+      "reason": "Short virtual ends and shop fragments cut off by the core"
     }
   }
 }

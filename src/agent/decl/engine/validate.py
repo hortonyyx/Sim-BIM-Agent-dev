@@ -55,6 +55,8 @@ def validate(D):
     for o in B['openings']: [ref('opening.regions', x, 'regions') for x in o['regions']]
     for s in B.get('shades', []): ref('shade.on', s['on'], 'floors', 'facades', 'regions')
     for a in B.get('roof_areas', []): [ref('roof_area.regions', x, 'regions') for x in a['regions']]
+    import records
+    for conflict in records.roof_conflicts(B):no('屋面用途重叠',conflict)
     def roof(i): return i in R and R[i][1]['kind'] == 'ceiling' and R[i][0]['boundary'] == 'outdoor'
     for a in B.get('roof_areas', []): [no('没挂在屋面上', (a['id'], x)) for x in a['regions'] if not roof(x)]
     for x in B.get('shades', []):

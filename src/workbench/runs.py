@@ -194,6 +194,7 @@ def stage_run(directory):
 
 
 def begin(root, revision, catalog, connection_revisions, declaration=False):
+    submitted_at=time.time()
     with locked(root):
         draft = read_project(root)
         revision_check(draft, revision)
@@ -209,7 +210,7 @@ def begin(root, revision, catalog, connection_revisions, declaration=False):
             materials, blocks = freeze(root, prepared, draft, declaration=declaration)
             if declaration:
                 from .scaffold_runs import configure
-                configure(prepared, directory, executable, indexed)
+                configure(prepared, directory, executable, indexed, submitted_at=submitted_at)
             else:
                 save_json(prepared / "case.json", configuration(directory, draft, materials, blocks,
                           executable=executable, connections=indexed))

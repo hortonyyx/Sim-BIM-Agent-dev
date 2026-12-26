@@ -56,6 +56,15 @@ def edit():
 END = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "交稿"}]}
 
 
+@pytest.fixture(autouse=True)
+def legacy_transcripts(monkeypatch):
+    """These frozen pre-v2 transcripts exercise old jobs; v2 lives in test_inspection."""
+    original = scaffold.execute
+    def execute(run, job=None):
+        return original(run, dict(job, flow_version=1) if job is not None else None)
+    monkeypatch.setattr(scaffold, 'execute', execute)
+
+
 @pytest.fixture
 def model():
     steps, seen = [], []
@@ -106,7 +115,7 @@ def test_run_resume_edit(tmp_path, model, monkeypatch):
     assert state["rev"] == 1 and state["feedback"]["必须改"]
     assert "未交付" in seen[-1]["input"][-1]["content"]
     assert seen[2]["input"][-1]["output"][1]["type"] == "input_image"
-    assert len(seen[1]["input"][-1]["output"]) == 3
+    assert len(seen[1]["input"][-1]["output"]) == 1 + len(state['feedback']['叠图'])
     first = seen[0]["input"][0]["content"]
     assert "# 备料" in first[0]["text"] and "Q1 一层" in first[0]["text"]
     assert "## 四工具" in first[0]["text"] and "powershell" not in first[0]["text"]
@@ -376,6 +385,7 @@ def test_workbench_tree(tmp_path, monkeypatch, model):
         path = directory / "scaffold/job.json"
         private = mcp.load(path)
         private["single_session"] = True
+        private['flow_version'] = 1
         private["config"] = dict(host="stdio", model="test", url=url, protocol="responses", key_file=str(secret))
         mcp.save(path, private)
         if interrupt:

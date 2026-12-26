@@ -252,5 +252,7 @@ def audit(b):
         cells = level['layout']['cells']
         public = [c['p'] for c in cells.values() if hall(c['role']) or c['role'].startswith('parking.')]
         for name, cell in cells.items():
+            if cell['role']=='shaft.lift' and 'lift_doors' in level['layout']:
+                continue  # 停层门已按井号、层号合并提示。
             if hub(cell['role']) and not any(cell['p'].buffer(.35).intersection(p).area > .15 for p in public):
                 b.review.append(f"核心筒通道待核对：{level['id']} 层 {name}（{cell['role']}）不挨任何通道，请对平面核查")

@@ -44,7 +44,7 @@ def words(ws,pack,warn):
 def prepare(ws,pack,data):
     warn=set()
     words(ws,pack,warn)
-    extra={k:data.pop(k) for k in ('facts','guesses','conflicts','about','delivery') if k in data}
+    extra={k:data.pop(k) for k in ('facts','guesses','conflicts','about','delivery','inputs') if k in data}
     log=ws/'audit/reading.jsonl'
     snapshot=dict(said=pack['said'],declaration=extra)
     previous=None
@@ -59,11 +59,14 @@ def prepare(ws,pack,data):
             f.write(json.dumps(dict(snapshot,time=intake.stamp()),ensure_ascii=False)+'\n')
     fields='name title description revision items reports unparsed omit_originals inputs north zero_level coordinate_system place scale_known parts spaces groups shades roof_areas escalators records assumptions conflicts apertures ground materials material_rules patches'
     c=keep(extra.get('delivery',{}),fields,warn)
+    if 'inputs' in extra:c['inputs']={**c.get('inputs',{}),**obj(extra['inputs'])}
     about=keep(extra.get('about',{}),'name address zero crs',warn)
     for key,dest in [('name','name'),('zero','zero_level')]:
         if key in about:c[dest]=about[key]
     if 'address' in about:c['place']={'name':about['address']}
     if 'crs' in about:c['coordinate_system']=dict(crs=about['crs'])
+    text=' '.join([q['text'] for q in pack['said']]+[str(f.get('say','')) for f in extra.get('facts',[]) if isinstance(f,dict)])
+    if not re.search(r'±\s*0|正负零|正負零|水平基准|高程基准|标高基准|datum',text,re.I):c.pop('zero_level',None)
     for k in ('reports','inputs','parts','spaces','materials','ground','place','coordinate_system'):
         if k in c and not isinstance(c[k],dict):warn.add(k);c.pop(k)
     for k in ('groups','shades','roof_areas','escalators','apertures','material_rules','patches','records','items'):

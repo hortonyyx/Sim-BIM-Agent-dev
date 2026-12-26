@@ -13,9 +13,10 @@ def observation(path):
     return prepare.MeshObservation(Path(path))
 
 
-def spacing(pk):
+def spacing(pk,z=None):
     values=[]
     for b in pk.get('storeys',[]):
+        if z is not None and 'z' in b and not b['z'][0]-.25<=z<=b['z'][1]+.25:continue
         r=b.get('rise')
         if isinstance(r,(int,float)) and 2<r<8 and b.get('bands',0)>=3:
             values.extend([r]*min(30,b['bands']))
@@ -139,7 +140,8 @@ def constrain(choices,pk,raw,ev):
     from joint_levels import candidate, comparisons
     joint=candidate(choices,pk,raw,ev,geom,rise)
     if joint and not any(c.get('automatic') for c in choices):
-        choices=[joint,*choices[:2],choices[-1]]
+        printed=[c for c in choices if c.get('printed')]
+        choices=[joint,choices[0],*printed[-2:]] if len(printed)>=2 else [joint,*choices[:2],choices[-1]]
     if not joint and band and roof and (ev['skipped'] or maximum>sum(r['id'].startswith('F') for r in raw) or not ev.get('elevations')):
         bottom=band['z'][0]
         start=min(range(len(raw)),key=lambda i:abs((raw[i].get('z',ground+sum(r['h'] for r in raw[:i])))-bottom))
@@ -167,7 +169,9 @@ def constrain(choices,pk,raw,ev):
             notes=rename(seq,ev)
             fitted=dict(choice='',levels=seq,hypothesis='按稳定窗排间距与网格重复段两端等分；楼号独立映射',
                         provenance={r['id']:'窗排与总高等分' for r in seq},numbering_uncertain=notes,evidence=dict(spacing=sp,podium=geom,standard_interval=[z,top]))
-            if not any(c.get('automatic') for c in choices):choices=[fitted,*choices[:2],choices[-1]]
+            if not any(c.get('automatic') for c in choices):
+                printed=[c for c in choices if c.get('printed')]
+                choices=[fitted,choices[0],*printed[-2:]] if len(printed)>=2 else [fitted,*choices[:2],choices[-1]]
     for c in choices:
         z=ground;diffs=[];near=[]
         for r in c['levels']:
@@ -196,14 +200,20 @@ def constrain(choices,pk,raw,ev):
                         mesh_delta_m=sum(r['h'] for r in main)-roof if roof else None)
         evidence['terrace_captions']=[dict(t,lowest_candidate_floor=next(((n,h) for n,h in near if n in t['scope']),None)) for t in ev.get('terraces',[])]
         evidence.update(spacing=sp,standard_height_differences=diffs,podium_roofs=[dict(r,nearest_floor=min(near,key=lambda p:abs(p[1]-r['z'])),floor_delta_m=round(min(near,key=lambda p:abs(p[1]-r['z']))[1]-r['z'],6)) for r in geom['roofs']])
+        evidence['clear_height_violations']=sum(r['id'] in ev.get('clear_heights',{}) and r['h']<=ev['clear_heights'][r['id']]+.01 for r in main)
+        if evidence['clear_height_violations']:c.pop('automatic',None)
         c['spacing_compatible']=all(abs(r['delta_percent'])<=5 for r in diffs)
-        if not c['spacing_compatible']:c.pop('automatic',None)
+        # Printed heights/spans are hard evidence; windows only corroborate.
+        has_printed=bool(ev.get('heights') or len(ev.get('elevations',{}))>=2)
+        if not c['spacing_compatible'] and not has_printed:c.pop('automatic',None)
         checks=comparisons(c,ev,geom,rise)
         evidence['joint_checks']=checks
-        if c is joint and all(checks[k] for k in ('elevation_matches','exposed_roof_matches','window_matches','section_matches')):
+        if c is joint and not c.get('podium_uncertain') and all(checks[k] for k in ('elevation_matches','exposed_roof_matches','window_matches','section_matches')):
             c['automatic']=True
             c['decision_reason']='标高差、露出平屋面和标准窗排间距同时吻合；试物理层数得到唯一简单层高关系，楼号单独映射（推测跳号待核）'
-    choices.sort(key=lambda c:(not c.get('automatic',False),not c['spacing_compatible'],
+    choices.sort(key=lambda c:(not c.get('automatic',False),
+                               not c['evidence']['joint_checks']['elevation_matches'] if len(ev.get('elevations',{}))>=2 else False,
+                               -c['evidence']['printed_height_matches'],c['evidence']['clear_height_violations'],not c['spacing_compatible'],
                                -sum(bool(c['evidence']['joint_checks'][k]) for k in ('elevation_matches','exposed_roof_matches','window_matches'))))
     for i,c in enumerate(choices):c['choice']='ABCD'[i]
     return choices

@@ -125,7 +125,7 @@ def comparisons(candidate, ev, geom, rise):
         sections.append(dict(source=section['source'],observed_count=len(rows),candidate_count=len(main),same_count=same_count,height_pattern_mismatches=mismatches))
     return dict(elevation_spans=spans, exposed_roof_floors=roofs,
                 sections=sections,section_matches=all(r['same_count'] and not r['height_pattern_mismatches'] for r in sections),
-                elevation_matches=bool(spans) and all(abs(s['delta_m']) <= .03*abs(s['printed_m']) for s in spans),
+                elevation_matches=bool(spans) and all(abs(s['delta_m']) <= .03 for s in spans),
                 exposed_roof_matches=bool(roofs) and all(abs(r['delta_m']) <= .15 for r in roofs),
                 window_matches=bool(differences) and all(abs(d['delta_percent']) <= 5 for d in differences))
 
@@ -181,6 +181,18 @@ def candidate(choices, pk, raw, ev, geom, rise):
                         last_z = positions(prefix)[prefix[-1]['id']]
                         prefix[-1]['h'] = low_z - last_z
                         if any(r['h'] < .95*rise or r['h'] > 2.5*rise for r in prefix):
+                            # A low lintel mistaken for a slab can leave an
+                            # impossible podium prefix. Refit its unmeasured
+                            # heights together; keep every printed dimension.
+                            fixed=sum(ev['heights'].get(r['id'],0) for r in prefix)
+                            free=[r for r in prefix if r['id'] not in ev['heights']]
+                            remaining=low_z-prefix[0].get('z',0)-fixed
+                            prior={r['id']:r['h'] for r in base['levels'][:i]}
+                            weights=[max(prior.get(r['id'],rise),rise) for r in free]
+                            if free and remaining>0:
+                                for r,w in zip(free,weights):r['h']=remaining*w/sum(weights)
+                                for r in prefix[1:]:r.pop('z',None)
+                        if any(r['h'] < .95*rise or r['h'] > 2.5*rise for r in prefix):
                             continue
                         if any(r['id'] in ev['heights'] and abs(r['h']/ev['heights'][r['id']]-1) > .03 for r in prefix):
                             continue
@@ -228,5 +240,18 @@ def candidate(choices, pk, raw, ev, geom, rise):
         key=tuple((r['id'],r['h']) for r in fit['levels'])
         unique.setdefault(key,fit)
     if len(unique) != 1:
-        return None
+        if not unique:return None
+        patterns={(
+            tuple(r['id'] for r in fit['levels']),fit['evidence']['physical_span_count'],
+            round(fit['evidence']['transition_ratio_hypothesis'],6),
+            tuple(fit['evidence']['anchor_pair'])) for fit in unique.values()}
+        if len(patterns)!=1:return None
+        # The upper physical solution may be unique while two unmarked
+        # podium distributions remain possible. Retain that solution as a
+        # hypothesis, rather than dropping the printed span altogether.
+        prior={r['id']:r['h'] for r in raw}
+        chosen=min(unique.values(),key=lambda fit:sum(abs(r['h']-prior.get(r['id'],r['h'])) for r in fit['levels']))
+        chosen['podium_uncertain']=True
+        chosen['hypothesis']+='；未标裙楼的高度分配不唯一'
+        return chosen
     return next(iter(unique.values()))

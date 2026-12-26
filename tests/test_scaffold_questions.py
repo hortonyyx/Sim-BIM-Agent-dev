@@ -415,7 +415,7 @@ def test_execute_next_delivery_or_scoped_conversation(tmp_path, service, monkeyp
         assert mcp.invoke(run, "patch", dict(rev=1, key="fix", ops=[ONE]))[0]["通过"]
         session.append([END], done=True, meter=dict(input_tokens=5, output_tokens=2, cached_tokens=None, seconds=.1))
     monkeypatch.setattr(hosts, "start", conversation)
-    stats = scaffold.execute(run, dict(config=config, text=["一层"], inputs=[], parent=None))
+    stats = scaffold.execute(run, dict(config=config, text=["一层"], inputs=[], parent=None, flow_version=1))
     assert len(calls) == 3 and len(turns) == (0 if passed else 1)
     assert scaffold.verified(run)
     assert mcp.load(run / "read/profile.json") == config["read_profile"]
@@ -434,7 +434,7 @@ def test_resume_repair_does_not_restart_reading(tmp_path, service, monkeypatch):
         raise protocol.TransientError("simulated")
     monkeypatch.setattr(hosts, "start", stop)
     with pytest.raises(protocol.TransientError):
-        scaffold.execute(run, dict(config=service.config, text=["一层"], inputs=[], parent=None))
+        scaffold.execute(run, dict(config=service.config, text=["一层"], inputs=[], parent=None, flow_version=1))
     assert mcp.load(run / "metrics.json")["resumable"]
     assert not (run / "read/profile.json").exists()
     def finish(session):

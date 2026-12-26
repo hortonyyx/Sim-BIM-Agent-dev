@@ -171,7 +171,7 @@ def paint(im,bounds,name,rows,prepare,angles=None,ground=False):
         if row['side']!=name[0]:continue
         color={'opening':'#ae1646','curtain':'#006d8e','window':'#004496','band':'#006343'}[row['kind']]
         points=[]
-        for b in row['boxes']:
+        for bi,b in enumerate(row['boxes'],1):
             x,X=b['x']
             z,Z=b['z']
             x,X=max(x,lo[axis]),min(X,hi[axis])
@@ -181,6 +181,9 @@ def paint(im,bounds,name,rows,prepare,angles=None,ground=False):
             r,u=pixel(X,Z)
             l,r=sorted([l,r])
             draw.rectangle((l,u,r,v),outline={'opening':'#ff4860','curtain':'#00eaf7'}.get(b['kind'],'#ffe141'),width=2)
+            if row.get('measured') and len(row['boxes'])>1:
+                draw.text((r-3,u+3),str(bi)+('*' if b.get('inferred') else ''),anchor='ra',
+                          font=ImageFont.load_default(size=12),fill='white',stroke_width=1,stroke_fill='black')
             points.append(((l+r)/2,(u+v)/2))
         if points:
             center=np.mean(points,axis=0)
@@ -256,10 +259,12 @@ def survey(root,pack,name,im,prepare,defer=False):
     return finish(root,pack,[result],{name:im},prepare)[0]
 
 
-def finish(root,pack,results,views,prepare):
+def finish(root,pack,results,views,prepare,resample=None):
     import regular
     raw={name[0]:result for name,result in zip(views,results)}
     walls=regular.regularize(pack,raw)
+    import bays
+    walls=bays.integrate(pack,walls,views,resample,root)
     out=[]
     for name,im in views.items():
         side=name[0]

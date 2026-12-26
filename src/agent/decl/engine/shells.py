@@ -56,6 +56,8 @@ def regularize(out,trim=False):
     return sh.set_precision(q,.001) if q.is_valid and not q.is_empty else out
 
 def clean(out,keep_islands=False):
+    from edges import room_shell
+    if not keep_islands:out=room_shell(out)
     kept=[]
     for p in sh.get_parts(out):
         if keep_islands and p.area<=20 and not p.interiors:
@@ -91,6 +93,8 @@ def exposed_transition(level,levels,row,roofs,foot):
 def assign(b):
     import check
     import storey_physics
+    import edges
+    edges.measure(b.pack)
     geom=b.pack.get('storey_geometry')
     if geom is None:
         geom=storey_physics.mesh_evidence(b.pack)
@@ -116,6 +120,9 @@ def assign(b):
         if not isinstance(p,dict):continue
         levels=[l for l in b.levels if l['template']==k]
         ref=p.get('outline')
+        if isinstance(ref,str) and ref.strip().lower().rstrip('@') in ('mesh','glb','auto','default','网格','默认',''):
+            ref=None
+            p.pop('outline')
         if isinstance(ref,str) and any(d['id']==ref for d in b.pack['drawings']):
             p.setdefault('image',ref)
             ref=None
@@ -134,6 +141,13 @@ def assign(b):
         if ref is not None:
             try:manual=b.outline(ref)
             except (ValueError,TypeError,IndexError,AttributeError):continue
+            if isinstance(ref,list) and p.get('image'):
+                import plan_landing,numpy as np
+                try:
+                    c=b.drawing(p)
+                    transform=np.asarray(c['to_world']) if c and c.get('local') else None
+                    manual=plan_landing.outline(manual,transform,rows,levels)
+                except (ValueError,TypeError,KeyError):pass
             if isinstance(ref,str):
                 trimmed=clean(manual,keep_islands=keep_small(ref,levels))
                 if trimmed.area<manual.area-.0001:thin.add(k)
@@ -223,9 +237,12 @@ def assign(b):
                 if q.is_empty:continue
                 diff=overlay.symmetric_difference(manual,q).area/q.area
                 drift=sh.hausdorff_distance(manual.boundary,q.boundary,densify=.25)
-                if diff>.05 or drift>1.5:
-                    errors[k,tuple(row['z']),round(diff,3),round(drift,2)].append((l['id'],z))
-                continue
+                if (diff>.05 or drift>1.5) and not roof and l is not min(b.levels,key=lambda v:v['z']) and stray_slice(ref,l,row,rows):
+                    b.review.append(f"外形 {l['id']} 写的 {ref} 只切到本层一小截，已按本层主要截面 mesh@{z:.3f} 取")
+                else:
+                    if diff>.05 or drift>1.5:
+                        errors[k,tuple(row['z']),round(diff,3),round(drift,2)].append((l['id'],z))
+                    continue
             if raw.area-q.area>.0001:thin.add(k)
             if q.is_empty:
                 above=any(t['z']>l['z'] and t['part']==l['part'] for t in b.levels)
@@ -251,6 +268,7 @@ def assign(b):
             p['outline']='mesh@'+str(sum(max(rows,key=lambda r:r['area'])['z'])/2)+'+*'
     for k,names in inferred.items():
         if names:b.review.append(f"外形 {k} {check.ranges(names)} 网格没有，按图推断")
+    edges.remember_roofs(b,omit)
     for l in omit:b.levels.remove(l)
     for k in thin:
         if not any(l['template']==k for l in b.levels):plans.pop(k,None)
@@ -259,6 +277,17 @@ def assign(b):
         z=items[0][1]
         b.review.append(f"外形 {k} {check.ranges([i for i,z in items])} 与截面差 {diff:.1%}，边界偏离 {drift:g} 米，建议删 outline 或用 mesh@{z:.3f}+*")
 
+
+
+def stray_slice(ref,l,row,rows):
+    """mesh@z 切在本层的薄片上（露台女儿墙那一截），或切在别的楼层；架空层自己占满一层，不算。"""
+    if not isinstance(ref,str) or not ref.startswith('mesh@'):return False
+    try:z=float(ref[5:].split('+')[0])
+    except ValueError:return False
+    lo,hi=l['z'],l['z']+l['height']
+    share=lambda r:max(0,min(hi,r['z'][1])-max(lo,r['z'][0]))/(hi-lo) if r else 0
+    cut=next((r for r in rows if r['z'][0]<=z<r['z'][1]),None)
+    return share(row)>.55 and share(cut)<.35
 
 
 def is_roof(l):

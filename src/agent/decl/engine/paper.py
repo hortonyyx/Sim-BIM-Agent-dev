@@ -350,6 +350,9 @@ def paint(pic,c,d):
         blocked[max(0,j-h):j+h+1,max(0,i-w):i+w+1]=True
         pen.text(point,text,anchor='mm',font=font,fill='white',stroke_width=2,
                  stroke_fill='#733061' if b.get('hint') else '#003566')
+    if 'doors' in d:
+        import plan_doors
+        plan_doors.mark(pic,c,d)
     if d.get('frame_review'):
         pen.text((45,24),'框待核 · '+d['frame_review'],font=font_for(15),fill='#ad2b25',stroke_width=2,stroke_fill='white')
 

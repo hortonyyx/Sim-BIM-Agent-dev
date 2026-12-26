@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -37,7 +38,7 @@ def arguments(run):
 
 class Conversation:
     """The journal owns the upstream history, including unmodified image data."""
-    def __init__(self, run, config, system, task, tools, delivery):
+    def __init__(self, run, config, system, task, tools, delivery, review=None):
         self.run, self.config = run, config
         self.tools, self.delivery = tools, delivery
         self.directory = run / "history"
@@ -55,6 +56,8 @@ class Conversation:
         self.usage = []
         self.done = False
         self.progress = None
+        # 成稿检查属于上层，由调用方传入；运行层不引用建筑层。
+        self.review = review if review and review.enabled(run) else None
         for event in sorted(self.directory.glob("turn-*.json")):
             self.apply(json.loads(event.read_bytes()))
 
@@ -99,6 +102,8 @@ class Conversation:
     def next_calls(self):
         while not self.pending and not self.done:
             items, calls, usage = self.model_turn()
+            if self.review:
+                self.review.record_decisions(self.run, items)
             if any(c[1] not in {tool.name for tool in self.tools} for c in calls):
                 raise ValueError("模型请求了未开放工具")
             try:
@@ -113,18 +118,34 @@ class Conversation:
             if not calls and (not items or items[-1].get("role") != "user"):
                 revision = self.delivery(self.run)
                 done = revision["passed"] and any(i.get("role") == "assistant" and i.get("content") for i in items)
+                if self.review:
+                    job=self.review.load(self.run/'job.json',{})
+                    if revision['passed'] and not job.get('fast') and not (self.run/'inspection/batches'/f"{revision['rev']:08d}"/'result.json').exists():
+                        self.review.inspect(self.run,self.config,revision,self.progress)
+                    done = done and not self.review.pending(self.run)
+                    incomplete=[r for r in revision.get('patch_notices',[]) if '已跳过' not in r.get('原因','')]
+                    if incomplete:done=False
                 if not done:
                     reason = revision.get("feedback", {}).get("必须改") or [
                         "请复核并用文字交稿" if revision["passed"] else "尚未提交本次声明"]
-                    items.append({"role": "user", "content": "未交付，继续处理后再交稿。" + json.dumps(reason, ensure_ascii=False)})
+                    if self.review and revision["passed"]:
+                        reason = incomplete or self.review.pending(self.run) or reason
+                    if self.review and revision['passed'] and self.review.pending(self.run):
+                        rows=self.review.pending(self.run)
+                        content=protocol.content_blocks(self.config['protocol'],self.review.review_content(self.run,dict(issues=rows,unclear=[])))
+                        items.append({'role':'user','content':content})
+                    else:items.append({"role": "user", "content": "未交付，继续处理后再交稿。" + json.dumps(reason, ensure_ascii=False)})
             self.append(items, calls=calls, meter=usage, done=done)
         return self.pending
 
     def finish_tools(self, outputs):
         if len(outputs) != len(self.pending):
             raise ValueError("工具回执不完整")
+        done = False
+        if self.review:
+            outputs, done = self.review.finish_tools(self, outputs)
         pairs = [(c[0], result) for c, result in zip(self.pending, outputs, strict=True)]
-        self.append(protocol.results(self.config["protocol"], pairs))
+        self.append(protocol.results(self.config["protocol"], pairs), done=done)
 
 
 def dsh_profile(url, model, run):
@@ -216,7 +237,7 @@ def dsh(session):
 
 async def stdio(session):
     params = StdioServerParameters(command=sys.executable, args=arguments(session.run), cwd=ROOT,
-                                   env={"PYTHONUTF8": "1"})
+                                   env={"PYTHONUTF8": "1", "PYTHONPATH": os.environ.get('PYTHONPATH',str(ROOT))})
     async with stdio_client(params) as streams, ClientSession(*streams) as client:
         await client.initialize()
         if (await client.list_tools()).tools != session.tools:
@@ -228,7 +249,7 @@ async def stdio(session):
                 outputs.append([{"type": "input_text", "text": p.text} if p.type == "text" else
                                 {"type": "input_image", "image_url": f"data:{p.mimeType};base64,{p.data}"}
                                 for p in response.content])
-            session.finish_tools(outputs)
+            await asyncio.to_thread(session.finish_tools, outputs)
 
 
 def start(session):

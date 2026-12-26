@@ -508,6 +508,7 @@ def fit_diagonal(b,l):
         o['p1'],o['p2']=pts if x<y else pts[::-1]
 
 def advisories(b):
+    if b.errors and getattr(b,'clipping_causes',None):b.errors[:0]=list(dict.fromkeys(b.clipping_causes))
     for msg in b.errors:
         b.review.append(msg)
     b.errors.clear()
@@ -600,6 +601,8 @@ def missing_core(b):
             if not kind or t['id'] in drop or t['id'] in plan.get('block_names',{}):continue
             q=paper.geometry(paper.matrix(c),sh.Polygon(t['outer'],t.get('holes',[])))
             if q.intersection(plan['out']).area<.5*q.area:continue
+            import plan_landing
+            if plan_landing.occupied(cells,q):continue
             # A preparation hint can be explicitly reclassified. Require the
             # declared replacement to exist at this location before accepting it.
             declared=plan['raw'].get('use',{}).get(str(t['id']))
@@ -617,6 +620,8 @@ def missing_core(b):
         else:b.review.append(text)
 
 def finish(b,stats):
+    if b.errors and getattr(b,'clipping_causes',None):
+        b.errors[:0]=list(dict.fromkeys(b.clipping_causes))
     report=b.stats.setdefault('rescue',{})
     groups=defaultdict(list)
     glass=Counter()

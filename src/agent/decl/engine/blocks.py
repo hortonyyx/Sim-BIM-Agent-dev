@@ -544,6 +544,28 @@ def consolidate(faces,mask,c,d):
     return [p.simplify(0) for p in f if p is not None]
 
 
+def dashes(src,x,r,y,width,scale):
+    """一条横带里是不是等距断线。"""
+    stripe=src[max(y-width,0):max(y+width+1,0),x:r]
+    if not stripe.size:return False
+    profile=stripe.min(axis=0).astype(float)
+    # A solid line next to dashes is still a solid wall.
+    low,high=np.percentile(profile,[20,94])
+    if high<145 or high-low<31:return False
+    dark=profile<min(220,.35*low+.65*high)
+    _,u,v=spans(dark[None,:])
+    if len(u)<5 or not .23<dark.mean()<.95:return False
+    periods=np.diff(u)
+    lag=np.median(periods)
+    return bool(.18<lag/scale<1.8 and (abs(periods-lag)<=max(1.25,lag*.22)).mean()>=.6)
+
+
+def along(line,*rooms):
+    """虚线落在两间之间的那段。核心筒对齐会把单元边挪几厘米，差 0.3 米以内都算。"""
+    for room in rooms:line=line.intersection(room.buffer(.3,cap_style=3,join_style=2))
+    return line
+
+
 def virtual_edges(faces, inv, gray):
     """Report only shared, straight boundaries with a repeating gap pattern."""
     edges=[]
@@ -565,25 +587,16 @@ def virtual_edges(faces, inv, gray):
                 x,r=max(0,x),min(r,src.shape[1])
                 width=round(.16*(r-x)/length)
                 y=round(pts[0,1].item())
-                stripe=src[max(y-width,0):y+width+1,x:r]
-                if not stripe.size or r-x<12:
+                if r-x<12:
                     continue
-                profile=stripe.min(axis=0).astype(float)
-                # A solid line next to dashes is still a solid wall.
-                low,high=np.percentile(profile,[20,94])
-                if high<145 or high-low<31:
-                    continue
-                dark=profile<min(220,.35*low+.65*high)
-                _,u,v=spans(dark[None,:])
-                if len(u)<5 or not .23<dark.mean()<.95:
-                    continue
-                periods=np.diff(u)
-                lag=np.median(periods)
-                if not .18<lag*length/(r-x)<1.8:
-                    continue
-                if (abs(periods-lag)<=max(1.25,lag*.22)).mean()<.6:
-                    continue
-                edges.append(dict(between=[int(i+1),int(j+1)],xy=[p,q]))
+                scale=(r-x)/length
+                hit=dashes(src,x,r,y,width,scale)
+                thin=max(1,round(.05*scale))
+                core=src[max(y-thin,0):max(y+thin+1,0),x:r]
+                if not hit and core.size and np.percentile(core.min(0),25)>200:
+                    # 边线被吸到邻墙上、自己那里没有印线时，看两侧。
+                    hit=any(dashes(src,x,r,round(y+k*.3*scale),width,scale) for k in (-1,1))
+                if hit:edges.append(dict(between=[int(i+1),int(j+1)],xy=[p,q]))
     return edges
 
 
@@ -1164,6 +1177,7 @@ def numbers(raw):
     for token in (t for v in (raw if isinstance(raw,list) else [raw]) for t in re.split(r'[\s,，、;；]+',str(v).strip())):
         # Readers may copy the whole label printed on a block: number, unit name, one-word hint.
         token=re.sub(r'^([1-9]\d*|[a-z]{1,2})(?:/[^\s/]+)?[?？\u4e00-\u9fff]+\d*$',r'\1',token)
+        if re.fullmatch(r'd[1-9]\d*',token):continue
         seq=re.fullmatch(r'([a-z]+)-([a-z]+)',token)
         if seq:
             def index(label):
@@ -1496,13 +1510,13 @@ def draft(plan,drawings):
     for e in d.get('virtual',[]):
         a,b=e['between']
         line=paper.geometry(paper.matrix(c),sh.LineString(e['xy']))
+        if not built.get(a) or not built.get(b):
+            plan['virtual'].append((None,None,line))
+            continue
         for x in built.get(a,[]):
             for y in built.get(b,[]):
                 if x==y:continue
-                seg=line
-                for key in (x,y):
-                    _,geom=plan['rooms'].get(key) or plan['core'][key]
-                    seg=seg.intersection(geom.buffer(.001))
-                for part in sh.get_parts(seg):
+                pair=[(plan['rooms'].get(key) or plan['core'][key])[1] for key in (x,y)]
+                for part in sh.get_parts(along(line,*pair)):
                     if part.geom_type=='LineString' and part.length>.01:plan['virtual'].append((x,y,part))
 

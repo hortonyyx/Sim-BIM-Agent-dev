@@ -160,6 +160,8 @@ def facades(b,root,scene,sides):
     hits=[[],[]]
     # A chamfer has two visible projections. Do not report its return as missing.
     secondary={s:[] for s in sides}
+    for band in b.stats.get('opaque_bands',[]):
+        secondary[band['side']].append([*band['x'],*band['z'],'band'])
     for l in b.levels:
         for o in l['opens']:
             if o['other_space'] is not None: continue

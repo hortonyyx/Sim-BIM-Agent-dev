@@ -244,11 +244,11 @@ def test_product_fallback_is_durable_and_visible(tmp_path, monkeypatch, failure)
         if path.name == 'metrics.json': snapshots.append(value)
         save(path,value)
     monkeypatch.setattr(scaffold,'save',record)
-    stats = scaffold.execute(run, dict(config=dict(protocol='responses',model='local'),text=['一层'],inputs=[],parent=None))
+    stats = scaffold.execute(run, dict(config=dict(protocol='responses',model='local'),text=['一层'],inputs=[],parent=None,split_reading=True))
     assert scaffold.verified(run) and len(conversations)==1
     assert len(calls)==(2 if failure in ('exit','empty') else 3)
     assert stats['reading_fallback']['reason']
-    assert any(s['phase']=='首版退路' for s in snapshots)
+    assert any(s['runtime_state']=='首版退路' for s in snapshots) and all(s['phase'] in ('备料','建模','完成') for s in snapshots)
     assert scaffold.execute(run)['reading_fallback'] == stats['reading_fallback']
 
 
@@ -295,7 +295,7 @@ def test_stop_and_network_do_not_trigger_fallback(tmp_path, monkeypatch, failure
         return original(path,*args,**kw)
     monkeypatch.setattr(scaffold,'engine',engine)
     with pytest.raises(failure):
-        scaffold.execute(run,dict(config=dict(protocol='responses',model='local'),text=['一层'],inputs=[],parent=None))
+        scaffold.execute(run,dict(config=dict(protocol='responses',model='local'),text=['一层'],inputs=[],parent=None,split_reading=True))
     assert not (run/'read/fallback.json').exists()
     assert mcp.load(run/'metrics.json')['resumable'] == (failure is protocol.TransientError)
 

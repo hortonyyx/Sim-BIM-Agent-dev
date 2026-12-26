@@ -3,9 +3,12 @@ import re
 
 # 从上到下按对成果的影响排。数字是一类最多写几条。
 ASK=(
+    ('平面按 .* 的坐标读了|轮廓外房间|余区窄块已并',4),
     ('疑似照抄|变成了问号',2),
-    ('找不到模板|引用不存在|这一条没有用上',3),
+    ('找不到模板|引用不存在|这一条没有用上|已去掉(立面项|门|窗) (?!.*洞口重叠)',4),
     ('建议改 up|更合，凹口|电梯排列方向不合|旋转180',2),
+    ('分部待核',1),
+    ('横梃',1),
     ('余区写成了走廊',2),
     ('像(楼梯|电梯)的',2),
     ('疑有未编号单元',2),
@@ -23,6 +26,7 @@ ASK=(
     ('与截面差|外形 .*建议',2),
     ('图上疑有墙',1),
     ('车位|counts|units ',2),
+    ('材料规则未命中',2),
 )
 # 这些是引擎做完的事，或者模型改不了的事。
 DONE=re.compile('落在(斜墙|指定墙)|已裁至可用墙段|已按层高裁剪|已向 .* 补门|已在外墙补门|已扣 |归整层高|账目已补|分段贯通|已停止贯通|补贯通|同轴，已合并'
@@ -33,7 +37,7 @@ def shorten(s,n):
     s=re.sub(r'，?（?共 \d+ [段处]，?[^，。；]*result\.json[^，。；）]*）?','',' '.join(s.splitlines()))
     return s if len(s)<=n else s[:n-1]+'…'
 
-def digest(messages,limit=6):
+def digest(messages,limit=8):
     groups=[[] for _ in ASK]
     other=[]
     for m in dict.fromkeys(messages):
@@ -47,4 +51,6 @@ def digest(messages,limit=6):
         if len(items)>most:text+=f'；另有 {len(items)-most} 处同类'
         lines.append(text)
     lines.extend(shorten(m,140) for m in other[:2])
-    return lines[:limit]
+    # 装不下的说一声，不悄悄丢。
+    if len(lines)>limit:lines[limit-1:]=[f'另有 {len(lines)-limit+1} 类较小的没列，改完上面的再看']
+    return lines

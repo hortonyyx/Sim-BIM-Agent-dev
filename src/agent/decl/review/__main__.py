@@ -23,7 +23,7 @@ def model(building):
         level = levels[row["level"]]
         level.names.append(row["label"])
         level.heights.append(row["height"])
-    floors = sorted(levels.values(), key=lambda f: f.z)
+    floors = sorted((f for f in levels.values() if f.heights), key=lambda f: f.z)
     rooms = []
     for space in building["spaces"]:
         code = space["function"]
@@ -32,6 +32,7 @@ def model(building):
             p = sh.Polygon(outline["outer"], outline.get("holes"))
             z = section["z"]
             rooms.append(Record(p=p, z=z, end=round(z+section["height"], 3), code=code,
+                                ident=space.get('id',''), name=space.get('name',''),
                                 label=declare.TYPES[code]["zh"].split("、")[0]))
     for f in floors:
         f.name = "/".join(dict.fromkeys(f.names))
@@ -75,7 +76,8 @@ def model(building):
         h = end-z
         if kind == "window" and (h >= .85*f.h or w >= 6 and h >= .72*f.h or w >= 15 and h >= .5*f.h):
             kind = "glazing"
-        ops.append(Record(kind=kind, normal=normal, v=v, line=line, z=z, w=w, h=h))
+        ops.append(Record(kind=kind, actual_kind=opening['kind'], ident=opening.get('id',''),
+                          normal=normal, v=v, line=line, z=z, w=w, h=h))
     return Record(floors=floors, rooms=rooms, bands=bands, ops=ops)
 
 

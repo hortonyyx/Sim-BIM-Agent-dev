@@ -93,6 +93,8 @@ def render(out,texture=None,models=None):
     if texture:geo['textured_mesh']=texture
     hosts={r['id']:(f,r) for f in B['faces'] for r in f['regions']}
     cuts=defaultdict(list)
+    material_patches=defaultdict(list)
+    for patch in M['patches']:material_patches[patch['region']].append(patch)
     for o in B['openings']:
         i=o['id']
         for rid in o['regions']:cuts[rid].append(o['polygon'])
@@ -123,7 +125,25 @@ def render(out,texture=None,models=None):
             pl=Plane(kind,p['outer'],p.get('holes',[]))
             polygons=[pl.lift(q) for q in parts(overlay.difference(pl.base,overlay.union_all([pl.project(x) for x in cuts[i]])))]
         for item in polygons:
-            pieces.append(dict((geometry(item,label) if item is not p else base_geometry),duplicate_at_rest=bool(peer and i>peer),occluded_by=[hosts[peer][0]['space']] if peer else []))
+            visible=[(item,None)]
+            if material_patches[i]:
+                pl=Plane(kind,p['outer'],p.get('holes',[]))
+                areas=[(pl.project(item),None)]
+                for patch in sorted(material_patches[i],key=lambda x:x['slot']=='exterior'):
+                    mask=pl.project(patch['polygon']);next_areas=[]
+                    for q,prior in areas:
+                        next_areas.extend((r,prior) for r in parts(overlay.difference(q,mask)))
+                        next_areas.extend((r,patch) for r in parts(overlay.intersection(q,mask)))
+                    areas=next_areas
+                visible=[(pl.lift(q),patch) for q,patch in areas]
+            for item,patch in visible:
+                part=dict(base_geometry if item is p else geometry(item,label),duplicate_at_rest=bool(peer and i>peer),occluded_by=[hosts[peer][0]['space']] if peer else [])
+                if patch:
+                    part['material_patch']=patch['id']
+                    entry=entries[patch['entry']]
+                    if entry['category']=='glass_opaque':
+                        part['material_color']={'dark':0x303A46,'medium':0x687683,'light':0xBBC4CD}[entry.get('tone','dark')]
+                pieces.append(part)
     for i,(f,r) in hosts.items():
         surface(i,f['space'],f['kind'],r.get('polygon',f['polygon']),r['boundary'],M['regions'].get(i,{}),r.get('adjacent'),r.get('open'))
     for h in B['shades']:
@@ -134,6 +154,8 @@ def render(out,texture=None,models=None):
                     "(locale==='en'?GEO.public_names.spaces_en:GEO.public_names.spaces)[sourceIdOfZone(zone)]")
     app=app.replace("new URLSearchParams(location.search).get('parcel')==='1'","GEO.locked")
     app=app.replace("const WIN_POP = 0.03","const WIN_POP = 0")
+    app=app.replace("kind:'surface', dup,", "kind:'surface', dup, materialColor:part.material_color,")
+    app=app.replace("m.userData.baseColor=c; });", "if((mode==='zone'||mode==='surface') && m.userData.materialColor!==undefined)c=m.userData.materialColor; m.userData.baseColor=c; });")
     app=app.replace("o.kind==='door'?0xa5672a:0x16877b","o.kind==='door'?0xa5672a:o.kind==='louver'?0x785e96:0x16877b")
     app=app.replace("return openingByName.get(key)?.kind==='door'","return openingByName.get(key)?.kind==='louver' ? '百叶' : openingByName.get(key)?.kind==='door'")
     app=app.replace("new THREE.LineBasicMaterial({color}));\n    em.userData","o.schematic?new THREE.LineDashedMaterial({color,dashSize:.2,gapSize:.12}):new THREE.LineBasicMaterial({color})); if(o.schematic)em.computeLineDistances();\n    em.userData")

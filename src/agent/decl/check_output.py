@@ -8,6 +8,8 @@ from strict import check
 def inspect(path):
     try:
         root=Path(path).resolve()
+        if (root/'uncertainties.json').exists():
+            raise ValueError('内部清单 uncertainties.json 不应进入成品包')
         import reading_policy
         audit=reading_policy.read(root.parent/'audit/result.json', {})
         if reading_policy.active(root.parent) and audit.get('errors'):

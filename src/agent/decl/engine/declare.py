@@ -75,6 +75,8 @@ def selected_levels(value,levels,review=None,path='levels',part=None):
     except Exception:
         try:selected=between(value,levels,part)
         except Exception:raise InputError('levels 请写层号或范围，如 G-F2')
+    aliases={fid(l.get('label') or l['id']):l['id'] for l in levels if part is None or l['part']==part}
+    selected={aliases.get(k,k) for k in selected}|(selected&valid)
     if review is not None:
         if not valid and part is not None:
             review.append(f'{path}：未找到分部 {part}，已跳过')
@@ -565,7 +567,11 @@ class Building:
         why=p.get('why') or f.get('why')
         if c.get('ambiguous') and (not isinstance(why,str) or len(why.strip())<3):
             self.review.append(f'frame.why {name} 旋转180°贴合度接近，请在 frame.why 写街道或入口依据')
-        if c.get('ambiguous') and c['rotation'] in (180,270):
+        import streets
+        known=streets.facing(self.pack).get(d['id'])
+        if known and known['up']!=paper.up(c):
+            self.review.append(f"{name} 写了 up={paper.up(c)}，但{known['text']}")
+        elif not known and c.get('ambiguous') and c['rotation'] in (180,270):
             self.review.append(f'{name} 选了 up={paper.up(c)}，反向外框同样贴合，请核对街道和入口')
         if c['fit']<.6: self.review.append(f'{name} 外框贴合度 {c["fit"]}，请核米尺与方向')
         scale=num(f.get('scale',1))
@@ -600,7 +606,7 @@ class Building:
 
     def parse(self):
         data=self.data
-        self.keys('building.json',data,'frame levels plans facades materials notes counts delivery about facts guesses conflicts','levels plans')
+        self.keys('building.json',data,'frame levels plans facades materials notes counts delivery about facts guesses conflicts roof_areas escalators groups parts inputs','levels plans')
         for key in ('plans','frame','materials','facades'):
             if not isinstance(data.get(key,{}),dict):
                 self.errors.append(key+' 请写为对象 {}')
@@ -612,8 +618,10 @@ class Building:
             self.errors.append('notes 请写字符串数组')
             self.notes=[]
         self.keys('frame',data.get('frame',{}),'up pick why scale anchors')
-        self.keys('materials',data.get('materials',{}),'wall window door roof floor louver open')
+        self.keys('materials',data.get('materials',{}),'wall window door roof floor louver open shade')
         self.counts=syntax.normalize_counts(data.get('counts'),self.errors,self.review)
+        import roofstep
+        roofstep.fold(self)
         z=0
         tops={}
         for i,row in enumerate(data.get('levels') or []):
@@ -629,7 +637,10 @@ class Building:
                     # 新分部没写标高，就和已有的同号层平齐。
                     z=next((l['z'] for l in self.levels if l['id']==names[0]),z)
                 z=num(row.get('z',tops.get(part,z)))
-                for k in names:
+                segment_top=num(z+h*len(names))
+                step=round(h,3)
+                for number,k in enumerate(names):
+                    h=step if number<len(names)-1 else round(segment_top-z,3)
                     label=row.get('label')
                     if any(l['id']==k and l['part']!=part for l in self.levels):
                         # 裙楼、附楼各自从 G、F1 编号很自然，内部加分部名区分，图上仍显示原层号。
@@ -642,14 +653,27 @@ class Building:
         import shells,heights,vertical
         vertical.tuck(self)
         heights.regularize(self,self.facts)
+        # 归整器可能重分配段内余量；展开结果最终仍以毫米逐层累加。
+        for index,row in enumerate(data.get('levels') or []):
+            segment=[l for l in self.levels if l['index']==index]
+            if not segment:continue
+            end=segment[-1]['z']+segment[-1]['height']
+            bottom=num(row.get('z',segment[0]['z']))
+            step=round(sum(l['height'] for l in segment)/len(segment),3)
+            for number,l in enumerate(segment):
+                l['z']=bottom
+                l['height']=step if number<len(segment)-1 else round(end-bottom,3)
+                bottom=num(bottom+l['height'])
         originals=data.get('plans',{})
         data['plans']=rescue.inherit(self,originals)
         borrowed={k for k,p in originals.items() if isinstance(p,dict) and not p.get('image')
                   and '$ref' not in p and data['plans'][k].get('image')}
+        import records
+        direct_images=self.direct_images={k:records.direct_image(originals,k) for k in originals}
         shells.assign(self)
         for k,p in (data.get('plans') or {}).items():
-            if not self.keys('plans.'+k,p,'image outline setbacks core rooms doors dashed up pick why anchors draft use drop join split'): continue
-            c=basis=t=None
+            if not self.keys('plans.'+k,p,'image outline setbacks core rooms doors windows skylights dashed up pick why anchors draft use drop join split bays'): continue
+            c=basis=t=direction=None
             try:
                 out=self.outline(p['outline'])
                 if isinstance(p['outline'],str):
@@ -670,6 +694,32 @@ class Building:
                 except Exception as exc:
                     self.review.append(f'plans.{k} 已略过无效配准 '+syntax.readable(exc,'请核图号、方向与控制点'))
                 t=np.asarray(basis['to_world']) if basis and basis.get('local') else None
+                # 无图的手写米数属于楼轴；借核心底图不改变本层坐标系。
+                if k.split('@')[0] in borrowed or not p.get('image'):
+                    direction=originals.get(k.split('@')[0],{}).get('up')
+                    t=None
+                    if direction is not None:
+                        if basis:
+                            own=self.drawing(dict(image=basis.get('drawing',basis['file']),up=direction))
+                            t=np.asarray(own['to_world'])
+                        else:
+                            x,y,X,Y=out.bounds
+                            turns={'N':[[1,0,0],[0,1,0],[0,0,1]],
+                                   'E':[[0,1,x],[-1,0,Y],[0,0,1]],
+                                   'S':[[-1,0,X],[0,-1,Y],[0,0,1]],
+                                   'W':[[0,-1,X],[1,0,y],[0,0,1]]}
+                            if str(direction).upper() not in turns:raise InputError('up 请填 N、E、S 或 W')
+                            t=np.asarray(turns[str(direction).upper()])
+                    if t is not None and records.better_on_axes(self,k,out,t):
+                        self.review.append(f'{k} 的坐标是楼轴米数，不用再转，已忽略 up={direction}')
+                        t=None
+                direct_image=direct_images.get(k.split('@')[0])
+                if not direct_image and direction is None:
+                    t=records.coordinates(self,k,p,out,basis,originals.get(k.split('@')[0],{}))
+                if c and isinstance(p.get('outline'),list):
+                    import plan_landing
+                    out=plan_landing.outline(out,t,self.pack.get('outlines',[]),
+                        [l for l in self.levels if l['template']==k])
                 cuts=p.get('setbacks',[])
                 if cuts and isinstance(cuts[0],(int,float)):cuts=[cuts]
                 for cut in cuts:
@@ -683,7 +733,7 @@ class Building:
                 out=rescue.grid(out)
             except Exception as e:
                 out=rescue.fallback_outline(self,k,p,e)
-            plan=self.plans[k]=dict(out=out,c=c,basis=basis,transform=t,rooms={},core={},specs={},raw=p)
+            plan=self.plans[k]=dict(out=out,c=c,basis=basis,transform=t,rooms={},core={},specs={},raw=p,direct_image=direct_images.get(k.split("@")[0]))
             for field in ('core','rooms'):
                 try:
                     group=rescue.expand_group(self,k,field)
@@ -722,8 +772,24 @@ class Building:
                         if isinstance(raw,sh.Polygon) and target=='core' and field=='rooms':
                             plan['specs'][name]=plan['block_specs'][name]
                         q=None if raw=='rest' else poly(raw)
-                        if t is not None and q is not None and not isinstance(raw,sh.Polygon):
-                            q=rescue.grid(paper.geometry(t,q))
+                        item_t=t
+                        if field=='core' and isinstance(p.get('core'),dict):
+                            owner=k;seen=set()
+                            while owner not in seen:
+                                seen.add(owner)
+                                group=data['plans'][owner].get('core',{})
+                                if isinstance(group,dict) and name in group:break
+                                ref=group if isinstance(group,str) else group.get('$ref')
+                                if not isinstance(ref,str) or ref not in data['plans']:break
+                                owner=ref
+                            if owner!=k:
+                                src=self.plans.get(owner)
+                                if src:item_t=src.get('transform')
+                                else:
+                                    source=self.drawing(data['plans'][owner])
+                                    item_t=np.asarray(source['to_world']) if source and source.get('local') else None
+                        if item_t is not None and q is not None and not isinstance(raw,sh.Polygon):
+                            q=rescue.grid(paper.geometry(item_t,q))
                         plan[target][name]=(role,q)
                     except Exception as e: self.errors.append(f'plans.{k}.{field}.{name} 请写 [用途,角点] 或 [用途,"rest"]，'+syntax.readable(e,'请核用途和坐标'))
                 if loose:
@@ -738,7 +804,8 @@ class Building:
                     self.review.append(f'{k} 未给位置，合并到余区 '+ '、'.join(n+'('+v+')' for n,v in loose.items()))
             if 'draft' in p:
                 plan['pending_draft']=True
-            elif {'use','drop','join','split'} & p.keys():
+            elif {'use','join','split'} & p.keys() or ('drop' in p and not (
+                    isinstance(p['drop'],list) and all(str(v).startswith('d') and str(v)[1:].isdigit() for v in p['drop']))):
                 self.errors.append('plans.'+k+' 按块修改请先写 draft 单元用途')
             self.review.extend(f'{k} {msg}' for msg in plan.get('notices',[]))
             if plan.get('block_names') and k in self.auto_shells:
@@ -751,6 +818,8 @@ class Building:
                 if plan.get('pending_draft'):plan['draft_rest']=True
             if set(plan['rooms']) & set(plan['core']): self.errors.append('plans.'+k+'.rooms 核心与房间重名，请分开命名')
             if sum(p is None for _,p in plan['rooms'].values())>1: self.errors.append('plans.'+k+'.rooms 余区重复，请只写一个 rest，将自动分块')
+        import plan_landing
+        for k,plan in self.plans.items():plan_landing.apply_bays(self,k,plan)
         shells.filter_parts(self)
         rescue.distribute(self)
         self.align_levels()
@@ -1023,6 +1092,8 @@ class Building:
                     self.car_names[name].add(n)
                     self.cars[name]=max(self.cars.get(name,1),spec.get('cars',1))
                     if 'cars' in spec:self.stated_cars.add(name)
+        import crumbs
+        crumbs.weld(self.cores,core_use)
         for name,items in groups.items():
             scopes=[s for k,n,s in items if s is not None]
             if scopes:
@@ -1128,6 +1199,7 @@ class Building:
             # 屋面写了空房间就是没有房间。有楼梯头、机房井才留这些井，其余露天。
             p=self.plans.get(l['template'],{})
             if len(self.levels)>1 and shells.is_roof(l) and p.get('implicit_rest') and p['raw'].get('rooms') in ({},[]) and (l['height']<1.8 or not active.get(l['id'])):
+                self.__dict__.setdefault('roof_markers',[]).append(dict(l))
                 self.levels.remove(l)
                 ordered.remove(l)
                 active.pop(l['id'],None)
@@ -1265,6 +1337,8 @@ class Building:
             import blocks as measured
             rooms=measured.align(rooms,names,out)
         auto=set(plan.get('block_names',{}).values()) | plan.get('draft_names',set())
+        import plan_landing
+        plan_landing.clipping(self,k,rooms,out)
         priority=sorted(((q.area,n,q) for n,(_,q) in rooms.items() if q is not None),key=lambda v:v[0])
         # 先扣更小的房间，成品空间编号仍按原声明顺序发放。
         smaller={}
@@ -1348,9 +1422,15 @@ class Building:
             if all(vertical.MEZZ.match(l['id']) or bare and shells.is_roof(l) for l in self.levels if l['template']==k):
                 out=overlay.surfaces(overlay.difference(out,overlay.union_all(large),grid_size=.001))
                 large=[]
+        for n,c in cells.items():
+            if c['role']=='service.general' and c['p'].area>80:
+                self.review.append(f"{k} 的“{n}”写成了茶水休息，有 {c['p'].area:.0f}㎡，请核用途；后勤、仓库、机房用各自的代号")
         if large and not rest:
             rest=('unassigned','unknown')
             self.review.append(f'{k} 未划分 {sum(g.area for g in large):.1f}㎡，暂列 unknown，请核用途')
+        if large and rest:
+            import records
+            large=records.merge_rest(self,k,plan,cells,large,rest,out)
         if large and rest: add(*rest,overlay.union_all(large),True)
         if rest and not large and not plan.get('implicit_rest'):
             removed.add(rest[0])
@@ -1363,6 +1443,10 @@ class Building:
         except sh.errors.GEOSException:pass
         import core_enclosure
         core_enclosure.apply(self,k,dict(plan,out=out),cells)
+        import records
+        records.merge_cells(self,k,plan,cells,out)
+        import crumbs
+        for s,n in crumbs.sweep(cells):self.stats.setdefault('strips',[]).append([k,n,s])
         return self.layout_cells(k,dict(plan,out=out),cells,removed)
 
     def layout_cells(self,k,plan,cells,removed):
@@ -1372,18 +1456,24 @@ class Building:
             src=self.plans[self.cores[r['base']][2]] if r['core'] else plan
             raw=src['raw']
             origin=self.cores[r['base']][2] if r['core'] else k
-            ref='drawing: '+raw['image'] if raw.get('image') else 'inference: '+origin+' '+r['role']
+            import records
+            source_image=records.image(src)
+            ref='drawing: '+source_image if source_image else 'inference: '+origin+' '+r['role']
             if r['core']:
                 r['local']=self.aliases.get((k,r['base']),r['base'])
                 if r['base'] in self.cars: r['cars']=self.cars[r['base']]
             if r['core']: ref+=' / '+r['role']+' '+sid
-            reason='按图面位置推定用途' if raw.get('image') else '按楼层用途和空间关系推定'
+            reason='按图面位置推定用途' if source_image else '按楼层用途和空间关系推定'
             if r['core']:
                 scope=self.limits.get(r['base'])
                 reason+='，限定于 '+check.ranges(l['id'] for l in self.levels if l['id'] in scope) if scope else '，同轴延伸至可容纳层'
             if r['rest']: reason+='，外框扣除已划空间'
             if r.get('guess'):reason='图上无字，按位置推断'
-            ev=evidence(ref,reason,'中' if raw.get('image') and not r.get('guess') else '低')
+            if r['base'] in plan.get('bay_rooms',{}):
+                ref='inference: covered bay'
+                reason='网格上盖和三面围合的深凹位，推断装卸间'
+                r['guess']=True
+            ev=evidence(ref,reason,'中' if source_image and not r.get('guess') else '低')
             role=role_name(r['role'])
             if r.get('over'):
                 role='unknown'
@@ -1417,7 +1507,7 @@ class Building:
             ref=p['plan']['raw']['outline']
             if l.get('parking') is not None: plan['assumptions'].append(k+' 车位 '+str(l['parking']))
             for bid,block in self.blocks(l):
-                plan['templates'][bid]=dict(block,doors=[o for o in l['opens'] if l['owners'][o['space']]==bid])
+                plan['templates'][bid]=dict(block,doors=[o for o in l['opens'] if l['owners'][o['space']]==bid and not o.get('_deferred')])
                 plan['instances'].append(dict(id=bid,template=bid,z=l['z'],height=l['height'],
                     source_refs=['mesh: '+ref+' 截面，外框置信度高' if isinstance(ref,str) else 'inference: 手绘轮廓，置信度中']))
         ordered=sorted(self.levels,key=lambda l:l['z'])
