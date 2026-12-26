@@ -13,6 +13,7 @@ import reading_common as C
 import reading_questions as Q
 import reading_votes as V
 import reading_records as E
+import reading_policy as policy
 
 
 def settle_blocks(value, plan, drawing):
@@ -51,7 +52,7 @@ def assemble(ws, state, rows):
         if votes:
             chosen = V.majority(votes, state['profile']['readers']['source_choice']['quorum'])
             if chosen not in {d['id'] for d in drawings}:
-                C.unresolved(state, '同源裁图选择未达到多数：'+source+'，暂用首选裁图')
+                policy.unresolved(state, '同源裁图选择未达到多数：'+source+'，暂用首选裁图', drawing=source)
                 chosen = drawings[0]['id']
             selected.append(chosen)
         else:
@@ -69,6 +70,8 @@ def assemble(ws, state, rows):
         if len(votes) == n and len(set(votes)) == 1:
             resolved['ups'][did] = next((o['up'] for o in options if o['choice'] == votes[0]), options[0]['up'])
     levels, bindings = V.layer_vote(ws, state, rows)
+    if (ws/'read/level-decision.json').exists():
+        resolved['level_skipped_ids'] = R.read(ws/'read/level-decision.json').get('skipped_ids', [])
     for row in rows:
         if row['job']['kind'] == 'binding':
             from declare import ids
@@ -91,7 +94,7 @@ def assemble(ws, state, rows):
         if items:
             value = items[0]['value']
         else:
-            C.unresolved(state, '平面 '+did+' 分区未读出，保留已确认核心及未定主要空间')
+            policy.unresolved(state, '平面 '+did+' 分区未读出，保留已确认核心及未定主要空间', plan=R.plan_key(did), drawing=did)
             value = dict(plan=dict(rooms={'主要空间':['unknown.general','rest']}))
         p = deepcopy(value['plan'])
         rooms = p.setdefault('rooms', {})
@@ -120,10 +123,10 @@ def assemble(ws, state, rows):
         uv = [[x, y], [X, y], [x, Y]]
         p['anchors'] = [[*a, *b] for a, b in zip(uv, paper.project(paper.matrix(c), uv))]
         try:
-            p = plan_answer(dict(plan=p), d)['plan']
+            p = plan_answer(dict(plan=p,major_use=value.get('major_use')), d)['plan']
         except ValueError as error:
             # One floor plan that does not fit together keeps its cores; the rest of the building goes on.
-            C.unresolved(state, '平面 '+did+' 分区没能合进来：'+str(error))
+            policy.unresolved(state, '平面 '+did+' 分区没能合进来：'+str(error), plan=R.plan_key(did), drawing=did)
             p.update(use={}, join=[], rooms={k:v for k,v in p['rooms'].items() if k.startswith('read_')})
             p['rooms']['主要空间'] = [value.get('major_use') or 'unknown.general', 'rest']
         plans[R.plan_key(did)] = p
@@ -139,7 +142,7 @@ def assemble(ws, state, rows):
             if segment:placed[segment['id']].append(level['id'])
             source_rows = groups['missing_use', segment['id']] if segment else []
             if not source_rows:
-                C.unresolved(state, '楼层 '+level['id']+' 没有分区或无图用途答案，请核定用途')
+                policy.unresolved(state, '楼层 '+level['id']+' 没有分区或无图用途答案，请核定用途', plan='t_'+level['id'])
             answer = source_rows[0]['value'] if source_rows else dict(major_use='unknown.general')
             alias = answer.get('inherit')
             if isinstance(alias,str) and alias not in all_drawings:
@@ -154,6 +157,7 @@ def assemble(ws, state, rows):
                 if chosen:
                     answer = dict(answer, inherit=chosen)
             key = 't_'+level['id']
+            resolved.setdefault('plan_uses', {})[key] = answer.get('major_use')
             source = R.plan_key(answer['inherit']) if answer.get('inherit') in resolved['cores'] else None
             if source and answer.get('layout') == 'same':
                 p = {'$ref': source}
@@ -199,6 +203,14 @@ def assemble(ws, state, rows):
                 op['levels'] = 'G'
                 facades[side].append(op)
         elif kind == 'upper':
+            observed = [item['value'] for item in items if 'parts' in item['value']]
+            if observed or '"parts"' in state['profile']['prompts']['upper']:
+                import reading_upper
+                operations, doubts = reading_upper.reconcile(
+                    observed, R.read(ws/'pack/rows.json'), pk['bounds'], target,
+                    levels, state['profile']['readers']['upper']['repeats'], pk.get('ground_top'))
+                facades[target].extend(operations)
+                uncertainties.extend(doubts)
             upper = [l['id'] for l in levels if l['id'] != 'G']
             for item in items:
                 for op in item['value'].get('operations', []):
@@ -207,6 +219,9 @@ def assemble(ws, state, rows):
                         continue
                     facades[target].append(dict(op, levels=op.get('levels', upper)))
     for row in rows:
+        for issue in row['value'].get('entry_issues', []) if isinstance(row['value'], dict) else []:
+            uncertainties.append(dict(path=row['job']['kind']+'/'+row['job']['target']+'/'+issue['path'],
+                reason=issue['reason']+'。改法：'+issue['action'], code=issue['code'], status=issue['status'], source=row['answer']))
         for doubt in row['value'].get('uncertain', []) if isinstance(row['value'], dict) else []:
             uncertainties.append(dict(path=row['job']['kind']+'/'+row['job']['target'], reason=doubt,
                                       source=row['answer']))
@@ -224,10 +239,24 @@ def assemble(ws, state, rows):
         if absent:
             image = next(d['image'] for d in pk['drawings'] if d['id'] == did)
             data['guesses'].append(E.human(f"{pk.get('captions',{}).get(image,did)} 写明是 {E.floors_text(ids(scope))} 的平面，按外观分层没有 {E.floors_text(absent)}，请核对层数", state['profile']))
+    import reading_units
+    caption_changes = reading_units.bind_captions(data, pk, resolved)
+    if caption_changes:R.write(ws/'read/unit-caption-bindings.json',caption_changes)
     data, unused = C.active_templates(data)
+    import storey_physics
+    storey_physics.apply_decks(data, pk, uncertainties)
+    import level_evidence as L
+    uncertainties.extend(L.audit(levels, resolved['facts'], scopes, data['plans'],pk))
+    if (ws/'read/level-decision.json').exists():
+        uncertainties.extend(dict(path='levels/numbering',reason=n) for n in R.read(ws/'read/level-decision.json').get('numbering_uncertain',[]))
+    if (ws/'read/level-decision.json').exists() and R.read(ws/'read/level-decision.json').get('automatic'):
+        decision = R.read(ws/'read/level-decision.json')
+        data.setdefault('facts', []).append(dict(say=decision['reason'], source='图注层高与网格主屋面对照'))
     if not any(p.get('image') for p in data['plans'].values()) and pk['drawings']:
         R.write(ws/'read/coverage-error.json', dict(reason='全部有图分区答案未被层表使用', unused=unused))
         C.unresolved(state, '全部有图分区答案未使用，请核定楼层绑定；见 read/coverage-error.json')
+    import reading_photos
+    reading_photos.apply(ws, data, rows, uncertainties, state)
     R.write(ws/'building.json', data)
     R.write(ws/'uncertainties.json', uncertainties)
     R.write(ws/'read/resolved.json', resolved)

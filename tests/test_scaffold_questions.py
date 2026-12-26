@@ -79,8 +79,9 @@ def service(tmp_path):
                     answer = SECRET
                 usage = {} if action.get("missing_usage") else dict(input_tokens=12, output_tokens=4,
                                                                      input_tokens_details={"cached_tokens": 2})
+                cut = action.get("truncated")
                 if self.path.endswith("/responses"):
-                    reply = dict(status="completed", output=action.get("output", [dict(type="message", role="assistant",
+                    reply = dict(status="incomplete" if cut else "completed", output=action.get("output", [dict(type="message", role="assistant",
                                  content=[dict(type="output_text", text=answer)])]), usage=usage)
                     self.frame("response.completed", dict(type="response.completed", response=reply))
                 elif self.path.endswith("/messages"):
@@ -93,12 +94,12 @@ def service(tmp_path):
                                                            content_block=dict(type="text", text="")))
                     self.frame("content_block_delta", dict(type="content_block_delta", index=1,
                                                            delta=dict(type="text_delta", text=answer)))
-                    self.frame("message_delta", dict(type="message_delta", delta=dict(stop_reason="end_turn"), usage=usage))
+                    self.frame("message_delta", dict(type="message_delta", delta=dict(stop_reason="max_tokens" if cut else "end_turn"), usage=usage))
                     self.frame("message_stop", dict(type="message_stop"))
                 else:
                     for part in (answer[:2], answer[2:]):
                         self.frame("", dict(choices=[dict(index=0, delta=dict(content=part), finish_reason=None)]))
-                    self.frame("", dict(choices=[dict(index=0, delta={}, finish_reason="stop")]))
+                    self.frame("", dict(choices=[dict(index=0, delta={}, finish_reason="length" if cut else "stop")]))
                     meter = {} if not usage else dict(prompt_tokens=12, completion_tokens=4,
                                                       prompt_tokens_details={"cached_tokens": 2})
                     self.frame("", dict(choices=[], usage=meter))
@@ -159,7 +160,7 @@ def test_independent_streams_and_parallelism(tmp_path, service, wire):
         assert sum(m["role"] == "user" for m in history) == 1
         assert sum(m["role"] == "assistant" for m in history) == 0
         assert body[{"responses": "max_output_tokens", "messages": "max_tokens", "chat": "max_tokens"}[wire]] == 2000
-    assert "base64" in json.dumps(service.seen[0]["body"])
+    assert sum("base64" in json.dumps(row["body"]) for row in service.seen) == 1
     assert all(SECRET.encode() not in p.read_bytes() for p in runner.run.rglob("*") if p.is_file())
 
 
@@ -308,6 +309,62 @@ def test_native_tool_streams_preserve_reasoning_and_arguments(wire):
     assert calls == [["call1", "read", '{"id": "building.json"}' if wire == "messages" else '{"id":"building.json"}']]
     assert meter["output_tokens"] == 5 and "考虑" in json.dumps(reply, ensure_ascii=False)
     assert "signed" in json.dumps(reply)
+
+
+def thinking(wire, body):
+    return {"responses": lambda: body.get("reasoning", {}).get("effort"), "chat": lambda: body.get("reasoning_effort"),
+            "messages": lambda: body.get("output_config", body.get("thinking"))}[wire]()
+
+
+@pytest.mark.parametrize("wire", ["responses", "messages", "chat"])
+def test_a_reply_cut_off_while_thinking_is_asked_again_without_thinking(tmp_path, service, wire):
+    service.behavior = lambda name, n, body: dict(truncated=True) if n == 1 else {}
+    runner = reader(tmp_path, service, protocol=wire, effort="low", max_tokens=2000)
+    runner.ask([question("q")])
+    assert mcp.load(runner.path(question("q")))["error"] is None and service.counts["q"] == 2
+    first, second = (thinking(wire, seen["body"]) for seen in service.seen)
+    assert first == (dict(effort="low") if wire == "messages" else "low")
+    assert second == (dict(type="disabled") if wire == "messages" else "none")
+    assert [r.get("thinking") for r in runner.rounds] == [None, False]
+    assert runner.limit == runner.target
+
+
+def test_a_reply_cut_off_twice_is_not_asked_a_third_time(tmp_path, service):
+    service.behavior = lambda name, n, body: dict(truncated=True)
+    runner = reader(tmp_path, service, effort="low", question_retry_delays=[.01, .01, .01])
+    runner.ask([question("q")])
+    assert service.counts["q"] == 2 and mcp.load(runner.path(question("q")))["error"] == "TransientError"
+
+
+def test_an_endpoint_that_always_thinks_gets_its_own_setting_back(tmp_path, service):
+    def behavior(name, n, body):
+        if thinking("chat", body) == "none":
+            return dict(status=400)
+        return dict(truncated=True) if n == 1 else {}
+    service.behavior = behavior
+    runner = reader(tmp_path, service, protocol="chat", effort="low")
+    runner.ask([question("q")])
+    assert mcp.load(runner.path(question("q")))["error"] is None
+    assert [thinking("chat", seen["body"]) for seen in service.seen] == ["low", "none", "low"]
+
+
+def test_chat_stream_accepts_unused_fields_sent_as_null():
+    stream = protocol.Stream("chat")
+    unused = dict(role=None, content=None, reasoning_content=None, tool_calls=None)
+    for event in [dict(choices=[dict(index=0, delta=dict(unused, role="assistant", content=""), finish_reason=None)]),
+                  dict(choices=[dict(index=0, delta=dict(unused, content="[1,"), finish_reason=None)]),
+                  dict(choices=[dict(index=0, delta=dict(unused, content="2]"), finish_reason=None)]),
+                  dict(choices=[dict(index=0, delta=dict(unused, tool_calls=[dict(index=0, id="c", type="function",
+                      function=dict(name="read", arguments=None))]))]),
+                  dict(choices=[dict(index=0, delta=dict(unused, tool_calls=[dict(index=0, id=None, type=None,
+                      function=dict(name=None, arguments="{}"))]))]),
+                  dict(choices=[dict(index=0, delta=None, finish_reason="stop")]),
+                  dict(choices=None, usage=dict(prompt_tokens=3, completion_tokens=2))]:
+        stream.feed(json.dumps(event))
+    reply = stream.result()
+    _, calls, meter = protocol.unpack("chat", reply)
+    assert reply["choices"][0]["message"]["content"] == "[1,2]" and calls == [["c", "read", "{}"]]
+    assert meter["output_tokens"] == 2
 
 
 def fake_engine(monkeypatch, *, passed):

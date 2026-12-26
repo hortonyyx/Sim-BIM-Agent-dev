@@ -47,13 +47,28 @@ def snap(b,boxes):
 def masks(rows):
     cuts=defaultdict(list)
     for row in rows:
-        if 'wall' in row:continue
+        if 'wall' in row or row.get('mask')=='opening':continue
         if row['kind']=='door':ranges=[row['door']]
         elif row['kind']=='window':ranges=[(row['from'],row['to'])]
         else:ranges=[(row.get('from',-1e8),row.get('to',1e8))]
         for k in row['selected']:
             cuts[k].extend(ranges)
     return cuts
+
+
+def scoped_pieces(rect, cuts):
+    """Subtract x/z rectangles without clearing other rows on this floor."""
+    result=[rect]
+    for u,v,lo,hi in cuts:
+        remaining=[]
+        for x,X,z,Z in result:
+            a,c,b,d=max(x,u),min(X,v),max(z,lo),min(Z,hi)
+            if a>=c or b>=d:
+                remaining.append((x,X,z,Z))
+            else:
+                remaining.extend(((x,a,z,Z),(c,X,z,Z),(a,c,z,b),(a,c,d,Z)))
+        result=[r for r in remaining if r[1]-r[0]>.08 and r[3]-r[2]>.08]
+    return result
 
 
 def subtract(interval,cuts):
@@ -125,6 +140,7 @@ def expand(b,root):
     for side in holes.NAMES:
         source=b.copy_faces.get(side,side)
         edits={}
+        scoped=defaultdict(list)
         for key,r in b.directives.get(side,[]):
             names=r['drop'] if 'drop' in r else r['use']
             names=names if isinstance(names,list) else [names]
@@ -140,8 +156,29 @@ def expand(b,root):
                     b.errors.append(key+' 请核对 '+source+' 面的底稿编号 '+str(name))
                     continue
                 for k in selected_levels(r.get('levels','*'),b.levels,b.review,key,r.get('part')):
+                    if 'drop' in r and ('x' in r or 'z' in r):
+                        try:
+                            from declare import num
+                            x,X=sorted(map(num,r['x']))
+                            z,Z=sorted(map(num,r['z']))
+                            if x>=X or z>=Z:raise ValueError
+                            scoped[name,k].append((x,X,z,Z))
+                        except (ValueError,TypeError,KeyError):
+                            b.errors.append(key+' 局部 drop 请写 x、z 两个米制区间')
+                        continue
                     edits[name,k]=(action,r.get('purpose'))
         manual=b.rows[side]
+        opening_cuts=defaultdict(list)
+        for row in manual:
+            if row.get('mask')!='opening':continue
+            for l in b.levels:
+                if l['id'] not in row['selected']:continue
+                lo,hi=row.get('window',row.get('glass_z',[0,l['height']]))
+                if row['kind']=='window':
+                    from facade import spans as window_spans
+                    ranges=window_spans(row)
+                else:ranges=[(row['from'],row['to'])]
+                opening_cuts[l['id']].extend((x,X,l['z']+lo,l['z']+hi)for x,X in ranges)
         cuts=masks(manual)
         for name,r in index.items():
             if r['side']!=source:continue
@@ -183,7 +220,11 @@ def expand(b,root):
                     shop=not edit and box.get('shop') and token in ('待认','open')
                     if shop:token='curtain'
                     if token=='待认':continue
-                    for x,X in spans:
+                    local=[*scoped.get((name,k),[]),*scoped.get((box.get('parent'),k),[]),*opening_cuts[k]]
+                    clipped=[(x,X,lo,hi)for x,X in spans] if not local else [
+                        (a,c,z-l['z'],Z-l['z']) for x,X in spans
+                        for a,c,z,Z in scoped_pieces((x,X,l['z']+lo,l['z']+hi),local)]
+                    for x,X,lo,hi in clipped:
                         if X-x<.22:continue
                         kind={'louver':'window','loading':'door','open':'door'}.get(token,token)
                         use=purpose or {'open':'开放口','loading':'装卸','louver':'通风'}.get(token)

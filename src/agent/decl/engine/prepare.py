@@ -640,6 +640,9 @@ def emit(out,pack,name,short,im,source,tilt,parts,hint=None,manual=False,unit=No
             other,stats=register(gray,adjusted,parts)
             if other[0]['score']>=choices[0]['score']-.01 and other[0]['residual_m'][1]<=choices[0]['residual_m'][1]:
                 box,choices,trials=adjusted,other,stats
+    frame_review=None
+    if parts and not manual:
+        box,choices,trials,frame_review=verify_frame(gray,box,parts,choices,trials,hint)
     d=dict(id=short,image=name,file=short+'.webp',source_px=source,tilt=tilt,bbox_px=box,
            candidates=choices,manual=manual)
     if trials:
@@ -651,6 +654,7 @@ def emit(out,pack,name,short,im,source,tilt,parts,hint=None,manual=False,unit=No
     else:
         d.update(m_per_px=unit or .05,provisional=unit is None)
         if unit is None:d['frame_review']='缺尺度'
+    if frame_review:d['frame_review']='；'.join(filter(None,[d.get('frame_review'),frame_review]))
     import blocks
     with ThreadPoolExecutor(1) as worker:
         ocr=worker.submit(blocks.room_text,pic,box,out)
@@ -693,6 +697,140 @@ def emit(out,pack,name,short,im,source,tilt,parts,hint=None,manual=False,unit=No
         c['up']=paper.up(c)
     pack['drawings'].append(d)
     return d
+
+
+def frame_search(gray,box,parts,base=None):
+    # Bounded beam; acceptance below uses all sections at original resolution.
+    if base is not None:
+        old=np.sort(np.subtract(base[2:],base[:2])); parts=[p for p in parts if (np.sort(np.subtract(p[2][2:],p[2][:2]))>=.80*old).all()]
+    areas=np.array([p[3]*min(1,p[4]) for p in parts]); ids=np.argsort(areas)[-12:]; parts=[parts[i] for i in ids]
+    size=np.subtract(box[2:],box[:2]); low=np.maximum(0,np.array(box[:2])-.36*size).astype(int); high=np.minimum(np.array(gray.shape[::-1])-1,np.array(box[2:])+.36*size).astype(int)
+    scale=min(1,850/max(high-low)); a=Image.fromarray(gray[low[1]:high[1]+1,low[0]:high[0]+1]); a=a.resize(tuple(np.maximum(2,np.rint(np.array(a.size)*scale).astype(int))),Image.Resampling.BOX)
+    dist=nd.distance_transform_edt(np.asarray(a)>=200)/scale
+    dims=np.array([np.subtract(p[2][2:],p[2][:2]) for p in parts]); areas,heights=np.array([p[3:5] for p in parts]).T
+    prior=np.minimum(1,areas/(.1*areas.max()))**.65*np.minimum(1,heights/.4)**.5
+    uv=np.concatenate([np.stack([p[-1][::4] for p in parts])@orient(angle)+.5 for angle in range(0,360,90)])
+    dims=np.concatenate([dims[:,::(-1 if angle%180 else 1)] for angle in range(0,360,90)])
+    prior=np.tile(prior,4); heights=np.tile(heights,4)
+    def scores(boxes):
+        spans=boxes[:,2:]-boxes[:,:2]
+        scales=dims[None,:,:]/spans[:,None,:]
+        pts=(boxes[:,None,None,:2]-low+uv[None,:,:,:]*spans[:,None,None,:])*scale
+        gap=nd.map_coordinates(dist,pts.reshape(-1,2).T[::-1],order=1,mode='nearest').reshape(len(boxes),len(uv),-1)
+        ms=scales.mean(2); support=(gap<np.maximum(2,.22/ms)[:,:,None]).mean(2)
+        fit=support*(scales.min(2)/scales.max(2))**2
+        res=np.percentile(gap,90,axis=2)*ms
+        rank=prior*(fit+.012*np.log1p(heights)-.04*np.minimum(3,res))
+        return rank.max(1)
+    ink=gray[box[1]:box[3]+1,box[0]:box[2]+1]<125
+    protected=[]
+    for y,x in nd.find_objects(nd.label(nd.maximum_filter(nd.minimum_filter(ink,3),5))[0]):
+        w,h=x.stop-x.start,y.stop-y.start
+        if w>.08*size[0] and h>.04*size[1] or w>.04*size[0] and h>.08*size[1]:protected.append([x.start+box[0],y.start+box[1],x.stop+box[0]-1,y.stop+box[1]-1])
+    fixed=[]
+    for axis,img in enumerate((gray.T,gray)):
+        for side in (axis,axis+2):
+            pos=box[side]; pad=max(3,round(.015*size[axis])); patch=img[max(0,pos-pad):pos+pad+1,box[1-axis]:box[3-axis]]
+            if any(s.stop-s.start>=2 for s, in nd.find_objects(nd.label((patch<185).mean(1)>.4)[0])):fixed.append(side)
+    beam=np.array([box],float)
+    for step in (.012,):
+        for _ in range(2):
+            for edge in range(4):
+                positions=np.arange(max(low[edge%2],box[edge]-.35*size[edge%2]),min(high[edge%2],box[edge]+.35*size[edge%2])+1,max(1,step*size[edge%2]))
+                boxes=np.repeat(beam,len(positions)+1,axis=0); boxes[:,edge]=np.tile(np.r_[beam[0,edge],positions],len(beam))
+                spans=boxes[:,2:]-boxes[:,:2]; boxes=boxes[((spans>.65*size)&(spans<1.4*size)).all(1)]
+                for p in protected:
+                    boxes=boxes[(boxes[:,:2]<=np.array(p[:2])+.015*size).all(1)&(boxes[:,2:]>=np.array(p[2:])-.015*size).all(1)]
+                for side in fixed:
+                    boxes=boxes[boxes[:,side]<=box[side]+.015*size[side%2]] if side<2 else boxes[boxes[:,side]>=box[side]-.015*size[side%2]]
+                if not len(boxes):continue
+                s=scores(boxes); order=np.argsort(s)[::-1]; keep=[]
+                for i in order:
+                    if all(np.max(abs((boxes[i]-boxes[j])/np.tile(size,2)))>.018 for j in keep):keep.append(i)
+                    if len(keep)>=3:break
+                beam=np.vstack([boxes[keep],box])
+    return [np.rint(b).astype(int).tolist() for b in beam[:-1]]
+
+def verify_frame(gray,box,parts,choices,trials,hint=None):
+    result=verify_local_frame(gray,box,parts,choices,trials,hint)
+    if result[0]!=box or not parts or choices[0]['fit']>=.86:return result
+    c=choices[0]
+    scales=np.linalg.norm(paper.matrix(c)[:2,:2],axis=0)
+    if c['fit']>.75 and c['residual_m'][1]<.25 and max(scales)<1.07*min(scales):return result
+    size=np.subtract(box[2:],box[:2])
+    candidates=frame_search(gray,box,parts,choices[0]['piece'])
+    candidates.extend([paper.wall_bounds(gray,box),trim(gray,box)])
+    structural=[]
+    ink=gray[box[1]:box[3]+1,box[0]:box[2]+1]<100
+    for y,x in nd.find_objects(nd.label(nd.maximum_filter(nd.minimum_filter(ink,2),3))[0]):
+        if x.stop-x.start>.05*size[0] and y.stop-y.start>.05*size[1]:
+            structural.append([x.start+box[0],y.start+box[1],x.stop+box[0]-1,y.stop+box[1]-1])
+    best=None
+    for candidate_index,candidate in enumerate(candidates):
+        # Leave small differences, including unrelated sides, alone.
+        candidate=[int(a if abs(b-a)<.03*size[i%2] else b) for i,(a,b) in enumerate(zip(box,candidate))]
+        if candidate==box:continue
+        # Two new exterior sides can be a page border surrounding the plan.
+        # Their shared corner alone is insufficient architectural evidence.
+        if sum((b-a)*(1 if i<2 else -1)<0 for i,(a,b) in enumerate(zip(box,candidate)))>1:continue
+        supported=True
+        for edge,(a,b) in enumerate(zip(box,candidate)):
+            if (b-a)*(1 if edge<2 else -1)>=0:continue
+            patch=(gray.T if edge%2==0 else gray)[min(a,b):max(a,b),candidate[1-edge%2]:candidate[3-edge%2]]
+            spans=[(x.stop-x.start,y.stop-y.start) for y,x in nd.find_objects(nd.label(patch<140,np.ones((3,3)))[0])
+                   if (y.stop>=len(patch)-3 if edge<2 else y.start<=3)]
+            if not any(w>.08*size[1-edge%2] and h>.04*size[edge%2] or w>.04*size[1-edge%2] and h>.08*size[edge%2] for w,h in spans):supported=False
+        if not supported:continue
+        alt,stats=register(gray,candidate,parts,hint)
+        adjusted=refine(gray,candidate,parts,alt)
+        adjusted=[int(np.clip(v,box[i]-.02*size[i%2],box[i]+.02*size[i%2]))
+                  if candidate[i]==box[i] else v for i,v in enumerate(adjusted)]
+        for proposed in (candidate,adjusted):
+            dense=[]
+            for i in range(4):
+                if (proposed[i]-box[i])*(1 if i<2 else -1)<=.02*size[i%2]:continue
+                patch=(gray.T if i%2==0 else gray)[min(proposed[i],box[i]):max(proposed[i],box[i]),box[1-i%2]:box[3-i%2]]
+                if (patch<100).mean()>.08:dense.append(i)
+            if any(any((proposed[i]>p[i]+3 and proposed[i]<p[i+2]-3) if i<2 else
+                       (proposed[i]<p[i]-3 and proposed[i]>p[i-2]+3)
+                       for i in dense)
+                   for p in structural):continue
+            new,trial=register(gray,proposed,parts,hint)
+            c=new[0]; old=choices[0]
+            area=next(p[3] for p in parts if p[:2]==(c['outline'],c['part']))
+            if area<.4*max(p[3] for p in parts):continue
+            if (c['score']>old['score']+.055 and c['fit']>old['fit']+.04
+                    and c['fit']>=(.68 if candidate_index>=len(candidates)-2 else .80)
+                    and c['residual_m'][1]<min(.9,old['residual_m'][1]+.15)):
+                if best is None or c['score']>best[1][0]['score']:best=(proposed,new,trial,None)
+    if best:return best
+    reason='多边候选未获截面充分支持，保留原框；请核凸出部分、标题及尺寸带'
+    return box,choices,trials,'；'.join(filter(None,[result[3],reason]))
+
+
+def verify_local_frame(gray,box,parts,choices,trials,hint=None):
+    """新证据不充分时完整保留原框、配准与候选顺序。手工框和无网格不调用。"""
+    proposal=paper.margin_frame(gray,box)
+    kind='页边'
+    if proposal is None:
+        proposal=paper.column_frame(gray,box)
+        kind='柱列'
+    if proposal is None:return box,choices,trials,None
+    candidate,reason=proposal
+    where='、'.join(f'{"左上右下"[i]}边 {box[i]}→{candidate[i]}px'
+                   for i in range(4) if candidate[i]!=box[i])
+    if reason:return box,choices,trials,reason+'（'+where+'）'
+    alt,stats=register(gray,candidate,parts,hint)
+    old,new=choices[0],alt[0]
+    scales=np.linalg.norm(paper.matrix(new)[:2,:2],axis=0)
+    # 墨线支持、尺度一致性须同时成立；灰页边本来就能提供假墨线支持，
+    # 容许移除它后微小的分数波动。柱列补回则必须显著改善。
+    gain=.02 if kind=='柱列' else -.01
+    fit_gain=.025 if kind=='柱列' else -.015
+    if (new['score']>=old['score']+gain and new['fit']>=old['fit']+fit_gain
+            and min(scales)>.88*max(scales) and new['residual_m'][1]<=max(.75,old['residual_m'][1])):
+        return candidate,alt,stats,None
+    return box,choices,trials,kind+'证据与截面配准不一致，保留原框（'+where+'）'
 
 
 def refine(gray,rect,parts,choices):
@@ -879,6 +1017,8 @@ def page(out,manifest,captions,parts,pack,item):
         if ((tiny.std(axis=1)<5)&(tiny.mean(axis=1)<185)).mean()>.14 and (tiny>225).mean()>.04:nonplan=False
     if re.search(r'(?i)(?:^|[-_. ])(?:site|context|specifications|facade|street|perspective)(?:[-_. ]|$)',caption) and not re.search('floor|平面',caption):
         nonplan=True
+    import reading_photos
+    nonplan = nonplan or reading_photos.is_photo(im)
     extras={}
     if nonplan:
         plans,tables=[],[]

@@ -6,12 +6,22 @@ sys.path.insert(0,str(Path(__file__).resolve().parent/'engine'))
 from strict import check
 
 def inspect(path):
-    try:return True,check(path)
+    try:
+        root=Path(path).resolve()
+        import reading_policy
+        audit=reading_policy.read(root.parent/'audit/result.json', {})
+        if reading_policy.active(root.parent) and audit.get('errors'):
+            raise ValueError('必须改：'+'；'.join(audit['errors']))
+        return True,check(path)
     except Exception as e:return False,f'{type(e).__name__} {e}'
 
 if __name__=='__main__':
     paths=sys.argv[1:] or ['out']
-    with ProcessPoolExecutor() as pool:
+    if len(paths)==1:
+        passed,result=inspect(paths[0])
+        print(paths[0],'通过' if passed else '失败',result,flush=True)
+        sys.exit(0 if passed else 1)
+    with ProcessPoolExecutor(max_workers=min(2,len(paths))) as pool:
         ok=True
         for p,(passed,result) in zip(paths,pool.map(inspect,paths)):
             print(p,'通过' if passed else '失败',result,flush=True)

@@ -44,7 +44,7 @@ class Questions:
                 row.update(failed=True, error="Interrupted", seconds=None)
                 save(path, row)
             self.rounds.append(row)
-        self.target = config.get("question_concurrency", 24)
+        self.target = config.get("question_concurrency", 48)
         if type(self.target) is not int or self.target < 1:
             raise ValueError("读图并发数须为正整数")
         self.limit, self.active, self.successes, self.cooldown = self.target, 0, 0, 0
@@ -125,6 +125,7 @@ class Questions:
         if question.get("max_tokens") is not None:
             config["max_tokens"] = question["max_tokens"]
         header = dict(system="按题目回答，只输出答卷。", tools=[], session=str(uuid.uuid4()))
+        original, truncated, light = config, 0, False
         for attempt in range(len(delays) + 1):
             await self.acquire()
             begin = time.monotonic()
@@ -132,6 +133,8 @@ class Questions:
             row = dict(source="questions", question=question["id"], replica=replica, attempt=attempt + 1,
                        retry=attempt > 0, input_tokens=None, output_tokens=None, cached_tokens=None,
                        seconds=0, pending=True, time=time.time())
+            if light:
+                row["thinking"] = False
             path = self.directory / "calls" / (uuid.uuid4().hex + ".json")
             self.rounds.append(row)
             error, result = None, None
@@ -160,7 +163,19 @@ class Questions:
                 self.report()
             if result is not None:
                 return result, row["seconds"]
-            if not isinstance(error, (*TRANSIENT, json.JSONDecodeError)) or attempt == len(delays):
+            retryable = isinstance(error, (*TRANSIENT, json.JSONDecodeError))
+            if getattr(error, "truncated", False):
+                # Asked the same way again, the model would think its way to the same limit.
+                truncated += 1
+                if truncated == 1 and attempt < len(delays):
+                    config, light = dict(original, effort="none"), True
+                    continue
+                retryable = False
+            elif light and not retryable and attempt < len(delays):
+                # This endpoint cannot switch thinking off.
+                config, light = original, False
+                continue
+            if not retryable or attempt == len(delays):
                 return dict(text="", usage={k: None for k in ("input_tokens", "output_tokens", "cached_tokens")},
                             error=type(error).__name__), None
             await asyncio.sleep(max(delays[attempt], getattr(error, "retry_after", 0)))

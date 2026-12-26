@@ -14,6 +14,8 @@ import reading_questions as Q
 import reading_votes as V
 import reading_assembly as A
 import reading_repairs as P
+import reading_photos as Photos
+import reading_units as Units
 from reading_landing import Timing, land, provisional, finish
 
 
@@ -54,6 +56,8 @@ def waiting(ws, name, pending=None):
     schema = ws/'read'/f'{name}-schema.json'
     if schema.exists():
         manifests.append(R.read(schema))
+    entries = ws/'read'/f'{name}-entries.json'
+    if entries.exists():manifests.append(R.read(entries))
     wanted = set(pending) if pending is not None else None
     questions = [{k: job[k] for k in ('id', 'text', 'images', 'max_tokens')}
                  for manifest in manifests for job in manifest['jobs']
@@ -93,6 +97,8 @@ def advance(ws, state, timing):
     if not (ws/'read/beat1.json').exists():
         with timing.measure('questions'):
             Q.first(ws, state)
+            import reading_assets
+            reading_assets.warm_upper(ws, state['profile'])
         return waiting(ws, 'beat1')
     if not (ws/'read/beat2.json').exists():
         with timing.measure('merge'):
@@ -141,7 +147,7 @@ def advance(ws, state, timing):
     for number in range(state.get('repair_round', 0)+1, state['profile']['repair']['rounds']+1):
         audit = R.read(ws/'audit/result.json')
         published = R.read(ws/'out/building.json') if (ws/'out/building.json').exists() else {}
-        if not audit.get('errors') and not any(s.get('function') == 'unknown.general' for s in published.get('spaces', [])):
+        if not audit.get('errors') and not any(s.get('function') == 'unknown.general' for s in published.get('spaces', [])) and not Photos.entry_pending(ws) and not Units.pending(ws):
             break
         if not (ws/'read/final-skeleton.json').exists():
             data = R.read(ws/'building.json')
@@ -172,6 +178,10 @@ def advance(ws, state, timing):
             break
         state['repair_round'] = number
         checkpoint()
+    import reading_policy
+    if reading_policy.fill_unknown(ws):
+        with timing.measure('landing'):
+            land(ws, state)
     reply = finish(ws, state)
     R.write(ws/'read/result.json', reply)
     state.update(stage='complete', completed=time.time())

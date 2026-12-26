@@ -16,7 +16,7 @@ def annotations(b,facts):
         text=str(item.get('say',''))
         height=spec.get('floor_height')
         scope=spec.get('levels')
-        if height is None or re.search('英尺|呎|ft|′',text):
+        if height is None:
             hit=re.search(r'(?:层高|層高|楼高|樓高|floor.to.floor)\s*[为為:：]?\s*([\d.]+)\s*(毫米|mm|米|m|英尺|呎|ft|′|\')\s*(?:(\d+(?:\.\d+)?)\s*(?:英寸|吋|in|″|"))?',text,re.I)
             if not hit and height is None:continue
             if hit:
@@ -32,13 +32,14 @@ def annotations(b,facts):
                 single=re.search(r'(?<![A-Za-z0-9.])(?:F\s*(\d+)|(\d+)\s*(?:楼|樓|层|層|/F|F))(?=.{0,12}(?:层高|層高|楼高|樓高|floor.to.floor))',text,re.I)
                 if single:scope=single[1] or single[2]
                 elif re.search(r'(?:首层|首層|地面[层層]|G/F|地下平面).{0,12}(?:层高|層高|楼高|樓高|floor.to.floor)',text,re.I):scope='G'
+        if not scope and text.startswith('图上写明：'):continue
         try:names=set(ids(scope)) if scope is not None and scope!='*' else None
         except Exception:continue
         for l in b.levels:
             if 'part' in spec and spec['part']!=l['part']:continue
             if names is not None and l['id'] not in names:continue
             if names is None and (shells.is_roof(l) or not l['id'].startswith('F')):continue
-            found[l['id']].add(round(height,3))
+            found[l['id']].add(round(height,6))
     return {i:next(iter(v)) for i,v in found.items() if len(v)==1}
 
 def regularize(b,facts):

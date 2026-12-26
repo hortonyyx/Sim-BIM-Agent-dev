@@ -11,6 +11,8 @@ import paper
 import reading_common as C
 import reading_assets as I
 import reading_records as E
+import reading_photos as Photos
+import level_evidence as L
 
 
 def question(ws, profile, kind, target, images, context=None, variant=0):
@@ -52,7 +54,10 @@ def first(ws, state):
         q['text']+='\n图纸原文件名\n'+C.compact(pk.get('captions',{}))
         questions.append(q)
     groups = C.source_drawings(pk)
+    photos = {p['id'] for p in Photos.sources(ws, pk)}
     for source in dict.fromkeys([*groups, *pk.get('reading', {})]):
+        if source in photos:
+            continue
         images = I.facts_images(ws, pk, source, groups.get(source, []))
         if images:
             questions.append(question(ws, profile, 'facts', source, images,
@@ -110,14 +115,26 @@ def second(ws, state, resolved):
     scopes = C.scope_map(pk, resolved)
     facts = resolved['facts']
     questions = []
+    photo_questions = Photos.questions(ws, pk)
+    questions.extend(photo_questions)
     choices = C.level_candidates(ws, facts)
     R.write(ws/'read/candidates.json', choices)
-    gallery = I.layer_gallery(ws, pk, choices)
-    questions.append(question(ws, profile, 'level_choice', 'all',
+    automatic = next((c for c in choices if c.get('automatic')), None)
+    if automatic:
+        R.write(ws/'read/level-decision.json', dict(choice=automatic['choice'], automatic=True, reason=automatic['decision_reason'],
+            evidence=automatic.get('evidence',{}), skipped_ids=automatic.get('skipped_ids',automatic.get('evidence',{}).get('skipped_ids',[])),
+            numbering_uncertain=automatic.get('numbering_uncertain',[])))
+    else:
+        gallery = I.layer_gallery(ws, pk, choices)
+        q = question(ws, profile, 'level_choice', 'all',
                               [other['elevations'], gallery],
-                              dict(candidates=[dict(choice=o['choice'], rows=C.compressed_levels(o['levels']), hypothesis=o.get('hypothesis')) for o in choices],
+                              dict(candidates=[dict(choice=o['choice'], rows=C.compressed_levels(o['levels']), hypothesis=o.get('hypothesis'),
+                                                    **{k:o[k] for k in ('evidence','provenance','elevation_constraints','basement_note') if k in o}) for o in choices],
                                    facts=C.relevant_facts(facts,{'floor','height','elevation'}),
-                                   scopes=scopes, bands=pk.get('storeys'), bounds=pk['bounds'])))
+                                   scopes=scopes, bands=pk.get('storeys'), bounds=pk['bounds']))
+        if any('evidence' in c for c in choices):
+            q['text'] = q['text'].replace('四份都是数值候选，不是图上结论。', '候选含图注约束和拟合，各行来源见 provenance。')+'\n'+L.INSTRUCTION
+        questions.append(q)
     align = {}
     for d in pk['drawings']:
         did = d['id']
@@ -142,13 +159,21 @@ def second(ws, state, resolved):
             questions.append(source_question(ws, profile, pk, resolved, index, source, drawings))
     for side, name in R.SIDES.items():
         for n, lo, hi, raw, labelled, rows in I.ground_segments(ws, pk, side, profile):
-            questions.append(question(ws, profile, 'ground', f'{side}:{n}', [raw, labelled],
-                                      dict(side=side, interval=[lo, hi], candidates=rows)))
+            q = question(ws, profile, 'ground', f'{side}:{n}', [raw, labelled],
+                         dict(side=side, interval=[lo, hi], candidates=rows))
+            if photo_questions:
+                q['text'] += '\n明确实墙写solid并标米段及依据；看不清写unclear。'
+            questions.append(q)
         picture = ws/'pack'/f'{name}.jpg'
         if picture.is_file():
-            rows = [r for r in R.read(ws/'pack/rows.json') if r.get('side') == side and r.get('kind') != 'opening']
-            questions.append(question(ws, profile, 'upper', side, [picture],
-                                      R.candidate_summary(rows, side)))
+            if '"parts"' in profile['prompts']['upper']:
+                picture = I.upper_elevation(ws, pk, side)
+                context = dict(side=side, ground_top=pk['ground_top'])
+            else:
+                # Frozen old tasks retain their exact text and image bytes.
+                rows = [r for r in R.read(ws/'pack/rows.json') if r.get('side') == side and r.get('kind') != 'opening']
+                context = R.candidate_summary(rows, side)
+            questions.append(question(ws, profile, 'upper', side, [picture], context))
     # Ask about unpictured spans on the provisional candidate. Final selection
     # binds these by height, so these questions do not wait for the layer vote.
     from declare import ids
@@ -158,8 +183,9 @@ def second(ws, state, resolved):
             covered.update(ids(value))
         except (ValueError, TypeError):
             pass
-    row_lookup = {row[0]:row for row in C.compressed_levels(choices[0]['levels'])}
-    for choice in choices[1:]:
+    planning_choices = [automatic] if automatic else choices
+    row_lookup = {row[0]:row for row in C.compressed_levels(planning_choices[0]['levels'])}
+    for choice in planning_choices[1:]:
         for row in C.compressed_levels(choice['levels']):
             row_lookup.setdefault(row[0], row)
     rows = sorted(row_lookup.values(), key=lambda row: row[1])

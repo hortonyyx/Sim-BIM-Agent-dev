@@ -575,3 +575,152 @@ rows = [{"as": "door", "from": 18, "to": 28, "height": 3.5}, {"door": [18, 28], 
 assert syntax.facade_row(rows, 0) == rows[1] == syntax.facade_row(rows, 1) and syntax.facade_row(rows, 2) == rows[2]
 """
     subprocess.run([sys.executable, "-B", "-c", code], cwd=engine, check=True)
+
+
+@pytest.fixture
+def frame_engine(monkeypatch):
+    import importlib
+    monkeypatch.syspath_prepend(str(Path(scaffold.__file__).parent / "decl/engine"))
+    return importlib.import_module("prepare")
+
+
+def frame_section(engine, width=70, height=60):
+    return engine.templates([dict(id=0, z=[0, 12], polygons=[dict(
+        outer=[[0, 0], [width, 0], [width, height], [0, height]], holes=[])])])
+
+
+def column_sheet():
+    from PIL import ImageDraw
+    im = Image.new("L", (1100, 850), 255)
+    pen = ImageDraw.Draw(im)
+    pen.rectangle([100, 100, 800, 700], outline=70)
+    for x in (100, 250, 400, 550, 700, 800):
+        for y in (100, 700):
+            pen.rectangle([x-5, y-6, x+5, y+6], fill=40)
+    for x in (100, 800):
+        for y in (300, 500):
+            pen.rectangle([x-5, y-6, x+5, y+6], fill=40)
+    pen.rectangle([350, 300, 520, 470], outline=40, width=4)
+    # A longer dimension line beyond the column row must stay outside.
+    pen.line([840, 75, 840, 725], fill=50)
+    return im
+
+
+@pytest.mark.parametrize("turn", range(4))
+def test_frame_recovers_sparse_column_perimeter(frame_engine, turn):
+    import numpy as np
+    engine = frame_engine
+    im = column_sheet()
+    box, expected = [100, 100, 600, 700], [100, 100, 800, 700]
+    for _ in range(turn):
+        width = im.width
+        box = [box[1], width-box[2]-1, box[3], width-box[0]-1]
+        expected = [expected[1], width-expected[2]-1, expected[3], width-expected[0]-1]
+        im = im.transpose(Image.Transpose.ROTATE_90)
+    gray = np.asarray(im)
+    parts = frame_section(engine)
+    old, trials = engine.register(gray, box, parts)
+    corrected, choices, _, review = engine.verify_frame(gray, box, parts, old, trials)
+    assert max(abs(np.array(corrected)-expected)) <= 1
+    assert review is None
+    scales = np.linalg.norm(engine.paper.matrix(choices[0])[:2, :2], axis=0)
+    assert max(scales) / min(scales) < 1.01
+
+
+@pytest.mark.parametrize("tint", [False, True])
+def test_frame_removes_gray_margin_with_watermark(frame_engine, tint):
+    import numpy as np
+    from PIL import ImageDraw
+    engine = frame_engine
+    im = Image.new("RGB", (1100, 850), (132, 132, 132))
+    pen = ImageDraw.Draw(im)
+    # Repeated pale marks spoil standard deviation but not the background majority.
+    for y in range(15, 850, 50):
+        for x in range(10, 1100, 110):
+            pen.text((x, y), "sample", fill=(190, 190, 190))
+    pen.rectangle([100, 200, 900, 600], fill=(220, 207, 239) if tint else "white")
+    pen.rectangle([100, 200, 900, 600], outline=(60, 60, 60), width=4)
+    pen.rectangle([350, 350, 650, 450], outline=(60, 60, 60), width=4)
+    gray = np.asarray(im.convert("L"))
+    box = [90, 190, 935, 610]
+    parts = frame_section(engine, 80, 40)
+    old, trials = engine.register(gray, box, parts)
+    corrected, _, _, review = engine.verify_frame(gray, box, parts, old, trials)
+    assert max(abs(np.array(corrected)-[100, 200, 900, 600])) <= 3
+    assert review is None
+
+
+def test_frame_keeps_correct_box_and_dimension_line(frame_engine):
+    import numpy as np
+    engine = frame_engine
+    gray = np.asarray(column_sheet())
+    box = [100, 100, 800, 700]
+    parts = frame_section(engine)
+    choices, trials = engine.register(gray, box, parts)
+    result = engine.verify_frame(gray, box, parts, choices, trials)
+    assert result[:3] == (box, choices, trials)
+    assert result[3] is None
+
+
+def test_frame_ambiguous_neighbor_keeps_exact_registration(frame_engine):
+    import numpy as np
+    from PIL import ImageDraw
+    engine = frame_engine
+    im = column_sheet()
+    pen = ImageDraw.Draw(im)
+    # Another complete column row could be a neighboring plan or external colonnade.
+    pen.line([880, 100, 880, 700], fill=50)
+    for y in (100, 300, 500, 700):
+        pen.rectangle([875, y-6, 885, y+6], fill=40)
+    gray = np.asarray(im)
+    box = [100, 100, 600, 700]
+    parts = frame_section(engine)
+    choices, trials = engine.register(gray, box, parts)
+    result = engine.verify_frame(gray, box, parts, choices, trials)
+    assert result[:3] == (box, choices, trials)
+    assert "范围不唯一" in result[3]
+
+
+@pytest.mark.parametrize("manual,mesh", [(True, True), (False, False)])
+def test_frame_preserves_manual_and_unmeshed_inputs(frame_engine, monkeypatch, tmp_path, manual, mesh):
+    import blocks
+    engine = frame_engine
+    def unexpected(*args, **kwargs):
+        raise AssertionError("explicit or unmeshed frame must bypass automatic verification")
+    monkeypatch.setattr(engine, "verify_frame", unexpected)
+    monkeypatch.setattr(blocks, "room_text", lambda *args: [])
+    monkeypatch.setattr(blocks, "survey", lambda *args: None)
+    parts = frame_section(engine) if mesh else []
+    pack = dict(drawings=[], outlines=[dict(id=0, polygons=[dict(
+        outer=[[0, 0], [70, 0], [70, 60], [0, 60]], holes=[])])])
+    d = engine.emit(tmp_path, pack, "synthetic.png", "plan", column_sheet().convert("RGB"),
+                    [100, 100, 600, 700], 0, parts, manual=manual, unit=.1)
+    assert d is not None
+    if manual:
+        assert d["bbox_px"] == [100, 100, 600, 700]
+    else:
+        assert d["m_per_px"] == .1 and not d["provisional"]
+
+
+@pytest.mark.parametrize('extra', ['stairs', 'ruler'])
+def test_frame_search_preserves_projections_and_excludes_annotations(frame_engine, extra):
+    import numpy as np
+    from PIL import ImageDraw
+    e=frame_engine
+    im=Image.new('L',(1000,850),255); pen=ImageDraw.Draw(im)
+    ring=[[100,200],[240,200],[240,140],[300,140],[300,200],
+          [600,200],[600,140],[660,140],[660,200],[800,200],[800,650],[100,650]]
+    if extra=='ruler':ring=[[100,200],[800,200],[800,650],[100,650]]
+    pen.line([tuple(p) for p in ring+[ring[0]]],fill=30,width=6)
+    pen.rectangle([370,350,520,500],outline=30,width=5)
+    if extra=='ruler':
+        for x in range(100,800,70):pen.rectangle([x,708,x+35,718],fill=30)
+    box=[100,200,800,650 if extra=='stairs' else 720]
+    poly=[[x/10,(650-y)/10] for x,y in ring]
+    parts=e.templates([dict(id=0,z=[0,15],polygons=[dict(outer=poly,holes=[])])])
+    gray=np.asarray(im);choices,trials=e.register(gray,box,parts)
+    b,c,_,review=e.verify_frame(gray,box,parts,choices,trials)
+    assert abs(b[1]-(140 if extra=='stairs' else 200))<8
+    assert abs(b[3]-650)<8
+    assert c[0]['fit']>choices[0]['fit']+.04
+    assert review is None

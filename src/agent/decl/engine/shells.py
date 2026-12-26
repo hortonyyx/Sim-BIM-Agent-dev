@@ -77,8 +77,26 @@ def steady(row,rows,l):
     best=max(own,key=lambda r:r['area'],default=row)
     return best if best['area']>2.5*row['area'] and above>2*row['area'] else row
 
+def exposed_transition(level,levels,row,roofs,foot):
+    """A short parapet slice belongs to the nearest floor, never its ceiling."""
+    if row is not None and row['z'][1]-row['z'][0]>=.5*level['height']:
+        return None
+    for roof in roofs:
+        nearest=min((l for l in levels if l['part']==level['part']),key=lambda l:abs(l['z']-roof['z']))
+        if nearest is level and roof['area_m2']>=.08*foot and level['z']-.5<=roof['z']<=level['z']+level['height']:
+            return roof
+    return None
+
+
 def assign(b):
     import check
+    import storey_physics
+    geom=b.pack.get('storey_geometry')
+    if geom is None:
+        geom=storey_physics.mesh_evidence(b.pack)
+        b.pack['storey_geometry']=geom
+    elif 'exposed_roofs' not in geom:
+        geom['exposed_roofs']=storey_physics.mesh_evidence(b.pack).get('exposed_roofs',[])
     plans=b.data.get('plans',{})
     b.auto_shells=set()
     rows=b.pack.get('outlines',[])
@@ -124,10 +142,48 @@ def assign(b):
                     continue
                 manual=trimmed
         variants=[]
+        original_manual=manual
         for l in levels:
+            manual=original_manual
             z=l['z']+l['height']/2
             row=next((r for r in rows if r['z'][0]<=z<r['z'][1]),None)
-            whole=steady(row,rows,l)
+            # At a podium transition the floor belongs to the tower above.
+            # Never borrow the larger podium below across this boundary.
+            # Small annex roofs and isolated mesh caps do not establish a
+            # building-wide podium transition. Explicit terrace captions can.
+            transition=any(r['area_m2']>=.4*max(t['area'] for t in rows) and l['z']-.5<=r['z']<=l['z']+l['height']*.5 for r in geom['roofs'])
+            exposed=exposed_transition(l,b.levels,row,geom['exposed_roofs'],max(t['area'] for t in rows)) if geom.get('exposed_roofs') else None
+            transition=transition or exposed is not None
+            sealed_gap=any(d['section_ratio']<.15 and max(d['background_fraction'])<.05 and d['z'][0]-.5<=l['z']+l['height']*.5<d['z'][1] for d in geom['decks'])
+            if sealed_gap:
+                transition=False
+                exposed=None
+                b.review.append(f"{l['id']} 网格截面缺口但立面封闭，保留相邻完整截面，请核网格封口")
+            import re
+            source=next((b.pack.get('captions',{}).get(d['image']) for d in b.pack.get('drawings',[]) if d['id']==p.get('image')),None)
+            # The ledger takes facts out of data before outlines are chosen; b.facts keeps them.
+            # The roof seen beside this floor is its own level up to a parapet about one storey high.
+            beside=[r for r in geom['roofs'] if l['z']-.5<=r['z']<=l['z']+1.3*l['height']]
+            flat=source is not None and bool(beside) and any(isinstance(f,dict) and f.get('from')==source
+                and re.search(r'FLAT ROOF|平台|露台',str(f.get('say','')),re.I) for f in b.facts or [])
+            if transition or flat:
+                probe=l['z']+l['height']*.5
+                if flat:
+                    probe=max(probe,min(beside,key=lambda r:abs(r['z']-(l['z']+l['height'])))['z']+.1)
+                candidates=[r for r in rows if r['z'][1]>probe and r['z'][0]<=probe+2*l['height'] and r['area']>.15*max(t['area'] for t in rows)]
+                # Prefer the following storey's interior. A short open mesh
+                # seam or a parapet fragment is not the tower footprint.
+                tower=next((r for r in candidates if r['z'][0]<=probe+l['height']<r['z'][1]),None)
+                if exposed:
+                    proposed=next((r for r in rows if r['z']==exposed['tower_z']),None)
+                    # An intermediate support/core slice below a taller tower
+                    # cannot replace the full section already found above.
+                    if proposed and (tower is None or abs(proposed['area']/tower['area']-1)<=.05):tower=proposed
+                if tower is None:tower=max(candidates,key=lambda r:r['area'],default=None)
+                if tower:
+                    row=tower;z=sum(tower['z'])/2
+                    manual=None
+            whole=row if transition or flat else steady(row,rows,l)
             if whole is not row:
                 b.review.append(f"外形 {l['id']} 中部 {row['z'][0]:.1f}–{row['z'][1]:.1f} m 网格只剩 {row['area']:.0f}㎡，上下都是整层，按 {whole['area']:.0f}㎡ 的截面建，真是架空层请写 outline")
                 row,z=whole,sum(whole['z'])/2

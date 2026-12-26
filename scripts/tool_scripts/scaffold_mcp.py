@@ -116,7 +116,7 @@ def patch(draft, ops):
 def catalog(run):
     files = {"room_types.json": DECL / "engine/room_types.json"}
     for name in ("building.json", "audit/result.json", "audit/hosts.json", "audit/space_ids.json",
-                 "best/building.json", *PREVIEWS):
+                 "best/building.json", "uncertainties.json", *PREVIEWS):
         path = run / name
         if path.is_file() and path.resolve().is_relative_to(run):
             files[name] = path
@@ -246,6 +246,26 @@ def build(run, revision):
         (run / name).unlink(missing_ok=True)
     result = engine(run, "building.json")
     audit = load(report) if report.exists() else {}
+    from src.agent import scaffold_closeout as closeout
+    guard_path = run/'read/closeout.json'
+    candidate = closeout.snapshot(run,audit) if guard_path.exists() else None
+    if guard_path.exists() and not closeout.load(guard_path).get('exhausted') and candidate is not None:
+        violations = closeout.check(run, load(run/'building.json'), candidate)
+        if violations:
+            guard = closeout.reject(run, violations)
+            # The pending candidate never becomes the new accepted baseline.
+            if guard['exhausted']:closeout.retain(run)
+            else:save(run/'building.json', revision['closeout_previous'])
+            revision['pending'] = load(run/'building.json')
+            revision.pop('closeout_previous', None)
+            save(run/'revision.json', revision)
+            build(run, revision)
+            if not guard['exhausted']:
+                revision.update(passed=False)
+                revision['feedback']['必须改'] = ['收尾底线退回：'+'；'.join(violations)+'。保留已有用途后重交']
+                save(run/'revision.json', revision)
+            return
+    revision.pop('closeout_previous', None)
     errors = list(audit.get("errors", []))
     if result.returncode or not audit.get("published") or not audit.get("ok"):
         if not errors:
@@ -260,7 +280,9 @@ def build(run, revision):
     short = [line.removeprefix("请看一眼 · ") for line in (result.stdout or "").splitlines()
              if line.startswith("请看一眼 · ")]
     review = short or audit.get("summary", audit.get("review", []))
-    revision.update(passed=not errors, feedback={"必须改": errors, "请看一眼": review[:12],
+    pending = [r['path']+'：'+r['reason'] for r in closeout.load(run/'uncertainties.json', [])
+               if r.get('status') == '待核对']
+    revision.update(passed=not errors, feedback={"必须改": errors, "请看一眼": list(dict.fromkeys(pending+review)) if pending else review[:12],
                     "叠图": [p for p in PREVIEWS if (run / p).is_file()]})
     revision.pop("pending", None)
     save(run / "revision.json", revision)
@@ -335,11 +357,35 @@ def invoke(run, name, args):
             draft = patch(load(run / "building.json"), args["ops"])
         else:
             raise ValueError("子版只允许 patch")
+        from src.agent import scaffold_closeout as closeout
+        guard_path = run/'read/closeout.json'
+        if guard_path.exists():
+            guard = closeout.load(guard_path)
+            if guard.get('exhausted'):
+                return {"通过": revision["passed"], "rev": rev, "请看一眼": ["收尾已退回两次，保留收尾前底稿；请从 Edit 修改"]}, []
+            violations = closeout.check(run, draft)
+            if violations:
+                guard = closeout.reject(run, violations)
+                if guard['exhausted']:
+                    closeout.retain(run)
+                    revision['pending'] = load(run/'building.json')
+                    save(run/'revision.json', revision)
+                    revision = recover(run)
+                    return {"通过": revision['passed'], "rev": rev, **revision['feedback']}, []
+                raise ValueError('收尾底线退回：'+'；'.join(violations)+'。保留这些构件后重交')
         revision["keys"][key] = {"rev": rev + 1, "name": name, "args": args}
+        if (run/'read/closeout.json').exists():revision['closeout_previous'] = load(run/'building.json')
         revision.update(rev=rev + 1, passed=False, pending=draft, feedback={})
         save(run / "revision.json", revision)
         revision = recover(run)
     feedback = revision["feedback"]
+    if revision["passed"] and (run/'read/closeout.json').exists():
+        left = load(run/'audit/result.json').get('unit_mismatch')
+        if left:
+            return {"通过": True, "必须改": [], "单元数还没对上": left, "说明": "能照原图定位就再改一次；确实分不清就直接结束，会记成待核对",
+                    "rev": revision["rev"]}, [picture(run / p, limit=1600) for p in feedback["叠图"]]
+        # The closing session has one job. Shown the overlays and the look-again list, it kept checking for minutes.
+        return {"通过": True, "必须改": [], "说明": "收尾已完成，直接结束，不再查看或修改", "rev": revision["rev"]}, []
     return {"通过": revision["passed"], **feedback, "rev": revision["rev"]}, [
         picture(run / p, limit=1600) for p in feedback["叠图"]]
 
@@ -379,4 +425,8 @@ if __name__ == "__main__":
     folder = parser.parse_args().run.resolve(strict=True)
     if not (folder / "pack/pack.json").is_file():
         parser.error("请先备料")
+    if (folder / "read/closeout.json").is_file():
+        # The closing check needs geometry. Its numeric library looks at standard input while loading; loaded once
+        # messages are being read from there, it never returns.
+        import shapely  # noqa: F401
     asyncio.run(serve(folder))

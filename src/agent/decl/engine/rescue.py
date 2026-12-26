@@ -1,5 +1,6 @@
 """局部修复只改内存副本，不改原稿或备料。"""
 import overlay
+import reading_policy as policy
 import math,re
 from collections import defaultdict,Counter
 import shapely as sh
@@ -550,8 +551,8 @@ def blank(b):
     for k,items in rows.items():
         _,size,share,p=max(items,key=lambda t:t[1])
         x,y,X,Y=p.bounds
-        b.errors.append(f"plans.{k}：{check.ranges(i for i,*_ in items)} 有 {size:.0f}㎡（{share:.0%}）没写用途，最大一块在楼轴 X {x:.0f}–{X:.0f}、Y {y:.0f}–{Y:.0f}。"
-                        '改法：在 rooms 里写明这块是什么，其余写 "余":["用途代码","rest"]，本来不该有的就缩 outline')
+        policy.issue(b, 'unknown_use', f"plans.{k}：{check.ranges(i for i,*_ in items)} 有 {size:.0f}㎡（{share:.0%}）没写用途，最大一块在楼轴 X {x:.0f}–{X:.0f}、Y {y:.0f}–{Y:.0f}。"
+                        '改法：在 rooms 里写明这块是什么，其余写 "余":["用途代码","rest"]，本来不该有的就缩 outline', plan=k, kind='hard')
 
 def halls(b):
     """余区写成走廊，却是一大片，多半是丢了房间，或平面没画到外挑的那一段。"""
@@ -573,7 +574,7 @@ def halls(b):
         _,p=max(items,key=lambda t:t[1].area)
         x,y,X,Y=p.bounds
         where=f"plans.{k}：{check.ranges(dict.fromkeys(i for i,_ in items))} 有一片 {p.area:.0f}㎡ 的余区写成了走廊，在楼轴 X {x:.0f}–{X:.0f}、Y {y:.0f}–{Y:.0f}"
-        if hard:b.errors.append(where+'，最宽处超过 10 米，不像走廊。改法：把里面的房间分出来；整片是一种用途就把余区改成那种用途，例如单元、商铺、停车、大堂、circulation.refuge 避难层')
+        if hard:policy.issue(b, 'wide_hall', where+'，最宽处超过 10 米，不像走廊。改法：把里面的房间分出来；整片是一种用途就把余区改成那种用途，例如单元、商铺、停车、大堂、circulation.refuge 避难层', plan=k, box=list(p.bounds))
         else:b.review.append(where+'，又宽又贴着外墙，多半是平面没画到的那一段。请并进相邻房间，或写明用途')
 
 def missing_core(b):
@@ -612,7 +613,8 @@ def missing_core(b):
         first=(miss['stairwell'] or miss['shaft'])[0]
         role='stair.general' if miss['stairwell'] else 'shaft.lift'
         text=f"plans.{k}：图 {d['id']} 上"+'，'.join(said)+f' 没有画。改法：照放大图补进 core，或写 "use":{{"{first}":"{role}"}}，认错了写 "drop":["{first}"]'
-        (b.errors if miss['stairwell'] else b.review).append(text)
+        if miss['stairwell']:policy.issue(b, 'missing_core', text, plan=k, drawing=d['id'])
+        else:b.review.append(text)
 
 def finish(b,stats):
     report=b.stats.setdefault('rescue',{})
@@ -632,7 +634,7 @@ def finish(b,stats):
     for side,lost in losses.items():
         share=lost/(glass[side]+lost)
         if share>.1:
-            b.errors.append(f'facades.{side} 已去掉窗和幕墙 {lost:.2f}㎡（{share:.1%}）。改法：核对 wall 两端、层号和沿墙起止距离')
+            policy.issue(b, 'removed_glass', f'facades.{side} 已去掉窗和幕墙 {lost:.2f}㎡（{share:.1%}）。改法：核对 wall 两端、层号和沿墙起止距离', kind='processed')
     for (kind,why),where in groups.items():
         if kind=='附加洞口':
             detail=f'{len(where)} 处，首处 {where[0]}，逐项见 audit/result.json 的 rescue.removed'
@@ -641,7 +643,7 @@ def finish(b,stats):
             detail=unique[0]+(f' 等 {len(unique)} 处' if len(unique)>1 else '')
         msg=f'已去掉{kind} '+detail+'，原因 '+why
         if kind=='核心筒':
-            b.errors.append(msg+'。改法：核对 core 的 box、levels 和相邻核心边界')
+            policy.issue(b, 'removed_core', msg+'。改法：核对 core 的 box、levels 和相邻核心边界', kind='processed')
         else:b.review.append(msg)
     stats.update(b.stats)
 

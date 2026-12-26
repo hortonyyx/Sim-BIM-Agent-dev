@@ -40,6 +40,7 @@ class Timing:
 def land(ws, state):
     import go
     started = time.time()
+    R.write(ws/'read/state.json', state)
     previous = Path.cwd()
     try:
         os.chdir(ws)
@@ -48,6 +49,21 @@ def land(ws, state):
     finally:
         os.chdir(previous)
     state.setdefault('landings', []).append(dict(started=started, seconds=time.time()-started, code=code))
+    # Repairs also change tables: repeat the printed-height and drawing coverage
+    # check after every landing, retaining reader uncertainties.
+    resolved_path = ws/'read/resolved.json'
+    if resolved_path.exists() and (ws/'building.json').exists():
+        import level_evidence as L
+        resolved = R.read(resolved_path)
+        data = R.read(ws/'building.json')
+        issues = L.audit(data.get('levels', []), resolved.get('facts', {}),
+                         C.scope_map(R.read(ws/'pack/pack.json'), resolved), data.get('plans', {}),R.read(ws/'pack/pack.json'))
+        path = ws/'uncertainties.json'
+        notes = R.read(path) if path.exists() else []
+        for issue in issues:
+            if issue not in notes:
+                notes.append(issue)
+        R.write(path, notes)
     R.write(ws/'read/state.json', state)
 
 
@@ -69,6 +85,23 @@ def provisional(ws, state):
 
 def finish(ws, state):
     audit = R.read(ws/'audit/result.json')
-    errors = list(dict.fromkeys([*audit.get('errors', []), *state.get('unresolved', [])]))
-    return dict(done=True, passed=bool(audit.get('ok') and audit.get('published') and not errors),
-                errors=errors, review=audit.get('review', []))
+    import reading_policy
+    audit = reading_policy.classify(ws, audit, state, final=True)
+    R.write(ws/'audit/result.json', audit)
+    reading_policy.package_notes(ws, audit)
+    images = []
+    if audit['errors'] and (ws/'read/resolved.json').exists():
+        import reading_repairs
+        manifest = reading_repairs.repair_requests(ws, state, 'closeout', closeout=True)
+        images = [dict(message=j['issue'], images=j['images']) for j in manifest['jobs']]
+        if len(images)>6:
+            grouped=[]
+            for n in range(6):
+                rows=images[n::6]
+                path=R.montage([ws/r['images'][0] for r in rows], ws/f'read/assets/closeout-group-{n}.jpg', 2400)
+                grouped.append(dict(message='\n'.join(r['message'] for r in rows), images=[path.relative_to(ws).as_posix()]))
+            images=grouped
+    import reading_photos
+    import reading_units
+    return reading_units.finish_review(ws, reading_photos.finish_review(ws, dict(done=True, passed=bool(audit['ok']), errors=audit['errors'],
+                review=audit.get('review', []), issues=audit.get('reading_issues', []), repair_images=images)))

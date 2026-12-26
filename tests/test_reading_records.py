@@ -149,7 +149,8 @@ def test_template_primary_use_one_question_and_repair_conflict_persists(tmp_path
     mcp.save(run/'uncertainties.json',[]);mcp.save(run/'read/resolved.json',dict(ups={'page1':'N'}));mcp.save(run/'read/final-skeleton.json',{})
     mcp.save(run/'out/building.json',dict(spaces=[dict(name=str(i),function='unknown.general',sections=[dict(z=0,height=3,outline=dict(outer=[[0,0],[10,0],[10,8],[0,8]]))]) for i in range(20)]))
     P=importlib.import_module('reading_repairs');manifest=P.repair_requests(run,state,1)
-    assert len(manifest['jobs'])==1 and manifest['jobs'][0]['primary_uses_draft']
+    primary=[j for j in manifest['jobs']if j['kind']=='repair']
+    assert len(primary)==1 and primary[0]['primary_uses_draft']
     rows=[dict(job=dict(plan_key='p'),value=dict(plans={'p':dict(rooms={'a':[role,'rest']})}))for role in ('office.general','industrial.general')]
     P.apply_repairs(run,1,rows=rows)
     assert mcp.load(run/'read/repair1-conflicts.json')
@@ -216,7 +217,7 @@ def test_boxes_off_the_sheet_are_refused_once_then_dropped(tmp_path,reader_engin
     assert list(value['rooms'])==['机房','余'] and '走廊' in notes[0]
     row=dict(job=dict(kind='plan',target='page1'),value=dict(mode='open',plan=plan(),uncertain='厅的边界不清'))
     V.validate(row,dict(drawings=[drawing]),last=True)
-    assert '走廊' not in row['value']['plan']['rooms'] and row['value']['uncertain'][0]=='厅的边界不清' and '走廊' in row['value']['uncertain'][1]
+    assert '走廊' not in row['value']['plan']['rooms'] and row['value']['uncertain'][0]=='厅的边界不清' and any(v['name']=='走廊' for v in row['value']['pending_entries'])
 
 
 def test_a_drawn_floor_missing_from_the_table_is_asked_once_and_noted(tmp_path,reader_engine):
@@ -308,13 +309,14 @@ def test_one_room_written_in_several_ways_reads_the_same(reader_engine):
     assert list(M.blocks.numbers(['25,26','28-30','13?','a电']))==['25','26','28','29','30','13','a']
 
 
-def test_an_unreadable_entry_is_asked_once_then_left_out_alone(tmp_path,reader_engine):
+def test_an_unreadable_entry_is_left_out_without_losing_usable_fields(tmp_path,reader_engine):
     prepared(tmp_path/'run');drawing=mcp.load(tmp_path/'run/pack/pack.json')['drawings'][0]
     V=importlib.import_module('reading_votes')
     row=lambda:dict(job=dict(kind='plan',target='page1'),value=dict(mode='open',plan=dict(use={'甲乙':'office.general'},rooms={'厅':'靠近电梯','余':['office.general','rest']})))
-    with pytest.raises(ValueError,match='写法认不出：rooms 的 厅、use 的 甲乙'):V.validate(row(),dict(drawings=[drawing]))
+    first=row();V.validate(first,dict(drawings=[drawing]))
     last=row();V.validate(last,dict(drawings=[drawing]),last=True)
-    assert list(last['value']['plan']['rooms'])==['余'] and not last['value']['plan']['use'] and last['value']['uncertain']==['写法认不出，未采用：厅、甲乙']
+    assert list(last['value']['plan']['rooms'])==['余'] and not last['value']['plan']['use']
+    assert first['value']==last['value'] and any(n['name']=='厅' for n in last['value']['pending_entries'])
 
 
 @pytest.mark.parametrize('votes,asked,doubt',[('AAB',0,False),('ABCBB',2,False),('ABCBC',2,True)])
@@ -365,7 +367,7 @@ def test_follow_up_answers_that_cannot_be_applied_leave_the_landed_draft(tmp_pat
     with pytest.raises(ValueError,match='use、draft 写法不对'):V.validate(bad(),dict(drawings=[]))
     last=bad();V.validate(last,dict(drawings=[]),last=True);assert last['value']['plans']['t']==dict(rooms={'余':['office.general','rest']})
     T=importlib.import_module('twobeat');P=importlib.import_module('reading_repairs');run=tmp_path/'run';prepared(run);landed=[]
-    monkeypatch.setattr(P,'repair_requests',lambda ws,state,number:(landed.append(mcp.load(ws/'building.json')),mcp.save(ws/f'read/repair{number}.json',dict(jobs=[])),dict(jobs=[1]))[-1])
+    monkeypatch.setattr(P,'repair_requests',lambda ws,state,number,closeout=False:dict(jobs=[]) if closeout else (landed.append(mcp.load(ws/'building.json')),mcp.save(ws/f'read/repair{number}.json',dict(jobs=[])),dict(jobs=[1]))[-1])
     monkeypatch.setattr(P,'apply_repairs',lambda ws,number,rows=None:(mcp.save(ws/'building.json',dict(plans='坏')),{}['缺'])[-1])
     audit=T.land
     def land(ws,state):
@@ -378,17 +380,18 @@ def test_follow_up_answers_that_cannot_be_applied_leave_the_landed_draft(tmp_pat
     assert reply['done'] and mcp.load(run/'building.json')['plans']==landed[0]['plans'] and '没有用上' in mcp.load(run/'read/state.json')['repair_dropped']
 
 
-def test_only_one_use_fills_the_rest_and_the_others_keep_their_own_place(reader_engine):
+def test_conflicting_remainders_follow_the_main_use_without_inventing_locations(reader_engine):
     M=importlib.import_module('merge');V=importlib.import_module('reading_votes')
     drawing=dict(id='page1+1',image='page1+1',file='a.png',paper=dict(box=[0,0,50,50]),blocks=[dict(id=str(n)) for n in range(1,9)]);walk=['circulation.general','rest'];lobby=['circulation.lift_lobby','rest']
     def plan(**fields):return dict(mode='units',major_use='office.general',plan=dict(dict(draft='office.general',rooms=dict(走廊=walk,电梯厅=lobby)),**fields))
-    placed=M.plan_answer(plan(use={'3':'circulation.lift_lobby'}),drawing)['plan'];assert placed['rooms']=={'走廊':walk} and 'placeless' not in placed
-    grouped=M.plan_answer(plan(join=[[1,2],[3,4]]),drawing)['plan'];assert grouped['rooms']['电梯厅']==dict(role='circulation.lift_lobby',blocks=['3','4'],merge=True)
-    named=M.plan_answer(plan(join=[dict(role='电梯厅',blocks=[5])]),drawing)['plan'];assert named['rooms']['电梯厅']['blocks']==['5'] and named['join']==[[5]]
+    placed=M.plan_answer(plan(use={'3':'circulation.lift_lobby'}),drawing)['plan'];assert placed['rooms']=={} and placed['use']=={'3':'circulation.lift_lobby'}
+    grouped=M.plan_answer(plan(join=[[1,2],[3,4]]),drawing)['plan'];assert grouped['rooms']=={} and grouped['join']==[[1,2],[3,4]]
+    named=M.plan_answer(plan(join=[dict(role='电梯厅',blocks=[5])]),drawing)['plan'];assert named['rooms']=={} and named['join']==[[5]]
     listed=M.plan_answer(plan(rooms=[dict(role='circulation.general',blocks=[1,2],merge=True)]),drawing)['plan'];assert listed['rooms']['房间1']['blocks']==['1','2']
     row=lambda:dict(job=dict(kind='plan',target='page1+1'),value=plan())
-    with pytest.raises(ValueError,match='没写位置：电梯厅'):V.validate(row(),dict(drawings=[drawing]))
-    last=row();V.validate(last,dict(drawings=[drawing]),last=True);assert last['value']['plan']['rooms']=={'走廊':walk} and '电梯厅' in last['value']['uncertain'][-1]
+    first=row();V.validate(first,dict(drawings=[drawing]))
+    last=row();V.validate(last,dict(drawings=[drawing]),last=True);assert last['value']['plan']['rooms']=={} and any(v['name']=='电梯厅' for v in last['value']['pending_entries'])
+    assert first['value']==last['value']
 
 
 def test_a_placement_name_still_points_to_its_drawing(reader_engine):

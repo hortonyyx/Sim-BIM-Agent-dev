@@ -181,6 +181,10 @@ class AnswerError(ValueError):
     pass
 
 
+class PlanAnswerError(AnswerError):
+    """No readable plan field remains; the retry needs the minimal schema."""
+
+
 def acknowledge_candidate_uses(value, job):
     """Translate explicit local decisions into the corresponding native fields."""
     value = deepcopy(value)
@@ -232,7 +236,11 @@ def one_form(plan):
         if is_role(key) and isinstance(value, dict) and 'blocks' in value:
             rooms.setdefault(key, dict(value, role=value.get('role', key)))
         elif is_role(key) and isinstance(value, (list, str, int)) and not is_role(value):
-            for token in blocks.numbers(value):
+            try:tokens = list(blocks.numbers(value))
+            except (ValueError, TypeError):
+                plan.setdefault('unreadable', []).append('use.'+key)
+                tokens = []
+            for token in tokens:
                 uses.setdefault(token, key)
         else:
             uses[key] = value
@@ -243,52 +251,53 @@ def one_form(plan):
         plan.pop('draft')
 
 
-def one_rest(plan, major):
-    """Only one use can fill what is left over. The others have their place elsewhere in the answer, or nowhere."""
-    rooms, draft = plan['rooms'], plan.get('draft')
-    rests = [name for name, spec in rooms.items() if isinstance(spec, list) and len(spec) == 2 and spec[1] == 'rest'
-             and is_role(spec[0]) and spec[0] != 'unknown.general']
-    roles = {rooms[name][0] for name in rests}
-    filler = next((r for r in (draft, major, 'circulation.general' if draft else None) if r in roles), None)
-    if len(roles) < 2 or filler is None:
+def one_rest(plan, major, force=False):
+    """Conflicting remainders need a main use; never invent a location for one."""
+    rooms = plan['rooms']
+    rests = {n: v for n, v in rooms.items() if isinstance(v, list) and len(v) == 2 and v[1] == 'rest'}
+    roles = {v[0] for v in rests.values() if usable(v[0]) and v[0] != 'unknown.general'}
+    if len(roles) <= 1 and not force:
         return
-    groups = plan.get('join') if isinstance(plan.get('join'), list) else []
-    placed = [v for v in plan['use'].values()] if isinstance(plan.get('use'), dict) else []
-    public = [name for name in rests if rooms[name][0] != (draft or major)]
-    for name in rests:
-        role = rooms[name][0]
-        if role == filler:
-            continue
-        rooms.pop(name)
-        group = next((g for g in groups if isinstance(g, dict) and name in (g.get('role'), g.get('name'))), None)
-        if group is None and len(groups) == len(public) and all(isinstance(g, list) for g in groups):
-            group = groups[public.index(name)]
-        tokens = list(blocks.numbers(group.get('blocks') if isinstance(group, dict) else group)) if group else []
-        if role in placed:
-            continue
-        if tokens:
-            rooms[name] = dict(role=role, blocks=tokens, merge=True)
-        else:
+    for name, spec in rests.items():
+        if not usable(major) or spec[0] != major:
+            rooms.pop(name)
             plan.setdefault('placeless', []).append(name)
 
 
 def plan_answer(value, drawing):
     if not isinstance(value, dict):
-        raise AnswerError('分区答案必须是对象')
+        raise PlanAnswerError('分区答案必须是对象')
     result = deepcopy(value)
     plan = result.get('plan')
-    if plan is None and any(k in result for k in ('rooms', 'draft', 'use')):
+    if plan is None and any(k in result for k in ('rooms', 'draft', 'use', 'major_use')):
         plan = {k: result.pop(k) for k in list(result) if k in ('rooms', 'draft', 'use', 'drop', 'join')}
         result['plan'] = plan
     if not isinstance(plan, dict):
-        raise AnswerError('缺少 plan 对象；需要重问本题')
+        if usable(result.get('major_use')):
+            plan = result['plan'] = {}
+        else:
+            raise PlanAnswerError('缺少 plan 对象；需要重问本题')
+    notes = result.setdefault('uncertain', [])
+    def skipped(where):
+        notes.append('未采用：'+str(where))
+        result.setdefault('entry_issues', []).append(dict(path=str(where), code='answer_entry', status='待核对',
+            reason='分区答卷该条未采用：'+str(where), action='对照原图核用途和块号；rooms 用 [用途,x,y,X,Y]，use 用 {块号:用途}，draft 只写主要用途代码'))
+    if 'major_use' in result and not usable(result['major_use']):
+        result.pop('major_use')
+        skipped('major_use')
+    if 'use' in plan and not isinstance(plan['use'], dict):
+        plan['use'] = {}
+        skipped('use')
+    if 'join' in plan and not isinstance(plan['join'], list):
+        plan['join'] = []
+        skipped('join')
+    import reading_units
+    reading_units.plan_names(result)
     rooms = plan.get('rooms', {})
     if isinstance(rooms, str):
         rooms = {'主要空间': [rooms, 'rest']}
     if isinstance(rooms, list) and all(isinstance(v, dict) and v.get('name') for v in rooms):
-        if len({v['name'] for v in rooms}) != len(rooms):
-            raise AnswerError('房名重复，需要重问本题')
-        rooms = {v['name']: {k:x for k,x in v.items() if k!='name'} for v in rooms}
+        rooms = {str(v['name'])+'_'+str(n) if sum(w['name']==v['name'] for w in rooms)>1 else str(v['name']): {k:x for k,x in v.items() if k!='name'} for n,v in enumerate(rooms)}
     if isinstance(rooms, list):
         # Rooms listed without a name are numbered; [name, role, ...] is the same thing in one row.
         listed, rooms = rooms, {}
@@ -298,14 +307,25 @@ def plan_answer(value, drawing):
             elif isinstance(room, list) and room and is_role(room[0]) or isinstance(room, dict) and is_role(room.get('role')):
                 rooms[f'房间{n}'] = room
             else:
-                raise AnswerError('rooms 不能机械转换；需要重问本题')
+                skipped('rooms 第 '+str(n)+' 条')
     if not isinstance(rooms, dict):
-        raise AnswerError('rooms 不能机械转换；需要重问本题')
+        skipped('rooms')
+        rooms = {}
     plan['rooms'] = rooms
+    if isinstance(plan.get('draft'), (list, dict)) and usable(result.get('major_use')):
+        plan['draft'] = result['major_use']
+        notes.append('draft 写成块号表或对象，按 major_use')
+        result.setdefault('entry_issues', []).append(dict(path='draft', code='answer_entry', status='待核对',
+            reason='draft 写成块号表或对象，按 major_use', action='核对主要用途；如不符，draft 改成对应的一个用途代码'))
     one_form(plan)
-    one_rest(plan, result.get('major_use'))
-    if plan.get('placeless'):
-        result['placeless'] = plan.pop('placeless')
+    for where in plan.pop('unreadable', []):skipped(where)
+    import reading_entries as entries
+    original_rests={v[0] for v in plan['rooms'].values() if isinstance(v,list) and len(v)==2 and v[1]=='rest' and usable(v[0]) and v[0]!='unknown.general'}
+    entries.prepare(result, drawing)
+    before_rest = deepcopy(plan['rooms'])
+    one_rest(plan, result.get('major_use'),force=len(original_rests)>1)
+    for name in plan.pop('placeless', []):
+        entries.pending(result,name,before_rest[name],'几种其余空间用途冲突，缺单独位置')
     rooms = plan['rooms']
     normalized = {}
     claimed = {}
@@ -325,27 +345,35 @@ def plan_answer(value, drawing):
         if isinstance(spec, list) and len(spec) == 2 and isinstance(spec[1], list) and len(spec[1]) == 4 and all(isinstance(v, (float, int)) for v in spec[1]):
             spec = [spec[0], *spec[1]]
         if isinstance(spec, dict) and 'blocks' in spec:
-            identifiers = list(blocks.numbers(spec['blocks']))
-            if not identifiers or not isinstance(spec.get('role'), str):
-                raise AnswerError('块引用缺块号或用途，需要重问本题')
-            if any(i not in index for i in identifiers):
-                raise AnswerError('引用了不存在的块，需要重问本题')
+            try:
+                identifiers = list(blocks.numbers(spec['blocks']))
+            except (ValueError, TypeError):
+                identifiers = []
+            if not identifiers or not usable(spec.get('role')):
+                entries.pending(result,name,spec,'缺块号或用途')
+                continue
+            missing = [i for i in identifiers if i not in index]
+            if missing:skipped('rooms.'+str(name)+' 不存在的块 '+','.join(missing))
+            identifiers = [i for i in identifiers if i in index]
             unique = []
             for token in identifiers:
                 if token in claimed and claimed[token] != spec['role']:
-                    raise AnswerError('块 ' + token + ' 用途冲突，需要重问本题')
+                    skipped('rooms.'+str(name)+' 块 '+token+' 用途冲突，保留先前用途')
+                    continue
                 if token not in claimed:
                     unique.append(token)
                     claimed[token] = spec['role']
             if unique:
                 normalized[name] = dict(spec, blocks=unique)
+            elif not identifiers:
+                entries.pending(result,name,spec,'块号不在本图中')
         else:
             normalized[name] = spec
     plan['rooms'] = normalized
     rests={name:spec for name,spec in normalized.items()if isinstance(spec,list)and len(spec)==2 and spec[1]=='rest'}
-    known={spec[0]for spec in rests.values()if isinstance(spec[0],str)and spec[0]!='unknown.general'}
+    known={spec[0]for spec in rests.values()if usable(spec[0])and spec[0]!='unknown.general'}
     if len(known)>1:
-        raise AnswerError('余空间用途冲突，需要重问本题')
+        raise AssertionError('one_rest did not normalize remainders')
     if len(known)==1:
         role=next(iter(known))
         for name,spec in rests.items():
@@ -358,7 +386,48 @@ def plan_answer(value, drawing):
         plan['join'] = [g for g in (g.get('blocks') if isinstance(g, dict) else g for g in plan['join']) if g]
     if 'drop' in plan and not isinstance(plan['drop'], list):
         plan['drop'] = [plan['drop']]
+    if isinstance(plan.get('use'), dict):
+        for key, role in list(plan['use'].items()):
+            try:tokens = list(blocks.numbers(key))
+            except (ValueError, TypeError):tokens = []
+            present = [t for t in tokens if t in index]
+            if not usable(role) or not present or len(present) != len(tokens):
+                plan['use'].pop(key)
+                skipped('use.'+str(key))
+                if usable(role):
+                    for t in present:plan['use'][t] = role
+                    if not present:entries.pending(result,str(key),dict(role=role),'use 的块号不能定位')
+    # Invalid rows are bookkeeping, never a reason to throw away usable fields.
+    for name, spec in list(plan['rooms'].items()):
+        if not valid_room(spec):
+            plan['rooms'].pop(name)
+            entries.pending(result,name,spec,'写法认不出位置')
+    for field in ('drop', 'join'):
+        if field not in plan:continue
+        good = []
+        for entry in plan[field]:
+            try:tokens = list(blocks.numbers(entry))
+            except (ValueError, TypeError):tokens = []
+            present = [t for t in tokens if t in index]
+            if present == tokens and tokens:good.append(entry)
+            else:
+                skipped(field+'.'+str(entry))
+                if present:good.append(present if field == 'join' else ','.join(present))
+        plan[field] = good
+    if not (usable(result.get('major_use')) or usable(plan.get('draft')) or plan.get('use') or plan['rooms']):
+        raise PlanAnswerError('主要用途、draft、use、rooms 均无法读取')
     if result.get('major_use')in(None,'unknown.general') and isinstance(plan.get('draft'), str):
         result['major_use'] = plan['draft']
     return result
 
+
+def valid_room(spec):
+    if isinstance(spec, dict):
+        return usable(spec.get('role')) and bool(spec.get('blocks'))
+    if not isinstance(spec, list) or len(spec) < 2 or not usable(spec[0]):return False
+    if len(spec) == 2:
+        if spec[1] == 'rest':return True
+        points = spec[1]
+        return isinstance(points, list) and len(points) >= 3 and all(
+            isinstance(p, list) and len(p) == 2 and all(type(v) in (int,float) and math.isfinite(v) for v in p) for p in points)
+    return len(spec) == 5 and all(type(v) in (int,float) and math.isfinite(v) for v in spec[1:]) and spec[3] > spec[1] and spec[4] > spec[2]

@@ -246,6 +246,8 @@ def building(ws,b,m,c,B,ev,refs):
         names[title]+=1
         section=dict(z=mm(s['z_floor']),height=mm(s['height']),outline=poly(sh.Polygon(s['polygon'],s.get('holes',[]))))
         space=dict(id=sid,name=title+' '+str(names[title]),floors=floors,sections=[section],function=code)
+        import reading_units
+        space['name']=reading_units.published_name(name,space['name'])
         if cell.get('rest'):b.__dict__.setdefault('rest_ids',set()).add(sid)
         space.update(extra)
         B['spaces'].append(space)

@@ -204,7 +204,8 @@ def level_candidates(ws, facts):
         for row in seq:
             row.pop('plan', None)
         choices.append(dict(choice='ABCD'[len(choices)], levels=seq+deepcopy(roof), hypothesis='移除顶部两条候选标高线；空间性质需看图判断'))
-    return choices
+    import level_evidence
+    return level_evidence.enrich(choices, pk, raw, facts)
 
 
 def relevant_facts(facts, kinds):
@@ -232,11 +233,15 @@ def active_pack(pk, resolved):
 
 
 def scope_map(pk, resolved):
+    import level_evidence as L
+    skipped = set(L.collect(resolved['facts'])['skipped']) | set(resolved.get('level_skipped_ids', []))
     result = {}
     for d in pk['drawings']:
         facts = resolved['facts'].get(d['image'], {})
         value = resolved.get('user_bindings',{}).get(d['id']) or facts.get('scope_ids') or facts.get('scope')
         if isinstance(value, str) and re.fullmatch(r'[GBFMRPH\d,，、/\s–—~至-]+', value):
             value = value.replace('/', ',')
+        if skipped.intersection(L.names(value)) and d['id'] not in resolved.get('user_bindings', {}):
+            value = [n for n in L.names(value) if n not in skipped]
         result[d['id']] = value
     return result

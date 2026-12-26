@@ -105,7 +105,9 @@ def absent_floors(value, candidates, named):
     rows=[*rows,*(r for r in value.get('add') or [] if isinstance(r,dict) and r.get('id'))]
     built={n for r in rows for n in ids(r['id'])}-set(value.get('remove') or [])
     mezzanine=any(n.startswith('M') for n in built)
-    return [n for n in named if n not in built and not (n.startswith('M') and mezzanine)]
+    candidate = next((c for c in candidates if c['choice']==value['choice']), {})
+    skipped = set(candidate.get('skipped_ids',candidate.get('evidence', {}).get('skipped_ids', []) if candidate.get('printed') else []))
+    return [n for n in named if n not in built and n not in skipped and not (n.startswith('M') and mezzanine)]
 
 
 def off_sheet(plan, drawing, last):
@@ -223,6 +225,14 @@ def unreadable(plan, last):
 
 
 def validate(row, pk, storeys=None, last=False):
+    if row['job']['kind']=='unit_count':
+        import reading_units
+        reading_units.validate(row,pk,last)
+        return
+    if row['job']['kind'] in ('photo', 'main_entry'):
+        import reading_photos
+        row['value'] = reading_photos.normalize(row.get('value'), pk, last, row.get('error'))
+        return
     if row['job']['kind']=='user_summary':
         # The raw wording stays on record, so a failed summary never stops the building.
         if row.get('error'):row['value']=dict(items=[],bindings={});return
@@ -237,6 +247,10 @@ def validate(row, pk, storeys=None, last=False):
     kind = row['job']['kind']
     if isinstance(value, dict) and not isinstance(value.get('uncertain', []), list):
         value['uncertain'] = [value['uncertain']] if value['uncertain'] else []
+    if kind == 'upper' and isinstance(value, dict) and 'parts' in value:
+        import reading_upper
+        reading_upper.normalize(value, pk['bounds'], row['job']['target'])
+        return
     if kind == 'level_choice' and isinstance(value, dict):
         for field in ('changes','add'):
             items = value.get(field, [])
@@ -251,7 +265,7 @@ def validate(row, pk, storeys=None, last=False):
         names = [n.get('id') if isinstance(n, dict) else n for n in (names if isinstance(names, list) else [names])]
         value['remove'] = [floor for n in names if isinstance(n, str) for floor in ids(n)]
     elif isinstance(value, dict):
-        in_shape(kind, value, last)
+        in_shape(kind, value, True if kind == 'plan' else last)
     if kind == 'core':
         M.boxes(value)
     elif not isinstance(value, dict):
@@ -259,12 +273,12 @@ def validate(row, pk, storeys=None, last=False):
     elif kind == 'plan':
         drawing = next(d for d in pk['drawings'] if d['id'] == row['job']['target'])
         row['value'] = value = plan_answer(value, drawing)
-        placeless = value.pop('placeless', [])
-        if placeless and not last:
-            raise AnswerError('没写位置：'+'、'.join(placeless)+'。rooms 里只有一种用途能写 "rest"，其余写 '
-                              '{"role":"用途代码","blocks":[13],"merge":true} 或 ["用途代码",x,y,X,Y]，图上找不到就不写')
-        value['uncertain'] = [*(value.get('uncertain') or []), *(['提到但没写位置，没有画：'+'、'.join(placeless)] if placeless else []),
-                              *unreadable(value['plan'], last), *off_sheet(value['plan'], drawing, last)]
+        before = deepcopy(value['plan']['rooms'])
+        outside = off_sheet(value['plan'], drawing, True)
+        import reading_entries
+        for name,spec in before.items():
+            if name not in value['plan']['rooms']:reading_entries.pending(value,name,spec,'坐标超出本图米格')
+        value['uncertain'] = [*(value.get('uncertain') or []), *unreadable(value['plan'], True)]
     elif kind == 'level_choice' and value.get('choice') not in ('A', 'B', 'C', 'D'):
         raise AnswerError('层表缺 choice')
     elif kind == 'level_choice' and storeys and not last and (absent := absent_floors(value, *storeys)):
@@ -394,6 +408,7 @@ def collect_valid(ws, state, name, timing=None):
         try:
             validate(row, pk, storeys)
         except (ValueError, TypeError, KeyError, AttributeError, IndexError) as error:
+            row['short_schema'] = isinstance(error, M.PlanAnswerError) or bool(row.get('error'))
             failed.append((row, str(error)))
     retry_path = ws/'read'/f'{name}-schema.json'
     if failed:
@@ -402,6 +417,8 @@ def collect_valid(ws, state, name, timing=None):
                 jobs = []
                 for row, error in failed:
                     q = {k: v for k, v in row['job'].items() if k != 'id'}
+                    if q['kind'] == 'plan' and row.get('short_schema'):
+                        q['text'] += '\n短格式（只用这一种写法，空栏可省略）：{"major_use":"office.general","plan":{"draft":"office.general","use":{"1":"office.general"},"rooms":{"房间":["office.general",0,0,4,4]}}}'
                     q['text'] = '上一答格式无法使用：'+error+'。仅重答本题。\n'+q['text']
                     jobs.append(R.emit(ws, q, state['profile']['transport']['max_tokens'], name+'-schema'))
                 R.write(retry_path, dict(jobs=jobs))
@@ -423,7 +440,13 @@ def collect_valid(ws, state, name, timing=None):
         # One lost read among several still leaves the others to vote.
         for job, reason in lost:
             if job['kind'] != 'repair' and not any((r['job']['kind'], r['job']['target']) == (job['kind'], job['target']) for r in rows):
-                C.unresolved(state, job['kind']+'/'+str(job['target'])+': '+reason)
+                import reading_policy
+                reading_policy.unresolved(state, job['kind']+'/'+str(job['target'])+': '+reason,
+                    kind='visual' if job['kind'] in ('plan','core','missing_use') else 'hard',
+                    plan=R.plan_key(job['target']) if job['kind']=='plan' else None, drawing=job['target'])
+    if name == 'beat2':
+        import reading_entries
+        return reading_entries.collect(ws,state,rows)
     return rows, []
 
 
@@ -456,11 +479,20 @@ def layer_vote(ws, state, rows):
     answers = [r['value'] for r in rows if r['job']['kind'] == 'level_choice']
     cfg = state['profile']['readers']['level_choice']
     candidates = R.read(ws/'read/candidates.json')
+    automatic = next((c for c in candidates if c.get('automatic')), None)
+    if automatic:
+        return deepcopy(automatic['levels']), {}
     votes = Counter(a['choice'] for a in answers)
     if not votes:
         C.unresolved(state, '层表没有读出，暂用备料首选层表，请核定')
     # Candidates are listed in the order the measurements prefer, which settles a tie.
     choice = max(candidates, key=lambda c: votes[c['choice']])['choice']
+    selected = next(c for c in candidates if c['choice']==choice)
+    if selected.get('evidence'):
+        R.write(ws/'read/level-decision.json',dict(choice=choice, automatic=False,
+                reason=selected.get('hypothesis'), evidence=selected['evidence'],
+                numbering_uncertain=selected.get('numbering_uncertain',[]),
+                skipped_ids=selected.get('skipped_ids',selected['evidence'].get('skipped_ids',[]) if selected.get('printed') else [])))
     levels = deepcopy(next(c['levels'] for c in candidates if c['choice'] == choice))
     # Vote changes by row and field, including absence of a requested change.
     for row in levels:
@@ -493,6 +525,18 @@ def layer_vote(ws, state, rows):
         if name.startswith(('R','PH')):return(3,0)
         return(4,0)
     levels.sort(key=floor_order)
+    import joint_levels
+    if answers and not joint_levels.stacked(levels):
+        tables = []
+        for a in answers:
+            table = deepcopy(next((c['levels'] for c in candidates if c['choice'] == a['choice']), []))
+            edits = {c.get('id'): c for c in a.get('changes', [])}
+            for row in table:
+                row.update({k: v for k, v in edits.get(row['id'], {}).items() if k in ('h', 'z') and isinstance(v, (int, float))})
+            table = [r for r in table if r['id'] not in a.get('remove', [])]
+            table += [deepcopy(r) for r in a.get('add', []) if isinstance(r.get('h'), (int, float)) and all(r['id'] != t['id'] for t in table)]
+            tables.append(sorted(table, key=floor_order))
+        levels = joint_levels.whole_answer(tables, ws) or levels
     bindings = {}
     from declare import ids
     for a in answers:

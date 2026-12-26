@@ -591,3 +591,78 @@ def wall_bounds(gray,box):
             result[axis+2*i]+=center*(1-2*i)
     return result
 
+
+def margin_frame(gray,box):
+    """灰纸边的多数像素仍是同一底色；少量水印不应让它成为建筑。
+
+    只提出四条内侧墙线均可见的候选。还须在框外看到足够宽的同色
+    纸边，避免把实心墙、房间平涂或窄尺寸线当成页边。
+    """
+    result=list(box)
+    background=False
+    for axis,img in enumerate((gray.T,gray)):
+        lo,hi=box[axis::2]
+        patch=img[lo:hi+1,box[1-axis]:box[3-axis]+1]
+        q=np.percentile(patch,[20,50,70],axis=1)
+        flat=(q[1]>65)&(q[1]<190)&(q[2]-q[0]<18)
+        for side,profile in ((axis,flat),(axis+2,flat[::-1])):
+            ids=np.flatnonzero(~profile)
+            count=int(ids[0]) if len(ids) else len(profile)
+            if count<1 or count>.12*len(profile):continue
+            if np.median(q[1,round(.15*len(profile)):round(.85*len(profile))])<195:continue
+            result[side]+=count*(1 if side<2 else -1)
+            pad=round(.08*len(profile))
+            outside=img[max(0,lo-pad):lo] if side<2 else img[hi+1:hi+1+pad]
+            outside=outside[:,box[1-axis]:box[3-axis]]
+            if len(outside)>=.04*len(profile):
+                tone=np.median(q[1,:count] if side<2 else q[1,-count:])
+                if (abs(outside.astype(float)-tone)<15).mean()>.78:background=True
+    if not background:return None
+    # 白纸边也不是墙。边界必须有贯通深线，不能仅停在底色过渡上。
+    for axis,img in enumerate((gray.T,gray)):
+        lo,hi=result[axis::2]
+        patch=img[lo:hi+1,result[1-axis]:result[3-axis]+1]
+        strength=(patch<165).mean(1)
+        for side,profile in ((axis,strength),(axis+2,strength[::-1])):
+            band=profile[:max(4,round(.045*len(profile)))]
+            ids=np.flatnonzero(band>.48)
+            if not len(ids):return result,'灰页边内侧缺连续墙线，请核四边'
+            count=int(ids[band[ids].argmax()])
+            result[side]+=count*(1 if side<2 else -1)
+    return result,''
+
+
+def column_frame(gray,box):
+    """查框外延续的柱列。贯通细线旁须有多处加粗柱头；尺寸线独自不算。
+
+    一次只接一边。相邻多图或多边同时吻合时交复核，不把整页并进来。
+    """
+    proposals=[]
+    for axis,img in enumerate((gray.T,gray)):
+        lo,hi=box[axis::2]
+        span=hi-lo
+        low,high=max(0,round(lo-.6*span)),min(len(img),round(hi+.6*span))
+        patch=img[low:high,box[1-axis]:box[3-axis]]
+        strength=(patch<185).mean(1)
+        for s, in nd.find_objects(nd.label(strength>.68)[0]):
+            pos=low+s.start+int(strength[s].argmax())
+            side=axis if pos<lo-.06*span else axis+2 if pos>hi+.06*span else None
+            if side is None:continue
+            width=max(3,round(.018*span))
+            band=img[max(0,pos-width):pos+width+1,box[1-axis]:box[3-axis]]<135
+            thick=nd.minimum_filter1d(band,7,axis=0).any(0)
+            groups=[r for r, in nd.find_objects(nd.label(thick)[0]) if r.stop-r.start>=5]
+            centers=np.array([(r.start+r.stop)/2 for r in groups])
+            if len(centers)<3 or np.ptp(centers)<.65*band.shape[1]:continue
+            if any(r.stop-r.start>.08*band.shape[1] for r in groups):continue
+            proposal=list(box)
+            proposal[side]=pos
+            proposals.append(proposal)
+    if not proposals:return None
+    reason='框外多处边线和柱状笔画，范围不唯一，请核相邻图及尺寸链'
+    if len(proposals)!=1:return proposals[0],reason
+    result=proposals[0]
+    side=next(i for i in range(4) if result[i]!=box[i])
+    if abs(result[side]-box[side])<.12*(box[side%2+2]-box[side%2]):return result,reason
+    return result,''
+

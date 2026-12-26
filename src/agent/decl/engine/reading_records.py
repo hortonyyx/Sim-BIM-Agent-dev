@@ -182,16 +182,19 @@ def main_use(plans, key):
 
 
 def records(pk, resolved, rows, profile, levels=()):
+    import level_evidence as L
     items=resolved.get('user_items') or unsorted(pk,[])
     facts=[{k:deepcopy(v) for k,v in item.items() if k!='kind'} for item in items if item['kind']!='guess']
     guesses=['用户推测：'+item['say'] for item in items if item['kind']=='guess']
     captions=pk.get('captions',{});order=dict(floor=0,height=1,elevation=1,use=2)
     for source,value in resolved.get('facts',{}).items():
         chosen=[]
-        for fact in sorted((f for f in value.get('facts',[]) if isinstance(f,dict) and f.get('kind') in order),key=lambda f:order[f['kind']]):
+        for fact in sorted((f for f in value.get('facts',[]) if isinstance(f,dict) and f.get('kind') in order),key=lambda f:-1 if f.get('quantity')=='floor_height' else order[f['kind']]):
             text,where=(' '.join(str(fact.get(k) or '').split()) for k in ('text','levels'))
             if not text or len(text)>60:continue
             row={'say':'图上写明：'+text+(f'（{where}）' if where and where not in text else ''),'from':captions.get(source,source)}
+            if fact.get('quantity')=='floor_height' and (height:=L.metres(fact)) and (scope:=L.names(fact.get('scope_ids'))):
+                row['check']=dict(floor_height=height,levels=','.join(scope))
             if row not in chosen:chosen.append(row)
         facts+=[row for row in chosen[:6] if row not in facts]
     names={d['id']:captions.get(d['image'],'') for d in pk.get('drawings',[])}

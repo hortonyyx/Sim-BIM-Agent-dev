@@ -88,14 +88,16 @@ def shaded(ws, out, drawing, frame, issue, box):
     return None
 
 
-def repair_requests(ws,state,round_number):
+def repair_requests(ws,state,round_number,closeout=False):
     from declare import ids
-    ws=R.local(ws);record_path=ws/f'read/repair{round_number}.json'
-    if record_path.exists():return R.read(record_path)
+    ws=R.local(ws);record_path=ws/('read/closeout-assets.json' if closeout else f'read/repair{round_number}.json')
+    if record_path.exists():
+        record=R.read(record_path)
+        return dict(jobs=record['items']) if closeout else record
     started=time.time()
     profile=state['profile'];data=R.read(ws/'building.json');result=R.read(ws/'audit/result.json');issues=list(result.get('errors',[]))
     scene=R.read(ws/'audit/scene.json');unknown=[c for c in scene.get('cells',[])if isinstance(c,dict)and c.get('role')=='unknown']if isinstance(scene.get('cells'),list)else[]
-    issues += ['读图结果缺失 '+json.dumps(u,ensure_ascii=False)for u in R.read(ws/'uncertainties.json')if 'JSON'in str(u.get('reason',''))or'HTTP'in str(u.get('reason',''))]
+    issues += [] if closeout else ['读图结果缺失 '+json.dumps(u,ensure_ascii=False)for u in R.read(ws/'uncertainties.json')if 'JSON'in str(u.get('reason',''))or'HTTP'in str(u.get('reason',''))]
     # Extract unknown regions directly from published floor sections, without a visual self-review.
     out=R.read(ws/'out/building.json')if(ws/'out/building.json').exists()else{}
     found=[]
@@ -106,7 +108,7 @@ def repair_requests(ws,state,round_number):
             if area>=profile['repair']['unknown_min_area']:
                 found.append((area,'用途未定大块 '+json.dumps(dict(name=space.get('name'),section=section),ensure_ascii=False)))
                 break
-    issues+=[text for _,text in sorted(found,key=lambda item:-item[0])]
+    if not closeout:issues+=[text for _,text in sorted(found,key=lambda item:-item[0])]
     jobs=[];pk=R.read(ws/'pack/pack.json');seen_unknown=set();seen_primary=set()
     resolved=R.read(ws/'read/resolved.json')if(ws/'read/resolved.json').exists()else{}
     for n,issue in enumerate(one_question_per_gap(data,dict.fromkeys(issues))):
@@ -228,6 +230,12 @@ def repair_requests(ws,state,round_number):
             hi=min(pk['bounds'][1][2],section['z']+section['height'])
             images=[I.facade_band(ws,pk,lo,hi,f'repair-use-{round_number}-{n}')]
             if comparison:images.append(ws/'pack'/f"{d['id']}-1.jpg")
+        if closeout and (key is None or issue.startswith('facades.')) and pk.get('mesh_path') and pk.get('mesh_frame'):
+            images=[I.facade_band(ws,pk,pk['bounds'][0][2],pk['bounds'][1][2],f'closeout-facade-{n}')]
+        if closeout:
+            jobs.append(dict(issue=issue, plan_key=key, drawing=d['id'],
+                             images=[p.resolve().relative_to(ws).as_posix() for p in images]))
+            continue
         text=profile['prompts'].get('repair','')
         guide=profile['prompts'].get('repair_schema','')
         text+='\n'+profile['prompts'].get('repair_schema',guide)
@@ -247,10 +255,17 @@ def repair_requests(ws,state,round_number):
         text+='\n'+json.dumps(dict(issue=issue,plan_key=key,plan=data['plans'].get(key),levels=local_levels,comparison=comparison,overlapping_declarations=overlaps,building_context=resolved.get('building_use'),known_major_use=known_major_use,allowed_roles=roles),ensure_ascii=False)
         if key is None:text+='\n现有模板：'+json.dumps(data['plans'],ensure_ascii=False)
         q=dict(kind='repair',target=str(n),text=text,images=[p.resolve().relative_to(ws).as_posix() for p in images],variant=0,
-               plan_key=key,candidate_ids=candidate_ids,overlapping=bool(overlaps),primary_use_missing=primary_issue,
+               issue=issue,drawing=d['id'],plan_key=key,candidate_ids=candidate_ids,overlapping=bool(overlaps),primary_use_missing=primary_issue,
                primary_uses_draft=primary_issue and effective.get('draft')=='unknown.general',level_ids=[l['id']for l in data['levels']])
         jobs.append(R.emit(ws,q,profile['transport']['max_tokens'],f'fix{round_number}'))
-    record=dict(created=started,jobs=jobs,round=round_number);R.write(record_path,record);return record
+    if not closeout:
+        import reading_photos
+        jobs.extend(reading_photos.entry_questions(ws,state,round_number))
+        import reading_units
+        jobs.extend(reading_units.questions(ws,state,round_number))
+    record=dict(created=started,jobs=jobs,round=round_number)
+    R.write(record_path,dict(created=started,items=jobs) if closeout else record)
+    return record
 
 
 def in_place(value, data, vocabulary):
@@ -310,6 +325,11 @@ def apply_repairs(ws,number,rows=None):
             if before['plans'].get(key,{}).get('$ref'):
                 value['plans'].update({k:deepcopy(patch) for k,plan in before['plans'].items() if plan==before['plans'][key]})
     data,conflicts=merge_repairs(before,values)
+    import reading_units
+    reading_units.apply(ws,data,rows)
+    if reading_units.save_only(ws,before,data,rows,number,conflicts):return conflicts
+    import reading_photos
+    reading_photos.apply_entry(ws,data,rows,R.read(ws/'read/state.json') if (ws/'read/state.json').exists() else None)
     for key,p in data['plans'].items():
         if not p.get('image'):continue
         d=next(d for d in pk['drawings']if d['id']==p['image'])
@@ -430,7 +450,7 @@ def evidence_plan(plans, key, seen=None):
     for field in ('$ref','core'):
         if isinstance(plan.get(field),str):result.update(evidence_plan(plans,plan[field],seen))
     for field,value in plan.items():
-        if field=='rooms'and isinstance(value,dict):result['rooms']={**result.get('rooms',{}),**value}
+        if field=='rooms'and isinstance(value,dict):result['rooms']={**(result.get('rooms') if isinstance(result.get('rooms'),dict) else {}),**value}
         else:result[field]=value
     return result
 

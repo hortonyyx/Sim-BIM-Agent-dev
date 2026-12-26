@@ -16,6 +16,34 @@ import prepare
 import reading_common as C
 
 
+def upper_elevation(ws, pk, side):
+    """Clean texture with metre rulers only; no candidate outlines or IDs."""
+    path = ws/'read/assets'/f'upper-clean-{side}.jpg'
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        bounds = np.array(pk['bounds'], float)
+        # Keep a constant physical resolution so a tall wall still has
+        # countable windows. The emitted snapshot never gets thumbnailed.
+        axis = int(side in 'EW')
+        limit = max(1800, math.ceil(max((bounds[1]-bounds[0])[[axis, 2]])*28)+88)
+        raster = ws/'pack'/(R.SIDES[side]+'.webp')
+        if raster.exists():
+            with Image.open(raster) as source:
+                raw = source.convert('RGB')
+        else:
+            raw = prepare.render(C.mesh_at(pk['mesh_path']), pk['mesh_frame'], bounds,
+                                 R.SIDES[side], ws/'read/assets', limit=limit)
+        prepare.ruler(raw, bounds, R.SIDES[side]).save(path, quality=96)
+    return path
+
+
+def warm_upper(ws, profile):
+    if '"parts"' not in profile['prompts']['upper']: return
+    pk = R.read(ws/'pack/pack.json')
+    for side,name in R.SIDES.items():
+        if (ws/'pack'/(name+'.jpg')).exists(): upper_elevation(ws,pk,side)
+
+
 def annotated_plan(ws,d,rooms):
     target=ws/'read/assets'/f"{d['id']}-known-core.jpg"
     with Image.open(ws/'pack'/d['file'])as im:

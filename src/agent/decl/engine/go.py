@@ -116,6 +116,8 @@ def run(path):
         stats.update(b.stats)
         mark('parse')
         if b.levels and all(l['template'] in b.plans for l in b.levels):
+            import core_enclosure
+            core_enclosure.configure(b,ws)
             b.layout()
             rescue.prepare_layouts(b)
             import room_audit,core_match
@@ -126,6 +128,7 @@ def run(path):
             mark('partition')
             facade.openings(b,ws/'pack')
             rescue.soft(b)
+            core_enclosure.audit(b)
             # 解析期错误已经分流，保留后续核数结果。
             must=b.errors=list(b.errors)
             if lost:must.insert(0,f'中文变成了问号，如 {lost[0][:20]}，共 {len(lost)} 处，是经管道改文件丢的。先用 Set-Content -Encoding UTF8 把脚本存成文件再运行，补回这些名字')
@@ -206,6 +209,14 @@ def run(path):
         save(audit/'scene.json',{})
     if b and config['warn']:
         review_list.append('账目已补默认或略过无效项，涉及'+'、'.join(sorted(config['warn'])))
+    import reading_policy
+    if reading_policy.active(ws):
+        stats.update(errors=list(must), review=list(review_list))
+        reading_policy.classify(ws, stats)
+        import reading_units
+        reading_units.recount(ws, stats)
+        must, review_list = stats['errors'], stats['review']
+        reading_policy.package_notes(ws, stats)
     must=list(dict.fromkeys(must))
     stats['content']=drafts.content(b)
     losses=drafts.compare(stats['content'],best)

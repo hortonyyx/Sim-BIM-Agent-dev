@@ -71,14 +71,14 @@ def parse_rows(b):
                 continue
             key=f'{side}[{i}]'
             if isinstance(r,dict) and ('use' in r or 'drop' in r):
-                b.keys(key,r,'drop levels part' if 'drop' in r else 'use as purpose levels part')
+                b.keys(key,r,'drop levels part x z' if 'drop' in r else 'use as purpose levels part')
                 b.directives[side].append((key,r))
                 continue
             if isinstance(r,dict) and 'row' in r:
                 b.keys(key,r,'row levels part start stop from to width pitch count sill head repeat rise window fit kind purpose')
                 b.rows[side].append(dict(key=key,kind='candidate',raw=r,side=side))
                 continue
-            if not b.keys(key,r,'levels part window louver door loading open purpose curtain from to width pitch height blank fit wall spandrel exact'): continue
+            if not b.keys(key,r,'levels part window louver door loading open purpose curtain from to width pitch height blank fit wall spandrel exact mask glass_z'): continue
             try:
                 token,=[k for k in ('window','door','curtain','blank','louver','loading','open') if k in r]
                 kind={'loading':'door','open':'door','louver':'window'}.get(token,token)
@@ -92,6 +92,13 @@ def parse_rows(b):
                 selected=selected_levels(floors,b.levels,b.review,'facades.'+key+'.levels',r.get('part'))
                 row=dict(key=key,kind=kind,selected=selected,side=side,aperture='open' if token=='loading' else token,purpose=purpose)
                 if r.get('exact'):row['exact']=True
+                if 'mask' in r:
+                    if r['mask'] != 'opening':raise InputError('mask 请写 opening')
+                    row['mask']='opening'
+                if 'glass_z' in r:
+                    row['glass_z']=sorted(map(num,r['glass_z']))
+                    if kind!='curtain' or len(row['glass_z'])!=2 or row['glass_z'][1]<=row['glass_z'][0]:
+                        raise InputError('glass_z 请写幕墙层内上下沿')
                 if 'wall' in r:
                     try:
                         (x,y),(u,v)=r['wall']

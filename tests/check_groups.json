@@ -1157,6 +1157,42 @@
     "tests/test_reading_records.py": {
       "group": "targeted",
       "reason": "Synthetic user wording, facts checks, binding, readable provenance, repair conflicts and crash resume"
+    },
+    "tests/test_reading_upper.py": {
+      "group": "targeted",
+      "reason": "Synthetic upper elevation votes, precise draft retention, scoped cuts, medoid dimensions and malformed observations"
+    },
+    "tests/test_reading_photos.py": {
+      "group": "targeted",
+      "reason": "Pixel-only photo routing, located exterior evidence, solid-wall conflicts, bounded coordinates and nonblocking missing-entry follow-up"
+    },
+    "tests/test_reading_core_enclosure.py": {
+      "group": "targeted",
+      "reason": "Synthetic core enclosures, protected explicit rooms, missing plans, frozen thresholds and access review"
+    },
+    "tests/test_level_evidence.py": {
+      "group": "targeted",
+      "reason": "Synthetic printed floor heights, paired elevations, skipped labels, literal candidates and final coverage"
+    },
+    "tests/test_storey_physics.py": {
+      "group": "targeted",
+      "reason": "Synthetic stable spacing, independent numbering, podium roof and background visibility"
+    },
+    "tests/test_joint_levels.py": {
+      "group": "targeted",
+      "reason": "Synthetic joint anchors, skipped labels, exposed notch roofs and full go.run ledger landing"
+    },
+    "tests/test_scaffold_closeout.py": {
+      "group": "targeted",
+      "reason": "Synthetic tolerant partitions, typed delivery, closeout images and durable patch guard with edit/resume"
+    },
+    "tests/test_reading_entries.py": {
+      "group": "targeted",
+      "reason": "Synthetic rest categories, explicit name blocks and one-shot additive entry repair"
+    },
+    "tests/test_reading_units.py": {
+      "group": "targeted",
+      "reason": "Synthetic floor unit labels, immutable paired overlays, caption binding, located repairs, missing reads and nonblocking review"
     }
   }
 }

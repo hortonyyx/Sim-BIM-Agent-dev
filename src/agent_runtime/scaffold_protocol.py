@@ -18,6 +18,8 @@ SUFFIX = {"responses": "/responses", "messages": "/messages", "chat": "/chat/com
 class TransientError(RuntimeError):
     """Retryable upstream failure, without request headers or body."""
 
+    truncated = False
+
     def __init__(self, message, *, status=None, retry_after=0):
         super().__init__(message)
         self.status, self.retry_after = status, retry_after
@@ -92,7 +94,9 @@ def request(config, header, history):
         data.update(system=system, messages=history, max_tokens=config["max_tokens"],
                     tools=[{"name": f["name"], "description": f["description"],
                             "input_schema": f["parameters"]} for f in tools])
-        if effort:
+        if effort == "none":
+            data["thinking"] = {"type": "disabled"}
+        elif effort:
             data.update(thinking={"type": "adaptive"}, output_config={"effort": effort})
     else:
         data.update(messages=[{"role": "system", "content": system}, *history],
@@ -173,24 +177,27 @@ class Stream:
                                       usage=self.usage, stop_reason=self.finish)
         else:
             self.usage.update(event.get("usage") or {})
-            for choice in event.get("choices", []):
+            for choice in event.get("choices") or []:
                 if choice.get("index", 0) != 0:
                     continue
-                for key, value in choice.get("delta", {}).items():
+                for key, value in (choice.get("delta") or {}).items():
+                    if value is None:
+                        # Some endpoints send every field in every chunk, null when unused.
+                        continue
                     if key == "tool_calls":
                         for part in value:
                             block = self.blocks.setdefault(part["index"], {"type": "function", "function": {}})
                             for k in ("id", "type"):
-                                if k in part:
+                                if part.get(k) is not None:
                                     block[k] = part[k]
                             for k, v in part.items():
                                 if k not in {"index", "id", "type", "function"}:
                                     block[k] = v
-                            for k, v in part.get("function", {}).items():
-                                block["function"][k] = block["function"].get(k, "") + v
+                            for k, v in (part.get("function") or {}).items():
+                                block["function"][k] = block["function"].get(k, "") + (v or "")
                     elif isinstance(value, str):
                         self.message[key] = value if key == "role" else self.message.get(key, "") + value
-                    elif value is not None:
+                    else:
                         self.message[key] = value
                 self.finish = choice.get("finish_reason") or self.finish
 
@@ -257,7 +264,8 @@ def answer(protocol, reply):
     items, calls, meter = unpack(protocol, reply)
     error = TransientError("读图答卷不完整")
     error.usage = meter
-    if calls or any(i.get("role") == "user" for i in items):
+    error.truncated = any(i.get("role") == "user" for i in items)
+    if calls or error.truncated:
         raise error
     text = []
     for item in items:

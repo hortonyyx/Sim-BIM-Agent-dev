@@ -276,6 +276,8 @@ def couple(plans,drawings):
         originals[k]=own
         refs={'@core:'+n:row for n,row in p.get('shared_before',{}).items()}
         held=set(p.get('block_names',{}).values())|p.get('draft_names',set())
+        import reading_units
+        held |= reading_units.fixed_rooms(k,p)
         for n,(role,q) in {**own,**refs}.items():
             if q is None:continue
             nodes=[]
@@ -774,7 +776,8 @@ class Building:
                     if p.get('block_names') and k in self.auto_shells:p['out']=blocks.clean_outline(p['out'])
             boxes={k:overlay.union_all([q for role,q in p['core'].values() if q is not None and core_use(role) in ('stairwell','lift')]).bounds for k,p in alignment.plans.items()}
             affines={k:np.array(p['c']['affine'],float)[:,2].copy() for k,p in alignment.plans.items() if p['c']}
-            core_match.align(alignment)
+            import reading_units
+            core_match.align(reading_units.alignment_view(alignment))
             for k,p in self.plans.items():
                 prior=alignment.plans[k]
                 move=alignment.stats.get('aligned',{}).get(k)
@@ -805,6 +808,8 @@ class Building:
             p=self.plans[k]
             together={**p['core'],**p['rooms']}
             fixed=set(p.get('block_names',{}).values())|p.get('draft_names',set())
+            import reading_units
+            fixed |= reading_units.fixed_rooms(k,p)
             if self.settled:
                 allowed=self.changed.get(k,self.changed.get(k.split('@')[0],set()))
                 fixed.update(n for n in together if self.settled['mode']=='edit' or n not in allowed)
@@ -856,7 +861,8 @@ class Building:
             visited.add(k)
         for k in self.plans:lean_plan(k)
         if not self.settled:
-            couple(self.plans,self.pack['drawings'])
+            import reading_units
+            couple(reading_units.coupling_plans(self.plans),self.pack['drawings'])
             self.stats.pop('moves',None)
             for k,p in self.plans.items():
                 if p['lean_moves']:self.stats.setdefault('moves',{})[k]={n:[[d,v,t] for (d,v),t in at.items()] for n,at in p['lean_moves'].items()}
@@ -892,6 +898,8 @@ class Building:
                             rounded=pieces(rescue.grid(moved))
                             if rounded:p[field][n]=(role,rounded[0])
                 p['c']=alignment.plans[k]['c']
+        import reading_units
+        reading_units.prepare_rooms(self.plans)
         for k,p in self.plans.items():
             ref=p['raw'].get('core')
             if isinstance(ref,str) and ref not in self.plans:self.errors.append('plans.'+k+'.core 找不到 '+ref+'，请核引用模板名')
@@ -967,7 +975,8 @@ class Building:
         groups={}
         self.car_names=defaultdict(set)
         # 层数多、有图的平面先立井位，其他平面往它上面归。
-        floors=Counter(l['template'] for l in self.levels)
+        import reading_units
+        floors=reading_units.support_counts(self)
         for k,p in sorted(self.plans.items(),key=lambda r:(not r[1]['c'],-floors[r[0]])):
             taken=defaultdict(float)
             for n,(role,q) in p['core'].items():
@@ -1352,6 +1361,8 @@ class Building:
         import shells
         try:strips.infer(plan,cells,out,all(shells.is_roof(l) for l in self.levels if l['template']==k))
         except sh.errors.GEOSException:pass
+        import core_enclosure
+        core_enclosure.apply(self,k,dict(plan,out=out),cells)
         return self.layout_cells(k,dict(plan,out=out),cells,removed)
 
     def layout_cells(self,k,plan,cells,removed):

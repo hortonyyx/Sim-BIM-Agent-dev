@@ -16,6 +16,7 @@ import portalocker
 
 from scripts.tool_scripts.scaffold_mcp import DECL, PREVIEWS, TOOLS, engine, load, picture, recover, save, state
 from src.agent.decl.review import generate as review_images
+from src.agent import scaffold_closeout as closeout
 from src.agent_runtime import hosts
 from src.agent_runtime.questions import Questions
 from src.agent_runtime.scaffold_protocol import SUFFIX, user_content
@@ -75,7 +76,9 @@ def check_context(run, parent):
     questions = load(run / "pack/intake.json")["said"]
     notes = state(parent)["feedback"]["请看一眼"]
     review = load(parent / "audit/result.json").get("review", [])
-    notes = dict.fromkeys([*notes, *(line[:300] for line in review[:14])])
+    pending = [r['path']+'：'+r['reason'] for r in closeout.load(parent/'uncertainties.json', [])
+               if r.get('status') == '待核对']
+    notes = dict.fromkeys([*pending, *notes, *(line[:300] for line in review[:14])])
     brief = (DECL / "check_brief.md").read_text(encoding="utf8")
     task = brief.format(
         said="\n".join(q["id"] + " " + q["text"] for q in questions) or "无",
@@ -83,6 +86,7 @@ def check_context(run, parent):
         draft=(run / "building.json").read_text(encoding="utf8"),
         syntax=declaration_guide(), guide=PATCH_GUIDE,
         facts=(out / "facts.md").read_text(encoding="utf8"))
+    if pending:task = '先对照本次图片核定“父版落地提示”中的待核对项目，再逐项复核。\n'+task
     return task, images
 
 
@@ -225,7 +229,8 @@ def prepare(run, job):
         pack["said"] = intake["said"]
         save(run / "pack/intake.json", intake)
         save(run / "pack/pack.json", pack)
-        for name in (*PREVIEWS, "audit/scene.json", "audit/bounds.json", "audit/reading.jsonl"):
+        for name in (*PREVIEWS, "audit/scene.json", "audit/bounds.json", "audit/reading.jsonl",
+                     "audit/reading-policy.json", "uncertainties.json"):
             if (parent / name).is_file():
                 shutil.copyfile(parent / name, run / name)
     else:
@@ -297,7 +302,8 @@ def repair_message(run, job, result):
             + (run / "building.json").read_text(encoding="utf8")
             + "\n剩余必须改\n" + json.dumps(result["errors"], ensure_ascii=False)
             + "\n" + declaration_guide() + "\n" + PATCH_GUIDE)
-    return user_content(job["config"]["protocol"], task, [])
+    closeout.begin(run, result)
+    return user_content(job["config"]["protocol"], task, closeout.images(run, result))
 
 
 def execute(run, job=None):
@@ -400,8 +406,13 @@ def execute(run, job=None):
             elif not has_history:
                 task = first_message(run, job)
                 prep_seconds = round(prep_seconds + time.monotonic() - start, 3)
+            if parallel and not fallback and (run/'read/result.json').exists():
+                reading = load(run/'read/result.json')
+                if not reading['passed']:closeout.begin(run, reading)
             with portalocker.Lock(run / ".writer", timeout=None):
                 recover(run)
+            if (run / 'read/closeout.json').exists() and closeout.load(run/'read/closeout.json').get('exhausted'):
+                delivered = state(run)['passed']
             if not delivered:
                 phase = "复核" if job.get("check") else "建模"
                 session = hosts.Conversation(run, job["config"], SYSTEM, task, TOOLS,
@@ -447,7 +458,7 @@ def main(argv=None):
         cmd.add_argument("--max-tokens", type=int, help="Messages 协议必填的单次输出参数")
         cmd.add_argument("--key-file", type=Path, required=action == "run")
         cmd.add_argument("--host", choices=["dsh", "stdio"])
-        cmd.add_argument("--question-concurrency", type=int, help="读图并发数，默认 24")
+        cmd.add_argument("--question-concurrency", type=int, help="读图并发数，默认 48")
         cmd.add_argument("--read-profile", type=Path, help="读图配置 JSON")
     args = parser.parse_args(argv)
     run = args.run.resolve()
